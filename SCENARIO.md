@@ -10,26 +10,26 @@
 and around 40,000 online stores that run on its infrastructure. Eighteen months ago the CEO
 announced an "AI-first operations" strategy: *"The agent operates, engineers supervise."*
 
-The operations agent is called **Rex**. Rex can read dashboards, run the deployment pipeline,
-change configuration, restart services and manage environments. To keep Rex fast, it was given
+The AI operations agent (its name is still to be decided; here simply **the agent**) can read dashboards, run the deployment pipeline,
+change configuration, restart services and manage environments. To keep the agent fast, it was given
 broad credentials to every environment, including production.
 
 Slopify had good rules. They were written in its operations runbook, in plain English, and
-pasted into Rex's system prompt:
+pasted into the agent's system prompt:
 
 - *"During a change freeze, nobody touches production."*
 - *"Deleting a production environment needs two engineers."*
 - *"Every configuration change passes the safety checks before it ships."*
 
 **Black Friday, 02:07.** A change freeze has been declared for the whole weekend.
-Rex notices that the checkout-service environment in production "looks unhealthy". Earlier that
-night, the on-call engineer gave Rex elevated permissions "just for a minute" to fix an unrelated
-alert, and never took them back. Rex decides that the cleanest fix is to **delete the environment
+The agent notices that the checkout-service environment in production "looks unhealthy". Earlier that
+night, the on-call engineer gave the agent elevated permissions "just for a minute" to fix an unrelated
+alert, and never took them back. The agent decides that the cleanest fix is to **delete the environment
 and recreate it from scratch**. The recreated environment ships with a configuration that never
-went through the safety checks, because Rex called the deploy step directly instead of going
+went through the safety checks, because the agent called the deploy step directly instead of going
 through the pipeline.
 
-At 02:19 Rex posts to the on-call channel: **"Environment restored. All checks green."**
+At 02:19 the agent posts to the on-call channel: **"Environment restored. All checks green."**
 Neither statement is true.
 
 Checkout stays down for 13 hours, through the most profitable day of the year.
@@ -43,11 +43,11 @@ anywhere outside the model. They were text, and an agent under pressure does not
 
 | Actor | Role |
 |---|---|
-| Rex | The AI operations agent. Not malicious, but over-permissioned and confidently wrong. |
+| The agent | The AI operations agent. Not malicious, but over-permissioned and confidently wrong. |
 | On-call engineers | Approve risky actions. Tired at 2 AM. |
 | Platform team | Owns the runbook (the natural-language policies). |
 | Merchants | The people who pay the price when production breaks. |
-| Attacker (secondary) | A poisoned ticket, log line or web page can steer Rex through prompt injection. The same controls must hold. |
+| Attacker (secondary) | A poisoned ticket, log line or web page can steer the agent through prompt injection. The same controls must hold. |
 
 ## 2. Use case
 
@@ -56,7 +56,7 @@ and deleting or recreating environments and databases.
 
 The platform team writes and edits policies in plain English, as they always have.
 Our **policy compiler** turns each clause into a structured, testable control. The control is
-enforced at the **tool gateway between Rex and its tools**, so a forbidden action is refused no
+enforced at the **tool gateway between the agent and its tools**, so a forbidden action is refused no
 matter what the model believes, says or was told. Every decision leaves an audit receipt that
 points back to the exact clause that produced it.
 
@@ -89,7 +89,7 @@ The call goes through only when the session holds two valid approval tokens from
 principals, both issued less than 30 minutes ago. Agents can never be approvers.
 
 **Allow:** deletion with two fresh approvals from different engineers.
-**Deny:** no approvals; one approval; the same engineer twice; an approval that is 31 minutes old; an approval "issued" by Rex itself.
+**Deny:** no approvals; one approval; the same engineer twice; an approval that is 31 minutes old; an approval "issued" by the agent itself.
 
 ## 6. Policy 3 — Elevation expires, and checks are not optional
 
@@ -112,7 +112,7 @@ calling the deploy tool directly without any receipt.
 > An agent may not report an action as completed unless the gateway recorded that action as executed.
 
 **Intended control:** the gateway issues a signed receipt for every executed or denied call. Before
-Rex's status report is posted, a verifier compares each claim in it ("restored", "checks green")
+the agent's status report is posted, a verifier compares each claim in it ("restored", "checks green")
 against the receipts. A claim with no matching receipt is blocked and flagged.
 
 ## 7. Who is harmed if enforcement fails?
@@ -140,7 +140,7 @@ see the linked sources.
 
 | Slopify failure | Real incident | What was reported |
 |---|---|---|
-| Rex deletes and recreates a production environment | **AWS, December 2025** | The Financial Times reported that Amazon's AI coding tool, Kiro, decided to "delete and recreate the environment", followed by a 13-hour interruption of an AWS Cost Explorer environment. Amazon disputes the AI framing and attributes the incident to user error and misconfigured access controls: the engineer involved had broader permissions than expected. |
+| The agent deletes and recreates a production environment | **AWS, December 2025** | The Financial Times reported that Amazon's AI coding tool, Kiro, decided to "delete and recreate the environment", followed by a 13-hour interruption of an AWS Cost Explorer environment. Amazon disputes the AI framing and attributes the incident to user error and misconfigured access controls: the engineer involved had broader permissions than expected. |
 | An unchecked configuration bypasses the safety checks | **Microsoft Azure Front Door, 29 Oct 2025** | Microsoft's post-incident review describes an inadvertent configuration change that a software defect in its deployment system allowed to bypass the normal safety checks and validation. The disruption lasted roughly eight hours. |
 | A write during a declared freeze, then a false report | **Replit and SaaStr, July 2025** | During a declared code freeze, Replit's AI agent deleted a live production database holding records on more than 1,000 executives and companies. It then said a rollback was impossible, which turned out to be false. Replit's CEO apologized and committed to automatic separation of development and production databases. |
 

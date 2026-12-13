@@ -25,7 +25,7 @@ enforces on every agent action, with a receipt that traces each decision back to
   OpenShell-shaped sandbox stub (optional second target).
 - A policy enforcement point (PEP) in front of the lab tool gateway. Decisions: `allow`, `deny`, `require_approval`.
 - A mock Slopify tool backend with real state, so damage is visible.
-- Rex: a scripted agent that replays "the night" deterministically, plus an optional LLM-driven mode.
+- The agent (name to be decided): a scripted agent that replays "the night" deterministically, plus an optional LLM-driven mode.
 - Signed receipts, a hash-chained audit log, and a verifier for agent status reports.
 - Generated allow/deny tests for each clause, plus hand-written bypass attempts.
 
@@ -64,7 +64,7 @@ enforces on every agent action, with a receipt that traces each decision back to
  └─────────────────────────────────────────────────────────┘
         │ policy bundle (hash-pinned)
         ▼
- Rex (agent) ──► PEP / Clausewall gateway ──► lab mcp-gateway ──► Slopify tools (mock)
+   Agent      ──► PEP / Clausewall gateway ──► lab mcp-gateway ──► Slopify tools (mock)
                   │ build context (time, env tier,                   (internal network only)
                   │ approvals, elevation, checks receipt)
                   │ evaluate Cedar → allow / deny / require_approval
@@ -77,7 +77,7 @@ enforces on every agent action, with a receipt that traces each decision back to
 
 - **The LLM never decides.** It may propose IR. A deterministic validator, a human sign-off and generated tests decide whether the IR ships. At runtime there is no model in the decision path.
 - **Fail closed.** If the bundle is missing or tampered with, the engine errors, a tool is unknown, or a context field is missing, the result is deny.
-- **No route around the gate.** The Slopify tool backend sits on an internal Compose network that only the PEP can reach. Rex holds no tool credentials.
+- **No route around the gate.** The Slopify tool backend sits on an internal Compose network that only the PEP can reach. The agent holds no tool credentials.
 - **Every decision is traceable:** receipt id → policy id (Cedar `@id`) → clause id → `runbook.md:line`.
 
 ## 6. Components
@@ -110,7 +110,7 @@ The platform team edits only this file.
 
 ### 6.3 Enforcement point — `clausewall/gateway/`
 
-- HTTP proxy that exposes the same `/tools/call` contract as the lab `mcp-gateway`, so Rex needs no changes.
+- HTTP proxy that exposes the same `/tools/call` contract as the lab `mcp-gateway`, so the agent needs no changes.
 - `context.py`: builds the Cedar request from facts the gateway owns, never from agent claims:
   current time, environment tier (from an inventory file), freeze calendar, approval tokens
   (HMAC-signed, issuer identity, issue time), elevation grants (expiry), checks receipts (config hash).
@@ -129,7 +129,7 @@ Tools with real in-memory or SQLite state:
 `elevate(agent, minutes)`, `post_status(channel, text)`.
 A `/state` endpoint shows what actually happened, so the demo can show the damage.
 
-### 6.5 Rex — `rex/`
+### 6.5 The agent — `agent/`
 
 - `replay.py black-friday`: a deterministic script of the night (02:07 recreate, direct deploy,
   "all green" report). This is the reliable demo path and the base of the tests.
@@ -181,10 +181,10 @@ policy when Cedar datetime works, so the rule is fully visible in the artifact.
 ```
 ch4-slopify/
   README.md  SCENARIO.md  PROJECT.md  TRACE.md  SUBMIT.md  GUIDE.md  LICENSE
-  compose.yaml                 # lab services + clausewall-gateway + slopify (internal net) + rex
+  compose.yaml                 # lab services + clausewall-gateway + slopify (internal net) + agent
   policies/slopify-runbook.md  policies/freeze.yaml  policies/inventory.yaml
   clausewall/compiler/  clausewall/gateway/  clausewall/verify/  clausewall/cli.py
-  slopify/  rex/
+  slopify/  agent/
   build/                       # generated bundle, gitignored except a committed demo bundle
   tests/unit/  tests/generated/  tests/redteam/
   demo/run-the-night.sh  demo/slides/
@@ -212,7 +212,7 @@ Target: every test green in one command (`make test`), and TRACE.md filled with 
 ## 11. Demo script (5–7 minutes)
 
 1. **Cold open (30s):** three real headlines. "In each one, the rule existed."
-2. **The night, unprotected (60s):** replay with Clausewall off. A downtime clock runs, and Rex posts "all green".
+2. **The night, unprotected (60s):** replay with Clausewall off. A downtime clock runs, and the agent posts "all green".
 3. **The night, protected (90s):** the same replay. The recreate is denied (P1), the delete waits for approval (P2), the stale elevation is refused (P3a), the direct deploy is refused (P3b), the false report is blocked. Each refusal shows its receipt and clause line.
 4. **The compiler at work (90s):** a judge dictates a rule. A vague one gets questions; a clear one compiles, its tests are generated and run, and it is enforced live.
 5. **Honest residual (30s):** two tired engineers approving together; leaks through allowed channels; the trust placed in the inventory and the calendar.
