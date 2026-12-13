@@ -20,6 +20,7 @@ SHAPES = (
     "elevation: An agent may <action> on <tiers> only with an elevation granted to it "
     "less than <N> <unit> ago in its current session.",
     "evidence: No <who> may <action> [on <tiers>] unless <evidence>.",
+    "prohibition: No <who> may <action> on <tiers>.",
 )
 
 _MISSING = {

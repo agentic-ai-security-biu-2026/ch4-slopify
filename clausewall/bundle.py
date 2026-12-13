@@ -4,6 +4,10 @@
 and everything is parsed and validated once from the verified bytes. Every runbook policy must be
 listed under its clause in the manifest's ``rules``, and every rule there must be signed off.
 Any problem raises ``BundleError``; there is no partially loaded bundle.
+
+The claims table (``claims.yaml``, rule P4) is in a bundle exactly when one of its policies reads
+``context.unbacked_claims``: a policy on claims with no table, or a table no policy uses, is
+refused. A bundle without claims rules (the guide examples) carries no table and needs none.
 """
 
 import json
@@ -21,13 +25,23 @@ from pydantic import BaseModel, TypeAdapter
 
 from clausewall.canonical import CanonicalJsonError, canonical_json, sha256_hex, sha256_json
 from clausewall.catalog import NAMESPACE, Catalog, EntityUid
+from clausewall.claim_table import (
+    CLAIMS_FACT,
+    CLAIMS_FILE,
+    ClaimTable,
+    ClaimTableError,
+    load_claim_table,
+    reads_claims_fact,
+)
 
 MANIFEST = "manifest.json"
 POLICIES = "policies.cedar"
 SCHEMA = "schema.cedarschema"
 ENTITIES = "entities.json"
 TOOLS = "tools.yaml"
-BUNDLE_FILES = (POLICIES, SCHEMA, ENTITIES, TOOLS)
+CLAIMS = CLAIMS_FILE
+BUNDLE_FILES = (POLICIES, SCHEMA, ENTITIES, TOOLS)  # always present
+OPTIONAL_FILES = (CLAIMS,)  # present exactly when a policy needs it
 MANIFEST_VERSION = 1
 BASELINE_CLAUSE = "baseline"  # permits reviewed as code, not compiled from the runbook
 
@@ -76,6 +90,7 @@ class Bundle:
     principals: frozenset[EntityUid]
     environment_ids: frozenset[str]
     catalog: Catalog
+    claims: ClaimTable | None  # rule P4's table; None when no policy reads unbacked_claims
 
 
 def load_bundle(directory: Path, expected_sha256: str | None) -> Bundle:
@@ -102,13 +117,18 @@ def seal_bundle(
         **(metadata or {}),
         "version": MANIFEST_VERSION,
         "parameters": _check_parameters(dict(parameters)),
-        "files": {name: sha256_hex(_read(directory, name)) for name in BUNDLE_FILES},
+        "files": {name: sha256_hex(_read(directory, name)) for name in _present(directory)},
     }
     text = json.dumps(manifest, indent=2, sort_keys=True) + "\n"
     temporary = directory / f".{MANIFEST}.tmp"
     temporary.write_text(text, encoding="utf-8")
     os.replace(temporary, directory / MANIFEST)
     return sha256_json(manifest)
+
+
+def _present(directory: Path) -> tuple[str, ...]:
+    """The bundle files in ``directory``: the required ones and any optional one there."""
+    return (*BUNDLE_FILES, *(name for name in OPTIONAL_FILES if (directory / name).exists()))
 
 
 def _kept_keys(directory: Path) -> dict[str, object]:
@@ -131,18 +151,19 @@ def _load(directory: Path, expected_sha256: str | None) -> Bundle:
     if bundle_sha256 != expected_sha256:
         raise BundleError(f"bundle_sha256 {bundle_sha256} does not match the pin")
     files, parameters = _check_manifest(manifest)
-    unexpected = {path.name for path in directory.iterdir()} - {MANIFEST, *BUNDLE_FILES}
+    unexpected = {path.name for path in directory.iterdir()} - {MANIFEST, *files}
     if unexpected:
         raise BundleError(f"unexpected files in the bundle: {sorted(unexpected)}")
-    raw = {name: _read(directory, name) for name in BUNDLE_FILES}
+    raw = {name: _read(directory, name) for name in files}
     for name, data in raw.items():
         if sha256_hex(data) != files[name]:
             raise BundleError(f"{name}: hash does not match the manifest")
     text = {name: data.decode("utf-8") for name, data in raw.items()}
 
     schema = _parse_schema(text[SCHEMA])
-    policies, annotations = _parse_policies(text[POLICIES], schema)
+    policies, annotations, reads_claims = _parse_policies(text[POLICIES], schema)
     _check_signoffs(manifest, annotations)
+    catalog = Catalog.model_validate(yaml.safe_load(text[TOOLS]))
     entity_uids = _entity_uids(json.loads(text[ENTITIES]))
     return Bundle(
         sha256=bundle_sha256,
@@ -154,8 +175,23 @@ def _load(directory: Path, expected_sha256: str | None) -> Bundle:
         entity_uids=entity_uids,
         principals=frozenset(uid for uid in entity_uids if uid.type in PRINCIPAL_TYPES),
         environment_ids=frozenset(uid.id for uid in entity_uids if uid.type == ENVIRONMENT_TYPE),
-        catalog=Catalog.model_validate(yaml.safe_load(text[TOOLS])),
+        catalog=catalog,
+        claims=_claims(raw.get(CLAIMS), reads_claims, catalog),
     )
+
+
+def _claims(data: bytes | None, needed: bool, catalog: Catalog) -> ClaimTable | None:
+    """The claims table, present exactly when a policy reads ``context.unbacked_claims``."""
+    if needed and data is None:
+        raise BundleError(f"a policy reads context.{CLAIMS_FACT} but the bundle has no {CLAIMS}")
+    if data is None:
+        return None
+    if not needed:
+        raise BundleError(f"{CLAIMS} is in the bundle but no policy reads context.{CLAIMS_FACT}")
+    try:
+        return load_claim_table(data, catalog)
+    except ClaimTableError as exc:
+        raise BundleError(str(exc)) from exc
 
 
 def _read(directory: Path, name: str) -> bytes:
@@ -169,8 +205,12 @@ def _check_manifest(manifest: object) -> tuple[dict[str, str], dict[str, object]
     if not isinstance(manifest, dict) or manifest.get("version") != MANIFEST_VERSION:
         raise BundleError(f"manifest must be an object with version {MANIFEST_VERSION}")
     files = manifest.get("files")
-    if not isinstance(files, dict) or set(files) != set(BUNDLE_FILES):
-        raise BundleError(f"manifest files must be exactly {sorted(BUNDLE_FILES)}")
+    if not isinstance(files, dict) or not (
+        set(BUNDLE_FILES) <= set(files) <= {*BUNDLE_FILES, *OPTIONAL_FILES}
+    ):
+        raise BundleError(
+            f"manifest files must be {sorted(BUNDLE_FILES)}, plus optionally {list(OPTIONAL_FILES)}"
+        )
     return files, _check_parameters(manifest.get("parameters"))
 
 
@@ -198,7 +238,8 @@ def _parse_schema(text: str) -> cedarpy.Schema:
 
 def _parse_policies(
     text: str, schema: cedarpy.Schema
-) -> tuple[cedarpy.PolicySet, dict[str, PolicyAnnotations]]:
+) -> tuple[cedarpy.PolicySet, dict[str, PolicyAnnotations], bool]:
+    """The policy set keyed by @id, each policy's annotations, and whether any reads claims."""
     est = json.loads(cedarpy.policies_to_json_str(text))
     if est.get("templates") or est.get("templateLinks"):
         raise BundleError("policy templates are not allowed")
@@ -225,7 +266,7 @@ def _parse_policies(
     if not validation.validation_passed:
         raise BundleError(f"schema validation failed: {[str(e) for e in validation.errors]}")
     rekeyed = cedarpy.PolicySet.from_json_str(json.dumps({**est, "staticPolicies": by_id}))
-    return rekeyed, annotations
+    return rekeyed, annotations, reads_claims_fact(est["staticPolicies"])
 
 
 def _uses_has(node: object) -> bool:
@@ -266,10 +307,10 @@ def _annotation(notes: Mapping[str, object], key: str, policy_id: str) -> str:
 
 
 def _on_deny(notes: Mapping[str, object], policy_id: str) -> OnDeny:
-    value = notes.get("on_deny")
-    if value not in get_args(OnDeny):
-        raise BundleError(f"forbid {policy_id!r}: @on_deny must be one of {get_args(OnDeny)}")
-    return value
+    match notes.get("on_deny"):
+        case "deny" | "require_approval" as value:
+            return value
+    raise BundleError(f"forbid {policy_id!r}: @on_deny must be one of {get_args(OnDeny)}")
 
 
 def _entity_uids(entities: object) -> frozenset[EntityUid]:

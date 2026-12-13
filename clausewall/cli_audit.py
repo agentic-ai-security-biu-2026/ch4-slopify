@@ -88,7 +88,7 @@ def _audit_show(args: argparse.Namespace) -> int:
     return 0
 
 
-def add_audit_commands(commands: argparse._SubParsersAction) -> None:
+def add_audit_commands(commands: "argparse._SubParsersAction[argparse.ArgumentParser]") -> None:
     audit = commands.add_parser("audit", help="verify or show an audit log (key from env)")
     actions = audit.add_subparsers(dest="audit_command", metavar="ACTION", required=True)
     verify = actions.add_parser("verify", help="check hashes, links, seq and signatures")

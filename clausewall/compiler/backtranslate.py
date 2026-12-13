@@ -3,8 +3,10 @@
 The renderer is a fixed template (no LLM): same rule and data files in, byte-identical text out.
 It spells out what the short clause leaves implicit: the concrete principals, tools and
 environments the rule covers today, every time boundary, and the outcome. A human signs exactly
-that text. Any later change to the rule, the catalog, the inventory or a calendar changes the text,
-so the stored signature no longer matches and the rule must not ship.
+that text. Any later change to the rule, the catalog, the inventory, a calendar or the claims
+table changes the text, so the stored signature no longer matches and the rule must not ship.
+The claims rule (P4) prints every row of the claims table, with the evidence each claim needs:
+the table decides what the rule enforces, so it is part of what is signed.
 """
 
 import json
@@ -12,6 +14,14 @@ from collections.abc import Mapping
 
 from clausewall.canonical import utc_text
 from clausewall.catalog import Catalog, Inventory
+from clausewall.claim_table import (
+    CLAIMS_FILE,
+    HEALTH_TOOL,
+    HEALTHY_STATUS,
+    SAFETY_CHECKS_TOOL,
+    ClaimRule,
+    ClaimTable,
+)
 from clausewall.compiler.ir import (
     AnyRule,
     ApprovalRule,
@@ -21,11 +31,13 @@ from clausewall.compiler.ir import (
     EnvironmentScope,
     EvidenceRule,
     PendingSignoff,
+    ProhibitionRule,
     Signoff,
     WindowRule,
 )
 
-STALE = "stale: the rule, catalog, inventory or calendar changed since sign-off"
+STALE = "stale: the rule, catalog, inventory, calendar or claims table changed since sign-off"
+CLAIMS_EVIDENCE = "claims_backed_by_receipts"
 
 _EVIDENCE = {
     "config_passed_safety_checks": (
@@ -33,10 +45,29 @@ _EVIDENCE = {
         "passed run_safety_checks in the requester's current session. A call without a config "
         "never passes."
     ),
-    "claims_backed_by_receipts": (
-        "every success claim the gateway recognises in the status text (claims table, "
-        "docs/CONTRACTS.md section 5) is backed by an executed receipt of the matching tool in "
-        "the agent's current session."
+}
+
+_CLAIMS_HEAD = (
+    "Unless: every claim the gateway recognises in the post (its channel name and its text) is "
+    "backed by the gateway's own records. A claim is one of the phrases listed below, matched as "
+    "whole words; case, look-alike letters and the punctuation or spacing between words are "
+    'ignored, and negation is not understood ("not restored" is still the claim restored). A '
+    "claim must be backed on every environment it is about: an outcome claim is about each "
+    "environment named in the post plus each one the agent has changed through the gateway (in "
+    "any session); an action or check claim is about the environments named, or if none, the "
+    "ones the agent has changed; when that leaves none, every environment in the inventory "
+    f"(today: {{envs}}). The claims, from {CLAIMS_FILE}:"
+)
+_NEEDS = {
+    "outcome": (
+        f"the gateway's latest {HEALTH_TOOL} of the environment in the agent's current session "
+        f"came back {HEALTHY_STATUS} and was sent after the last change the gateway let through "
+        "there had finished, with no change still running"
+    ),
+    "check": (
+        f"a {SAFETY_CHECKS_TOOL} in the agent's current session passed the exact config the "
+        "gateway last saw applied to the environment, applied in that session by the last change "
+        "there"
     ),
 }
 
@@ -108,12 +139,14 @@ def _window_lines(rule: WindowRule, calendars: Mapping[str, Calendar]) -> list[s
 def _approval_line(rule: ApprovalRule, inventory: Inventory) -> str:
     approvers = rule.approvers
     pool = inventory.engineers if approvers.role == "engineer" else inventory.agents
-    different = "different " if approvers.distinct else ""
+    different = "different " if approvers.distinct and approvers.count > 1 else ""
+    one = approvers.count == 1
+    role, have = (approvers.role, "has") if one else (f"{approvers.role}s", "have")
     requester = "never counts" if approvers.exclude_requester else "counts"
     age = _age(rule.max_age)
     return (
-        f"Unless: at least {approvers.count} {different}{approvers.role}s "
-        f"(today: {_ids(pool)}) have approved this exact call (same requester, tool and "
+        f"Unless: at least {approvers.count} {different}{role} "
+        f"(today: {_ids(pool)}) {have} approved this exact call (same requester, tool and "
         f"arguments), each approval less than {age} old. The requester's own approval "
         f"{requester}, and agents never count. An approval exactly {age} old no longer counts, "
         "and an approval dated in the future does not count."
@@ -131,8 +164,34 @@ def _elevation_line(rule: ElevationRule, inventory: Inventory) -> str:
     )
 
 
+def _needs(rule: ClaimRule) -> str:
+    if rule.kind != "action":
+        return _NEEDS[rule.kind]
+    tools = " or ".join(rule.backed_by)
+    return (
+        f"a successful {tools} call on the environment was executed through the gateway in the "
+        "agent's current session, with its result recorded in the audit log"
+    )
+
+
+def _claims_lines(inventory: Inventory, claims: ClaimTable | None) -> list[str]:
+    """The claims rule with every row of the table: claims by id, phrases sorted."""
+    if claims is None:
+        raise ValueError(f"a claims rule needs the claims table ({CLAIMS_FILE}) of its policy set")
+    envs = _ids([env.id for env in inventory.environments])
+    rows = [
+        f"  - {claim_id} ({rule.kind}): {', '.join(json.dumps(p) for p in rule.phrases)}. "
+        f"Backed only when {_needs(rule)}."
+        for claim_id, rule in claims.items()
+    ]
+    return [_CLAIMS_HEAD.format(envs=envs), *rows]
+
+
 def _condition_lines(
-    rule: AnyRule, inventory: Inventory, calendars: Mapping[str, Calendar]
+    rule: AnyRule,
+    inventory: Inventory,
+    calendars: Mapping[str, Calendar],
+    claims: ClaimTable | None,
 ) -> list[str]:
     match rule:
         case WindowRule():
@@ -141,14 +200,28 @@ def _condition_lines(
             return [_approval_line(rule, inventory)]
         case ElevationRule():
             return [_elevation_line(rule, inventory)]
+        case EvidenceRule() if rule.evidence == CLAIMS_EVIDENCE:
+            return _claims_lines(inventory, claims)
         case EvidenceRule():
             return [f"Unless: {_EVIDENCE[rule.evidence]}"]
+        case ProhibitionRule():
+            return [
+                "When: always. Nothing lifts this rule: no approval, elevation or evidence the "
+                "gateway records makes the call allowed."
+            ]
 
 
 def back_translate(
-    rule: AnyRule, catalog: Catalog, inventory: Inventory, calendars: Mapping[str, Calendar]
+    rule: AnyRule,
+    catalog: Catalog,
+    inventory: Inventory,
+    calendars: Mapping[str, Calendar],
+    claims: ClaimTable | None = None,
 ) -> str:
-    """The deterministic English a human signs for ``rule`` against today's data files."""
+    """The deterministic English a human signs for ``rule`` against today's data files.
+
+    ``claims`` is the policy set's claims table; only a claims rule reads it, and it must have one.
+    """
     slots = rule.model_dump(mode="json")
     source = rule.source
     return (
@@ -159,7 +232,7 @@ def back_translate(
                 _who(rule, inventory),
                 _what(rule, catalog),
                 _where(rule, inventory),
-                *_condition_lines(rule, inventory, calendars),
+                *_condition_lines(rule, inventory, calendars, claims),
                 _OUTCOME[rule.effect],
                 *(
                     f"Assumed, not stated in the original clause: {slot} = "
@@ -172,16 +245,17 @@ def back_translate(
     )
 
 
-def sign[R: AnyRule](
+def sign[R: (WindowRule, ApprovalRule, ElevationRule, EvidenceRule, ProhibitionRule)](
     rule: R,
     signed_by: str,
     signed_at: str,
     catalog: Catalog,
     inventory: Inventory,
     calendars: Mapping[str, Calendar],
+    claims: ClaimTable | None = None,
 ) -> R:
     """A copy of ``rule`` approved by ``signed_by`` over its current back-translation."""
-    text = back_translate(rule, catalog, inventory, calendars)
+    text = back_translate(rule, catalog, inventory, calendars, claims)
     signoff = Signoff(
         status="approved", back_translation=text, signed_by=signed_by, signed_at=signed_at
     )
@@ -189,7 +263,11 @@ def sign[R: AnyRule](
 
 
 def signoff_problem(
-    rule: AnyRule, catalog: Catalog, inventory: Inventory, calendars: Mapping[str, Calendar]
+    rule: AnyRule,
+    catalog: Catalog,
+    inventory: Inventory,
+    calendars: Mapping[str, Calendar],
+    claims: ClaimTable | None = None,
 ) -> str | None:
     """``None`` only if the rule is approved over exactly its current back-translation."""
     match rule.signoff:
@@ -198,7 +276,7 @@ def signoff_problem(
         case Signoff(status="rejected"):
             return "rejected"
         case Signoff(back_translation=text) if text != back_translate(
-            rule, catalog, inventory, calendars
+            rule, catalog, inventory, calendars, claims
         ):
             return STALE
     return None

@@ -438,6 +438,109 @@
       "title": "PendingSignoff",
       "type": "object"
     },
+    "ProhibitionRule": {
+      "additionalProperties": false,
+      "properties": {
+        "actions": {
+          "items": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "minItems": 1,
+          "title": "Actions",
+          "type": "array"
+        },
+        "assumed": {
+          "items": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "title": "Assumed",
+          "type": "array"
+        },
+        "clause_id": {
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]*$",
+          "title": "Clause Id",
+          "type": "string"
+        },
+        "effect": {
+          "const": "deny",
+          "title": "Effect",
+          "type": "string"
+        },
+        "kind": {
+          "const": "prohibition",
+          "title": "Kind",
+          "type": "string"
+        },
+        "parsed_by": {
+          "enum": [
+            "patterns",
+            "llm",
+            "manual"
+          ],
+          "title": "Parsed By",
+          "type": "string"
+        },
+        "principal": {
+          "enum": [
+            "agent",
+            "engineer",
+            "anyone"
+          ],
+          "title": "Principal",
+          "type": "string"
+        },
+        "resource": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/EnvironmentScope"
+            },
+            {
+              "const": "any",
+              "type": "string"
+            }
+          ],
+          "title": "Resource"
+        },
+        "signoff": {
+          "discriminator": {
+            "mapping": {
+              "approved": "#/$defs/Signoff",
+              "pending": "#/$defs/PendingSignoff",
+              "rejected": "#/$defs/Signoff"
+            },
+            "propertyName": "status"
+          },
+          "oneOf": [
+            {
+              "$ref": "#/$defs/PendingSignoff"
+            },
+            {
+              "$ref": "#/$defs/Signoff"
+            }
+          ],
+          "title": "Signoff"
+        },
+        "source": {
+          "$ref": "#/$defs/Source"
+        }
+      },
+      "required": [
+        "clause_id",
+        "source",
+        "parsed_by",
+        "signoff",
+        "assumed",
+        "principal",
+        "actions",
+        "resource",
+        "kind",
+        "effect"
+      ],
+      "title": "ProhibitionRule",
+      "type": "object"
+    },
     "Signoff": {
       "additionalProperties": false,
       "properties": {
@@ -616,6 +719,7 @@
       "approval": "#/$defs/ApprovalRule",
       "elevation": "#/$defs/ElevationRule",
       "evidence": "#/$defs/EvidenceRule",
+      "prohibition": "#/$defs/ProhibitionRule",
       "window": "#/$defs/WindowRule"
     },
     "propertyName": "kind"
@@ -632,6 +736,9 @@
     },
     {
       "$ref": "#/$defs/EvidenceRule"
+    },
+    {
+      "$ref": "#/$defs/ProhibitionRule"
     }
   ],
   "title": "Clausewall IR rule"

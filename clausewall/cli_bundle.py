@@ -42,7 +42,7 @@ def _allowlist(args: argparse.Namespace) -> int:
     return 0
 
 
-def add_bundle_commands(commands: argparse._SubParsersAction) -> None:
+def add_bundle_commands(commands: "argparse._SubParsersAction[argparse.ArgumentParser]") -> None:
     bundle = commands.add_parser("bundle", help="seal or verify a policy bundle directory")
     actions = bundle.add_subparsers(dest="bundle_command", metavar="ACTION", required=True)
     seal = actions.add_parser("seal", help="write manifest.json and print bundle_sha256")

@@ -18,6 +18,7 @@ from clausewall.compiler.ir import (
     ElevationRule,
     EnvironmentScope,
     EvidenceRule,
+    ProhibitionRule,
     WindowRule,
 )
 
@@ -33,6 +34,8 @@ ProblemCode = Literal[
     "unknown_slot",
     "duplicate_clause",
     "conflicting_parameter",
+    "unreachable_rule",
+    "overlapping_rule",
 ]
 
 # Which tools the gateway computes each evidence fact for (docs/CONTRACTS.md section 5).
@@ -163,6 +166,8 @@ def _kind_problems(
                 for tool_name, tool in _tools(catalog, name).items()
                 if not applies(tool_name, tool)
             ]
+        case ProhibitionRule():
+            return []  # nothing lifts it, so there is nothing kind-specific to check
 
 
 def validate_rule(
@@ -190,3 +195,77 @@ def validate_rules(rules: Iterable[AnyRule]) -> list[Problem]:
             )
         )
     return problems
+
+
+# ---- A prohibition that overlaps another rule ----
+
+Cell = tuple[str, str, str | None]  # (principal role, tool, tier; None = the platform)
+_ROLES = {"agent": ("agent",), "engineer": ("engineer",), "anyone": ("agent", "engineer")}
+
+
+def scope_cells(rule: AnyRule, catalog: Catalog, inventory: Inventory) -> frozenset[Cell]:
+    """Every (role, tool, tier) a rule's scope covers in today's catalog and inventory."""
+    tiers = sorted({env.tier for env in inventory.environments})
+    if isinstance(rule.resource, EnvironmentScope):
+        tiers = [tier for tier in tiers if tier in rule.resource.tiers]
+    scoped = isinstance(rule.resource, EnvironmentScope)
+    return frozenset(
+        (role, name, tier)
+        for role in _ROLES[rule.principal]
+        for action in rule.actions
+        for name, tool in _tools(catalog, action).items()
+        if tool.resource_arg or not scoped
+        for tier in (tiers if tool.resource_arg else [None])
+    )
+
+
+def _cells_text(cells: Iterable[Cell]) -> str:
+    return ", ".join(sorted({tool for _, tool, _ in cells}))
+
+
+def overlap_problems(
+    rules: Iterable[AnyRule], catalog: Catalog, inventory: Inventory
+) -> tuple[list[Problem], list[Problem]]:
+    """``(blocking, warnings)`` for each prohibition that covers calls another rule governs.
+
+    Blocking: a prohibition covers *every* call an approval rule holds. Engineers would be asked
+    to approve calls that can never run, so one of the two rules does not say what its author
+    meant; the build stops until one is reworded. Warning: any other overlap. A prohibition that
+    covers part of an approval rule, or a deny rule it makes redundant, is ordinary layering
+    (forbid this one tool outright, gate the rest of the group), but the author should see it.
+    """
+    rules = list(rules)
+    cells = {rule.clause_id: scope_cells(rule, catalog, inventory) for rule in rules}
+    blocking: list[Problem] = []
+    warnings: list[Problem] = []
+    for ban in (r for r in rules if isinstance(r, ProhibitionRule)):
+        for other in (r for r in rules if r.clause_id != ban.clause_id):
+            shared = cells[ban.clause_id] & cells[other.clause_id]
+            if not shared:
+                continue
+            covered = shared == cells[other.clause_id]
+            if covered and isinstance(other, ApprovalRule):
+                blocking.append(
+                    Problem(
+                        code="unreachable_rule",
+                        slot="actions",
+                        message=f"{ban.clause_id} always denies every call {other.clause_id} "
+                        f"holds for approval ({_cells_text(shared)}), so no approval can ever "
+                        f"let one through; narrow {ban.clause_id} or drop {other.clause_id}",
+                    )
+                )
+                continue
+            approval = isinstance(other, ApprovalRule)
+            what = "holds for approval" if approval else "also denies"
+            effect = "no approval lets them through" if approval else "it is redundant there"
+            extent = "every call" if covered else "some calls"
+            warnings.append(
+                Problem(
+                    code="overlapping_rule",
+                    slot="actions",
+                    message=f"{ban.clause_id} always denies {extent} that {other.clause_id} "
+                    f"{what} (tools: {_cells_text(shared)}); for those calls of "
+                    f"{other.clause_id}, {effect}",
+                )
+            )
+    return blocking, warnings

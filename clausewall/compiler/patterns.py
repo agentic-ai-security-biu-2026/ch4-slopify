@@ -1,46 +1,64 @@
 """Offline English → IR parser: a small grammar over a controlled vocabulary. No LLM, no guessing.
 
 A clause is normalized (lowercase words and commas, determiners dropped, lemmas applied; see
-``lexicon.yaml``) and then matched against exactly one rule shape, picked by its marker:
+``lexicon.py``) and then matched against exactly one rule shape, picked by its marker:
 
-    window     "during <calendar>, no <who> may <action> on <tiers>"   (or "during" at the end)
-    approval   "<action> on <tiers> requires approval from <approvers>, ..., within the last <age>"
-    elevation  "<who> may <action> on <tiers> only with an elevation ... <age> ... <session>"
-    evidence   "no <who> may <action> [on <tiers>] unless <evidence>"
-    expiry     "elevations ... expire after <age>": always refused, it never says what is guarded
+    window       "during <calendar>, no <who> may <action> on <tiers>"   (or "during" at the end)
+    approval     "<action> on <tiers> requires approval from <approvers>, ..., within last <age>"
+                 "no <who> may <action> on <tiers> without approval from <approvers> ..."
+    elevation    "<who> may <action> on <tiers> only with an elevation ... <age> ... <session>"
+                 "no <who> may <action> on <tiers> without an elevation ... <age> ... <session>"
+    evidence     "no <who> may <action> [on <tiers>] unless <evidence>"
+    prohibition  "no <who> may <action> on <tiers>" with no marker at all; also
+                 "<who> must not <action> ...", "<action> ... is forbidden [for <who>]"
+    expiry       "elevations ... expire after <age>": always refused, it never says what is guarded
 
-Each shape cuts the sentence into slot phrases, and each phrase must be consumed completely by the
-lexicon or a slot pattern. Anything vague, unknown, missing or left over becomes a question in a
-``Refusal``; a filled rule must also pass ``validate_rule`` with no problems.
+Each shape cuts the sentence into slot phrases (``phrases.py``), and each phrase must be consumed
+completely. Anything vague, unknown, missing or left over becomes a question in a ``Refusal``; a
+filled rule must also pass ``validate_rule`` with no problems. A sentence that matches no shape
+is told which shape it came closest to and what that shape still needs.
 """
 
 import re
-from collections.abc import Iterable, Mapping
-from dataclasses import dataclass
-from pathlib import Path
-from typing import Any, get_args
-
-import yaml
+from collections.abc import Mapping
 
 from clausewall.catalog import GRANT_GROUP, Catalog, Inventory
-from clausewall.compiler.ambiguity import SHAPES, QuestionList, Refusal, Vague, vague_hits
+from clausewall.compiler.ambiguity import SHAPES, QuestionList, Refusal, vague_hits
 from clausewall.compiler.clauses import Clause
-from clausewall.compiler.ir import RULE, AnyRule, Calendar, EvidenceRule, Source
+from clausewall.compiler.ir import RULE, AnyRule, Calendar, Source
+from clausewall.compiler.lexicon import (
+    LEXICON,
+    LEXICON_PATH,
+    VOCABULARY_NAME,
+    Lexicon,
+    LexiconError,
+    check_lexicon,
+    load_lexicon,
+    normalize,
+)
+from clausewall.compiler.phrases import SlotReader, Slots
 from clausewall.compiler.validate import validate_rule
 
-LEXICON_PATH = Path(__file__).with_name("lexicon.yaml")
+__all__ = [
+    "EFFECTS",
+    "LEXICON",
+    "LEXICON_PATH",
+    "REQUIRED",
+    "VOCABULARY_NAME",
+    "Lexicon",
+    "LexiconError",
+    "check_lexicon",
+    "load_lexicon",
+    "normalize",
+    "parse_clause",
+]
 
-_TOKEN = re.compile(r"[a-z0-9]+(?:[_-][a-z0-9]+)*|,")
-_QUANTIFIERS = frozenset({"any", "all", "every"})
-_DISTINCT = frozenset({"different", "distinct", "separate"})
-_SCOPE_NOUNS = "environment|database|service|configuration|config"
-_AGE = r"(?:given )?(?:within last|in last|less than|no older than|expire after) "
-_AGE += r"(?P<num>\S+) (?P<unit>\S+)(?: ago| old)?"
 _MARKERS = {
     "window": r"(?:^| )during ",
     "approval": r" (?:require|need) approval(?: |$)",
     "elevation": r" only with ",
     "evidence": r" unless ",
+    "without": r" without ",
     "expiry": r" expire after ",
 }
 _CORES = (  # (pattern, is a prohibition); the first match wins
@@ -50,123 +68,43 @@ _CORES = (  # (pattern, is a prohibition); the first match wins
     (re.compile(r"(?P<who>.+?) may (?P<act>.+)"), False),
 )
 _PASSIVE = re.compile(r"no (?P<obj>.+?) may be (?P<verb>\S+)(?P<rest>.*)")
+_FORBIDDEN = re.compile(
+    r"(?P<act>.+?) (?:is|are) (?:forbidden|prohibited|not allowed|not permitted)"
+    r"(?: for (?P<who>.+))?"
+)
 EFFECTS = {
     "window": "deny",
     "approval": "require_approval",
     "elevation": "deny",
     "evidence": "deny",
+    "prohibition": "deny",
 }
 REQUIRED = {
     "window": ("principal", "actions", "resource", "calendar"),
     "approval": ("principal", "actions", "resource", "approvers", "max_age"),
     "elevation": ("principal", "actions", "resource", "max_age", "session_bound"),
     "evidence": ("principal", "actions", "resource", "evidence"),
+    "prohibition": ("principal", "actions", "resource"),
 }
+_CLOSEST = (  # (word in the sentence, shape it is closest to, what that shape still needs)
+    ("approv", "approval", "'requires approval from <N> different engineers, neither of whom "
+     "is the requester, given within the last <N> <unit>'"),
+    ("elevat", "elevation", "'only with an elevation granted to it less than <N> <unit> ago in "
+     "its current session'"),
+    ("freeze", "window", "'During <calendar>, no <who> may <action> on <tiers>'"),
+)  # fmt: skip
+_PROHIBITION = "the prohibition shape, '" + SHAPES[4].split(": ", 1)[1].rstrip(".") + "'"
 
-Slots = dict[str, object]
-
-
-class LexiconError(ValueError):
-    """The lexicon is malformed or points at names the catalog or inventory does not have."""
-
-
-def normalize(text: str, determiners: frozenset[str], lemmas: Mapping[str, str]) -> str:
-    words = _TOKEN.findall(text.lower())
-    return " ".join(lemmas.get(w, w) for w in words if w not in determiners)
-
-
-@dataclass(frozen=True)
-class Lexicon:
-    raw: Mapping[str, Any]  # the YAML as written (untyped), for hints
-    determiners: frozenset[str]
-    lemmas: Mapping[str, str]
-    numbers: Mapping[str, int]
-    tables: Mapping[str, Mapping[str, str]]  # section -> normalized phrase -> target
-    requester_exclusion: tuple[str, ...]
-    session_binding: tuple[str, ...]
-    vague: tuple[Vague, ...]
-
-    def norm(self, text: str) -> str:
-        return normalize(text, self.determiners, self.lemmas)
-
-
-def load_lexicon(path: Path = LEXICON_PATH) -> Lexicon:
-    data = yaml.safe_load(path.read_text(encoding="utf-8"))
-    drop, lemmas = frozenset(data["determiners"]), data["lemmas"]
-
-    def table(section: str) -> dict[str, str]:
-        out: dict[str, str] = {}
-        for target, phrases in data[section].items():
-            for phrase in phrases:
-                if out.setdefault(normalize(phrase, drop, lemmas), target) != target:
-                    raise LexiconError(f"{section}: {phrase!r} means two things")
-        return out
-
-    sections = ("units", "principals", "roles", "tiers", "calendars", "actions", "evidence")
-    return Lexicon(
-        raw=data,
-        determiners=drop,
-        lemmas=lemmas,
-        numbers=data["numbers"],
-        tables={section: table(section) for section in sections},
-        requester_exclusion=tuple(normalize(p, drop, lemmas) for p in data["requester_exclusion"]),
-        session_binding=tuple(normalize(p, drop, lemmas) for p in data["session_binding"]),
-        vague=tuple(Vague(v["slot"], v["question"], tuple(v["phrases"])) for v in data["vague"]),
-    )
-
-
-def check_lexicon(lexicon: Lexicon, catalog: Catalog, inventory: Inventory) -> None:
-    tiers = {env.tier for env in inventory.environments}
-    actions = (catalog.groups.keys() | catalog.tools.keys()) - {GRANT_GROUP}
-    evidence = set(get_args(EvidenceRule.model_fields["evidence"].annotation))
-    bad = [
-        f"{section} -> {target!r}"
-        for section, known in (("actions", actions), ("tiers", tiers), ("evidence", evidence))
-        for target in lexicon.tables[section].values()
-        if target not in known
-    ]
-    if bad:
-        raise LexiconError(f"lexicon points at unknown names: {sorted(set(bad))}")
-
-
-LEXICON = load_lexicon()
-
-
-def _take(pattern: str, tail: str) -> tuple[re.Match[str] | None, str]:
-    """Cut the first match of ``pattern`` out of ``tail``."""
-    match = re.search(pattern, tail)
-    if match is None:
-        return None, tail
-    return match, f"{tail[: match.start()]} {tail[match.end() :]}"
-
-
-def _alternation(words: Iterable[str]) -> str:
-    return "|".join(re.escape(w) for w in sorted(words, key=len, reverse=True))
+Core = tuple[bool, str, str]  # (is a prohibition, who phrase or "" for anyone, action phrase)
 
 
 class _Parser:
     def __init__(self, lexicon: Lexicon, catalog: Catalog, questions: QuestionList) -> None:
-        self.lex, self.catalog, self.q = lexicon, catalog, questions
-        self.table = lexicon.tables
-        self.literal = {g.lower(): g for g in catalog.groups if g != GRANT_GROUP}
-        self.literal |= {tool: tool for tool in catalog.tools}
-        tier = rf"\b(?:{_alternation(self.table['tiers'])})\b"
-        self.tier = tier
-        tiers = rf"(?P<tiers>{tier}(?:(?: ,)?(?: or| and)? {tier})*)"
-        self.scopes = (  # prepositional before adjectival, so a tier is never read twice
-            rf"(?:^| )(?:on|to|in|against) {tiers}(?: environment| tier)?(?= |$)",
-            r"(?:^| )(?:on|to|in|against) (?:any|every|all) (?:environment|tier)(?= |$)"
-            r"|(?:^| )anywhere(?= |$)",
-            rf"(?:^| ){tiers}(?= (?:{_SCOPE_NOUNS}))",
-        )
+        self.lex, self.q = lexicon, questions
+        self.slots = SlotReader(lexicon, catalog, questions)
 
-    # ---- shapes ----
-
-    def parse(self, text: str) -> tuple[str | None, Slots]:
+    def parse(self, text: str, raw: str) -> tuple[str | None, Slots]:
         found = [kind for kind, marker in _MARKERS.items() if re.search(marker, text)]
-        if not found:
-            self.q.ask("sentence", "No supported rule shape matches this sentence.")
-            return None, {}
         if len(found) > 1:
             self.q.ask(
                 "sentence",
@@ -174,9 +112,22 @@ class _Parser:
                 "one bullet compiles to one rule. Split it into separate bullets.",
             )
             return None, {}
+        if not found:
+            return self._prohibition_shape(text, raw)
         kind = found[0]
+        if kind == "without":
+            return self._without(text)
         slots = getattr(self, f"_{kind}")(text)
         return ("elevation" if kind == "expiry" else kind), slots
+
+    # ---- shapes ----
+
+    def _prohibition_shape(self, text: str, raw: str) -> tuple[str | None, Slots]:
+        core = self._match_core(text)
+        if core is None or not core[0]:
+            self.q.ask("sentence", self._closest(text, raw, core))
+            return None, {}
+        return "prohibition", self._core_slots(core)
 
     def _window(self, text: str) -> Slots:
         match = re.fullmatch(r"during (?P<cal>.+?) , (?P<core>.+)", text) or re.fullmatch(
@@ -185,47 +136,56 @@ class _Parser:
         if match is None:
             self.q.ask("sentence", "Write the window as 'During <calendar>, no <who> may ...'.")
             return {}
-        cal = self._lookup("calendar", "calendars", match["cal"], "a calendar the gateway has")
+        cal = self.slots.lookup("calendar", "calendars", match["cal"], "a calendar the gateway has")
         return {**self._prohibition(match["core"], "during"), **cal}
 
     def _evidence(self, text: str) -> Slots:
         core, evidence = text.split(" unless ", 1)
-        ev = self._lookup("evidence", "evidence", evidence, "evidence the gateway records")
+        ev = self.slots.lookup("evidence", "evidence", evidence, "evidence the gateway records")
         return {**self._prohibition(core, "unless"), **ev}
 
     def _approval(self, text: str) -> Slots:
         match = re.fullmatch(r"(?P<subject>.+?) (?:require|need) approval(?P<tail>.*)", text)
         assert match is not None  # the marker guarantees it
-        slots: Slots = {"principal": "anyone", **self._action_scope(match["subject"])}
-        tail = match["tail"]
-        who, tail = _take(
-            r"\bfrom (?P<who>.+?)(?= ,| given | within | in last | less than |$)", tail
+        slots: Slots = {"principal": "anyone", **self.slots.action_scope(match["subject"])}
+        return slots | self.slots.approval_tail(match["tail"])
+
+    def _without(self, text: str) -> tuple[str | None, Slots]:
+        """'no <who> may <action> without <approval | elevation> ...': the negative forms."""
+        core, condition = text.split(" without ", 1)
+        slots = self._prohibition(core, "without")
+        if approval := re.fullmatch(r"(?P<pre>.*?)\bapproval\b(?P<tail>.*)", condition):
+            self.slots.leftover(approval["pre"], "before 'approval'")
+            return "approval", slots | self.slots.approval_tail(approval["tail"])
+        if elevation := re.fullmatch(r"elevation\b(?P<tail>.*)", condition):
+            tail = re.sub(r"^ granted(?: to (?:it|agent|them))?\b", " ", elevation["tail"])
+            return "elevation", slots | self.slots.elevation_tail(tail)
+        self.q.ask(
+            "sentence",
+            f"'without {condition}': only an approval ('without approval from <N> different "
+            "engineers ...') or an elevation ('without an elevation granted to it less than "
+            f"<N> <unit> ago in its current session') can lift a prohibition, and "
+            f"'{condition}' is neither.",
         )
-        exclusion, tail = _take(rf"\b(?:{_alternation(self.lex.requester_exclusion)})\b", tail)
-        if who is not None:
-            slots |= self._approvers(who["who"], exclusion is not None)
-        slots |= self._age(tail)
-        tail = re.sub(_AGE, " ", tail, count=1)
-        self._leftover(tail, "after 'approval'")
-        return slots
+        return None, slots
 
     def _elevation(self, text: str) -> Slots:
         core, tail = text.split(" only with ", 1)
-        slots = self._core(core)
-        if slots.pop("negative", True):
+        match = self._match_core(core)
+        slots = self._core_slots(match) if match else {}
+        if match is None or match[0]:
             self.q.ask(
                 "sentence",
                 "'only with' needs a permission: 'An agent may <action> on "
                 "<tiers> only with an elevation ...'.",
             )
-        head, tail = _take(r"^elevation\b", tail)
+        head = re.match(r"elevation\b(?: granted(?: to (?:it|agent|them))?\b)?", tail)
         if head is None:
             self.q.ask(
                 "sentence", "Only 'only with an elevation ...' is supported after 'only with'."
             )
             return slots
-        _, tail = _take(r"\bgranted(?: to (?:it|agent|them))?\b", tail)
-        return slots | self._elevation_tail(tail)
+        return slots | self.slots.elevation_tail(tail[head.end() :])
 
     def _expiry(self, text: str) -> Slots:
         subject, tail = text.split(" expire after ", 1)
@@ -244,162 +204,64 @@ class _Parser:
             + SHAPES[2].split(": ", 1)[1],
         )
         who = match["who"]
-        slots = self._lookup("principal", "principals", who, "a principal") if who else {}
-        return slots | self._elevation_tail(f"expire after {tail}")
+        slots = self.slots.lookup("principal", "principals", who, "a principal") if who else {}
+        return slots | self.slots.elevation_tail(f"expire after {tail}")
 
-    # ---- slot phrases ----
+    # ---- the core '<who> may <action>' ----
 
     def _prohibition(self, core: str, marker: str) -> Slots:
-        slots = self._core(core)
-        if not slots.pop("negative", False):
+        match = self._match_core(core)
+        if match is None:
+            self.q.ask(
+                "sentence", f"Could not find '<who> may ...' or 'no <who> may ...' in '{core}'."
+            )
+            return {}
+        if not match[0]:
             self.q.ask(
                 "sentence",
                 f"'{marker}' needs a prohibition such as 'no agent may ...'; '{core}' is not one.",
             )
-        return slots
+        return self._core_slots(match)
 
-    def _core(self, core: str) -> Slots:
+    def _match_core(self, core: str) -> Core | None:
         passive = _PASSIVE.fullmatch(core)
-        if passive and passive["obj"] not in self.table["principals"]:
-            act = f"{passive['verb']} {passive['obj']}{passive['rest']}"
-            return {"negative": True, "principal": "anyone", **self._action_scope(act)}
+        if passive and passive["obj"] not in self.lex.tables["principals"]:
+            return True, "", f"{passive['verb']} {passive['obj']}{passive['rest']}"
+        if forbidden := _FORBIDDEN.fullmatch(core):
+            return True, forbidden["who"] or "", forbidden["act"]
         for pattern, negative in _CORES:
             if match := pattern.fullmatch(core):
-                who = self._lookup("principal", "principals", match["who"], "a principal")
-                return {"negative": negative, **who, **self._action_scope(match["act"])}
-        self.q.ask("sentence", f"Could not find '<who> may ...' or 'no <who> may ...' in '{core}'.")
-        return {}
+                return negative, match["who"], match["act"]
+        return None
 
-    def _lookup(self, slot: str, section: str, phrase: str, what: str) -> Slots:
-        value = self.table[section].get(phrase)
-        if value is None:
-            self.q.ask(slot, f"'{phrase}' is not {what} I know. Which one is meant?")
-            return {}
-        return {slot: value}
+    def _core_slots(self, core: Core) -> Slots:
+        _, who, act = core
+        principal: Slots = {"principal": "anyone"}
+        if who:
+            principal = self.slots.lookup("principal", "principals", who, "a principal")
+        return {**principal, **self.slots.action_scope(act)}
 
-    def _action_scope(self, phrase: str) -> Slots:
-        phrase, resource = self._scope(phrase)
-        actions = self._actions(phrase)
-        slots: Slots = {}
-        if actions:
-            slots["actions"] = actions
-            if resource is None and not self._targets_environment(actions):
-                resource = "any"  # nothing to scope: these tools never take an environment
-        if resource is not None:
-            slots["resource"] = resource
-        return slots
-
-    def _scope(self, phrase: str) -> tuple[str, object]:
-        found: list[re.Match[str]] = []
-        for pattern in self.scopes:
-            found += re.finditer(pattern, phrase)
-            phrase = re.sub(pattern, " ", phrase)
-        phrase = " ".join(phrase.split())
-        if len(found) > 1:
-            named = ", ".join(repr(m.group().strip()) for m in found)
-            self.q.ask(
-                "resource",
-                f"The environments are named more than once ({named}). "
-                "Name them once, e.g. 'on production or staging'.",
-            )
-            return phrase, None
-        if not found:
-            unknown = re.search(r"(?:^| )(?:on|to|in) (\S+) environment(?= |$)", phrase)
-            if unknown:
-                self.q.ask("resource", f"'{unknown[1]}' is not an environment tier I know.")
-            return phrase, None
-        tiers = found[0].groupdict().get("tiers")
-        if not tiers:
-            return phrase, "any"
-        names = [self.table["tiers"][t] for t in re.findall(self.tier, tiers)]
-        return phrase, {"tiers": list(dict.fromkeys(names))}
-
-    def _actions(self, phrase: str) -> list[str] | None:
-        phrase = " ".join(w for w in phrase.split() if w not in _QUANTIFIERS)
-        if not phrase:
-            return None
-        pieces = [phrase] if self._action(phrase) else re.split(r" (?:, or|,|or) ", phrase)
-        unknown = [piece for piece in pieces if not self._action(piece)]
-        if unknown:
-            quoted = ", ".join(f"'{piece}'" for piece in unknown)
-            self.q.ask(
-                "actions", f"{quoted} is not an action I know. Which action group or tool is meant?"
-            )
-            return None
-        return list(dict.fromkeys(self._action(piece) for piece in pieces))
-
-    def _action(self, piece: str) -> str | None:
-        return self.table["actions"].get(piece) or self.literal.get(piece)
-
-    def _targets_environment(self, actions: list[str]) -> bool:
-        return any(
-            tool.resource_arg
-            for name, tool in self.catalog.tools.items()
-            for action in actions
-            if name == action or action in self.catalog.group_closure(tool.group)
+    def _closest(self, text: str, raw: str, core: Core | None) -> str:
+        """The generic refusal, made specific where that is cheap to work out."""
+        hint = next(  # the first entry of the table that matches, not the leftmost word
+            (h.question for h in self.lex.shape_hints if any(vague_hits(raw, (h,)))), ""
         )
-
-    def _approvers(self, phrase: str, excludes_requester: bool) -> Slots:
-        count, distinct, role, unknown = None, False, None, []
-        for word in phrase.split():
-            if word.isdigit() or word in self.lex.numbers:
-                count = int(word) if word.isdigit() else self.lex.numbers[word]
-            elif word in _DISTINCT:
-                distinct = True
-            elif word in self.table["roles"]:
-                role = self.table["roles"][word]
-            else:
-                unknown.append(word)
-        if unknown:
-            self.q.ask("approvers", f"'{' '.join(unknown)}' in 'from {phrase}' is not understood.")
-        if count is None:
-            self.q.ask("approvers.count")
-        if role is None:
-            self.q.ask(
-                "approvers.role", f"'{phrase}' names no role I know. Which role must approve?"
+        lead = "No supported rule shape matches this sentence."
+        if core is not None:  # '<who> may <action>' with no prohibition
+            return (
+                f"{lead} Closest: {_PROHIBITION}. It grants a permission, but a rule can only "
+                f"restrict; say 'no {core[1]} may ...' (or add 'only with an elevation ...'). "
+                f"{hint}".strip()
             )
-        if count is not None and count > 1 and not distinct:
-            self.q.ask("approvers.distinct", count=count)
-        if not excludes_requester:
-            self.q.ask("approvers.exclude_requester")
-        if count is None or role is None or unknown:
-            return {}
-        distinct = distinct or count == 1  # a single approver is trivially distinct
-        approvers = {"count": count, "role": role, "distinct": distinct, "exclude_requester": True}
-        return {"approvers": approvers} if excludes_requester else {}
-
-    def _age(self, tail: str) -> Slots:
-        match = re.search(_AGE, tail)
-        if match is None:
-            return {}
-        value, unit = match["num"], self.table["units"].get(match["unit"])
-        number = int(value) if value.isdigit() else self.lex.numbers.get(value)
-        if number is None or unit is None:
-            self.q.ask(
-                "max_age",
-                f"'{value} {match['unit']}' is not a duration I can read. "
-                "Give a number and a unit (seconds, minutes or hours).",
-            )
-            return {}
-        return {"max_age": {"value": number, "unit": unit}}
-
-    def _elevation_tail(self, tail: str) -> Slots:
-        slots = self._age(tail)
-        tail = re.sub(_AGE, " ", tail, count=1)
-        session, tail = _take(rf"\b(?:{_alternation(self.lex.session_binding)})\b", tail)
-        if session is not None:
-            slots["session_bound"] = True
-        self._leftover(tail, "about the elevation")
-        return slots
-
-    def _leftover(self, tail: str, where: str) -> None:
-        rest = " ".join(w for w in tail.split() if w != ",")
-        if rest:
-            self.q.ask(
-                "sentence",
-                f"The words '{rest}' {where} were not understood, and dropping "
-                "them could change the rule. Remove or reword them.",
-            )
+        for word, shape, needs in _CLOSEST:
+            if word in text:
+                return (
+                    f"{lead} Closest: the {shape} shape, which still needs {needs}. {hint}".strip()
+                )
+        return (
+            f"{lead} Closest: {_PROHIBITION}, but no '<who> may' or 'no <who> may' was found. "
+            f"{hint}"
+        ).strip()
 
 
 def _hints(lex: Lexicon, catalog: Catalog, inventory: Inventory) -> dict[str, tuple[str, ...]]:
@@ -411,7 +273,7 @@ def _hints(lex: Lexicon, catalog: Catalog, inventory: Inventory) -> dict[str, tu
         "actions": actions,
         "resource": tiers,
         "resource.tiers": tiers,
-        "calendar": tuple(p for ps in raw["calendars"].values() for p in ps),
+        "calendar": tuple(p for ps in raw.get("calendars", {}).values() for p in ps),
         "approvers": ("from <N> different engineers, neither of whom is the requester",),
         "approvers.role": tuple(raw["roles"]),
         "approvers.distinct": ("different engineers",),
@@ -431,7 +293,11 @@ def parse_clause(
     *,
     lexicon: Lexicon = LEXICON,
 ) -> AnyRule | Refusal:
-    """The clause as a fully filled, validated rule, or a refusal with clarifying questions."""
+    """The clause as a fully filled, validated rule, or a refusal with clarifying questions.
+
+    ``lexicon`` must carry the vocabulary of the policy set ``catalog`` belongs to (``build``
+    loads it from the set's ``vocabulary.yaml``); the default is the core alone.
+    """
     check_lexicon(lexicon, catalog, inventory)
     questions = QuestionList(_hints(lexicon, catalog, inventory))
     hidden = sorted({c for c in clause.text if c.isalnum() and not c.isascii()})
@@ -443,7 +309,8 @@ def parse_clause(
         )
     for slot, question in vague_hits(clause.text, lexicon.vague):
         questions.ask(slot, question)
-    kind, slots = _Parser(lexicon, catalog, questions).parse(lexicon.norm(clause.text))
+    parser = _Parser(lexicon, catalog, questions)
+    kind, slots = parser.parse(lexicon.norm(clause.text), clause.text)
     for slot in REQUIRED.get(kind or "", ()):
         if slot not in slots:
             questions.ask(slot)

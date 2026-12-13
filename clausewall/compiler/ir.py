@@ -9,11 +9,13 @@ Rule kinds (discriminator ``kind``), each a ``forbid`` on its scope:
 - ``approval``  forbidden unless N fresh approvals by humans              → ``require_approval``
 - ``elevation`` forbidden unless a fresh elevation in this session        → ``deny``
 - ``evidence``  forbidden unless the gateway holds the named evidence     → ``deny``
+- ``prohibition`` forbidden, with nothing that lifts it                   → ``deny``
 
 Fan-out to several Cedar policies is the emitter's job, fixed per kind, so the IR stays one rule
 per clause: ``window`` emits one policy per calendar window; ``approval`` emits the gate plus a
 policy forbidding non-approver principals the ``approve`` action; ``elevation`` emits the expiry
-plus a policy forbidding agents the ``elevate`` action (only engineers grant elevations).
+plus a policy forbidding agents the ``elevate`` action (only engineers grant elevations);
+``prohibition`` emits one unconditional ``forbid``.
 
 ``assumed`` lists slots a human filled that the clause text does not state; sign-off must show
 them. Semantic checks against the catalog, inventory and calendars live in ``validate.py``.
@@ -128,7 +130,12 @@ class EvidenceRule(_Rule):
     evidence: Literal["config_passed_safety_checks", "claims_backed_by_receipts"]
 
 
-AnyRule = WindowRule | ApprovalRule | ElevationRule | EvidenceRule
+class ProhibitionRule(_Rule):
+    kind: Literal["prohibition"]
+    effect: Literal["deny"]
+
+
+AnyRule = WindowRule | ApprovalRule | ElevationRule | EvidenceRule | ProhibitionRule
 RULE = TypeAdapter(Annotated[AnyRule, Field(discriminator="kind")])
 
 

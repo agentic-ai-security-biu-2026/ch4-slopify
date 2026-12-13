@@ -1,7 +1,7 @@
 """Command-line entry point: `clausewall <command> [options]`."""
 
 import argparse
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 
 from clausewall import __version__
 from clausewall.cli_audit import add_audit_commands
@@ -28,4 +28,5 @@ def main(argv: Sequence[str] | None = None) -> int:
     if args.command is None:
         parser.print_help()
         return 2
-    return args.run(args)
+    run: Callable[[argparse.Namespace], int] = args.run  # set by every subcommand's parser
+    return run(args)

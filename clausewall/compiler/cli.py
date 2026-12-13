@@ -90,7 +90,8 @@ def _compile(args: argparse.Namespace) -> int:
         print(f"NOT BUILT: {exc}")
         return 1
     summary, code = _summary(result, args.out)
-    print("\n".join([*_report(result), *summary]))
+    warnings = [f"warning [{w.slot}] {w.message}" for w in result.warnings]
+    print("\n".join([*_report(result), *warnings, *summary]))
     return code
 
 
@@ -138,7 +139,7 @@ def _inputs(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--policies-dir", type=Path, default=DEFAULT_POLICIES)
 
 
-def add_compiler_commands(commands: argparse._SubParsersAction) -> None:
+def add_compiler_commands(commands: "argparse._SubParsersAction[argparse.ArgumentParser]") -> None:
     """Add the compiler commands; handlers are `set_defaults(run=...)` returning an exit code."""
     build = commands.add_parser("compile", help="compile the runbook into a sealed, tested bundle")
     _inputs(build)

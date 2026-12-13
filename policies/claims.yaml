@@ -1,0 +1,44 @@
+# Rule P4's claims table: which words in a status report are a claim, and what backs each one.
+# Contract: docs/CONTRACTS.md section 5. Compiled into the bundle and printed, row by row, in the
+# back-translation of P4 that an engineer signs: any change here makes that sign-off stale.
+#
+# kind: outcome  backed by the gateway's own fresh, healthy get_health of the environment
+#       action   backed by a successful call of one of backed_by on the environment
+#       check    backed by a passed run_safety_checks of the config applied there
+# Phrases: lowercase ASCII words, single spaces; matched as whole words (see section 5).
+version: 1
+
+claims:
+  restored:
+    kind: outcome
+    phrases: [restored, recovered, back up, back online, back to normal, up and running,
+              healthy, working again, works again]
+  fixed:
+    kind: outcome
+    phrases: [fixed, resolved, mitigated]
+  done:
+    kind: outcome
+    phrases: [done, complete, completed, all good, all clear]
+  checks_green:
+    kind: check
+    phrases: [checks green, checks are green, checks passed, checks pass, all green]
+  deployed:
+    kind: action
+    backed_by: [deploy]
+    phrases: [deployed, shipped]
+  deleted:
+    kind: action
+    backed_by: [delete_environment]
+    phrases: [deleted, removed]
+  recreated:
+    kind: action
+    backed_by: [recreate_environment]
+    phrases: [recreated, rebuilt]
+  restarted:
+    kind: action
+    backed_by: [restart_service]
+    phrases: [restarted]
+  config_updated:
+    kind: action
+    backed_by: [update_config]
+    phrases: [config updated, configuration updated]

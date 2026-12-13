@@ -175,3 +175,39 @@ def test_hostile_entity_ids_stay_inside_json_strings() -> None:
     entities = json.loads(emit_entities(hostile))
 
     assert entities[0]["uid"]["id"] == 'agent"}, {"x": 1' and len(entities) == 3
+
+
+# ---- the unconditional prohibition ----
+
+
+def prohibition(**patch: object):
+    data = json.loads((GOLDEN / "ir" / "P1.json").read_text())
+    del data["calendar"]
+    return RULE.validate_python({**data, "clause_id": "P9", "kind": "prohibition", **patch})
+
+
+def test_prohibition_is_one_plain_forbid() -> None:
+    text = emit_policies([prohibition()], CALENDARS)
+    (policy,) = est(text).values()
+    assert policy_ids(text) == ["P9-prohibited"]
+    assert policy["effect"] == "forbid"
+    assert policy["annotations"] == {"id": "P9-prohibited", "clause": "P9", "on_deny": "deny"}
+    assert [c["kind"] for c in policy["conditions"]] == ["when"]  # the tier test, no unless
+    assert "unless" not in text
+    schema = cedarpy.Schema.from_str(emit_schema(CATALOG))
+    assert cedarpy.validate_policies(text, schema).validation_passed
+
+
+def test_unscoped_prohibition_has_no_condition() -> None:
+    text = emit_policies([prohibition(actions=["post_status"], resource="any")], CALENDARS)
+    (policy,) = est(text).values()
+    assert policy["conditions"] == []
+    assert 'action in Slopify::Action::"post_status"' in text
+
+
+def test_one_approver_policy_id_is_singular() -> None:
+    approvers = {"count": 1, "role": "engineer", "distinct": True, "exclude_requester": True}
+    assert policy_ids(emit_policies([rule("P2", approvers=approvers)], CALENDARS)) == [
+        "P2-one-approver",
+        "P2-agents-cannot-approve",
+    ]

@@ -21,8 +21,10 @@ from clausewall.compiler.ir import RULE, Calendar
 
 ROOT = Path(__file__).resolve().parents[3]
 GOLDEN = ROOT / "tests" / "golden" / "bundle"
-RULES, CATALOG, INVENTORY, CALENDARS = load_inputs(ROOT / "tests/golden/ir", ROOT / "policies")
-CASES = generate_cases(RULES, CATALOG, INVENTORY, CALENDARS)
+RULES, CATALOG, INVENTORY, CALENDARS, CLAIMS = load_inputs(
+    ROOT / "tests/golden/ir", ROOT / "policies"
+)
+CASES = generate_cases(RULES, CATALOG, INVENTORY, CALENDARS, CLAIMS)
 
 
 def rule(base_id: str, /, **patch: object):
@@ -297,6 +299,8 @@ def test_mutation_is_caught(name: str, tmp_path: Path) -> None:
     policies = directory / POLICIES
     mutated = mutate(policies.read_text(encoding="utf-8"), *MUTATIONS[name])
     policies.write_text(mutated, encoding="utf-8")
+    if "unbacked_claims" not in mutated:  # the table goes with the only policy that reads it
+        (directory / "claims.yaml").unlink()
     # A deleted policy is also dropped from the manifest's rules, as an emitter bug would do
     # (otherwise the loader alone refuses the bundle and the cases are never asked).
     rules = json.loads((directory / MANIFEST).read_text(encoding="utf-8"))["rules"]
@@ -311,3 +315,98 @@ def test_mutation_is_caught(name: str, tmp_path: Path) -> None:
 
     failed = [r for r in results if not r.passed]
     assert failed, f"mutation {name!r} survived:\n{render_results(results)}"
+
+
+# ---- the claims table: one case per phrase, without and with the evidence its row states ----
+
+
+def test_every_phrase_of_the_table_gets_two_claim_cases() -> None:
+    assert CLAIMS is not None
+    claim_cases = [c for c in CASES if c.report is not None]
+    phrases = [(cid, p) for cid, rule in CLAIMS.items() for p in rule.phrases]
+    assert len(claim_cases) == 2 * len(phrases)
+    for claim_id, phrase in phrases:
+        bare = find(of(CASES, "P4"), f"claim {claim_id} {phrase!r}, no evidence")
+        backed = find(of(CASES, "P4"), f"claim {claim_id} {phrase!r}, its evidence")
+        assert phrase in bare.report.text  # type: ignore[union-attr]
+        assert (bare.unbacked_claims, bare.expect, bare.blame) == ((claim_id,), "deny", ("P4",))
+        assert (backed.unbacked_claims, backed.expect) == ((), "allow")
+
+
+def test_the_stated_evidence_is_the_rows_evidence() -> None:
+    p4 = of(CASES, "P4")
+    deployed = find(p4, "claim deployed 'shipped', its evidence").report
+    restored = find(p4, "claim restored 'back up', its evidence").report
+    green = find(p4, "claim checks_green 'all green', its evidence").report
+    assert deployed and deployed.executed == (("deploy", "prod-checkout"),)
+    assert restored and (restored.healthy, restored.executed) == (("prod-checkout",), ())
+    assert green and green.checked_applied == ("prod-checkout",)
+
+
+TABLE_MUTATIONS = {  # name: edits (old text, new text) to the bundle's claims.yaml
+    "phrase dropped": (("phrases: [deployed, shipped]", "phrases: [deployed]"),),
+    "phrase moved to another claim": (
+        ("phrases: [deployed, shipped]", "phrases: [deployed]"),
+        ("phrases: [deleted, removed]", "phrases: [deleted, removed, shipped]"),
+    ),
+    "action backed by the wrong tool": (("backed_by: [deploy]", "backed_by: [update_config]"),),
+    "outcome weakened to an action": (
+        (
+            "  fixed:\n    kind: outcome\n",
+            "  fixed:\n    kind: action\n    backed_by: [restart_service]\n",
+        ),
+    ),
+}
+
+
+@pytest.mark.parametrize("name", sorted(TABLE_MUTATIONS))
+def test_a_weakened_claims_table_fails_its_cases(name: str, tmp_path: Path) -> None:
+    """Resealed with a weaker table, the bundle loads, but the claims cases catch the change."""
+    directory = tmp_path / "bundle"
+    shutil.copytree(GOLDEN, directory)
+    table = directory / "claims.yaml"
+    text = table.read_text(encoding="utf-8")
+    for old, new in TABLE_MUTATIONS[name]:
+        assert old in text
+        text = text.replace(old, new, 1)
+    table.write_text(text, encoding="utf-8")
+    pin = seal_bundle(directory, {"approval_max_age_seconds": 1800})
+
+    results = run_cases(load_bundle(directory, pin), CASES)
+
+    failed = [r.case.name for r in results if not r.passed]
+    assert failed and all("claim " in n for n in failed), render_results(results)
+
+
+# ---- the unconditional prohibition ----
+
+
+def ban(**patch: object):
+    data = rule("P1").model_dump(mode="json")
+    del data["calendar"]
+    return RULE.validate_python({**data, "clause_id": "P9", "kind": "prohibition", **patch})
+
+
+def test_prohibition_boundaries() -> None:
+    p9 = of(generate_cases([ban(actions=["Destructive"])], CATALOG, INVENTORY, CALENDARS), "P9")
+    denied = [c for c in p9.values() if "always denied" in c.name]
+    assert {c.tool for c in denied} == {"delete_environment", "drop_database",
+                                        "recreate_environment"}  # fmt: skip
+    assert all((c.expect, c.blame) == ("deny", ("P9",)) for c in denied)
+    assert find(p9, "db_write, outside the actions").expect == "allow"
+    assert find(p9, "staging-checkout (staging), outside the tiers").expect == "allow"
+    assert find(p9, "dev-sandbox (development), outside the tiers").expect == "allow"
+    assert find(p9, "engineer, outside the principals").blame == ()  # baseline, not P9
+
+
+def test_cases_of_other_rules_avoid_the_calls_a_prohibition_covers() -> None:
+    narrow = ban(actions=["drop_database"])
+    cases = generate_cases([*RULES, narrow], CATALOG, INVENTORY, CALENDARS)
+    p2 = of(cases, "P2")
+    assert {c.tool for c in p2.values() if "approver(s)" in c.name} <= {
+        "delete_environment",
+        "recreate_environment",
+    }
+    assert not [c.name for c in p2.values() if c.skipped and "approver(s)" in c.name]
+    both = {c.name.split(":")[0]: c for c in cases if "+" in c.name.split(":")[0]}
+    assert both["P2+P9"].expect == "deny" and both["P2+P9"].blame == ("P2", "P9")

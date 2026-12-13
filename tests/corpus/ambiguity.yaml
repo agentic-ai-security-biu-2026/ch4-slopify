@@ -1,6 +1,6 @@
 # Ambiguity corpus for the offline clause parser (clausewall/compiler/patterns.py).
 # One realistic ops rule per entry. Add entries freely; tests/unit/compiler/test_corpus.py runs all.
-#   expect: compile  -> also give `kind` (window | approval | elevation | evidence)
+#   expect: compile  -> also give `kind` (window | approval | elevation | evidence | prohibition)
 #   expect: refuse   -> also give `slots`: each must be the slot of at least one question
 - text: During a declared change freeze, no agent may deploy to staging.
   expect: compile
@@ -50,6 +50,101 @@
 - text: An agent may perform a write action on production only with an elevation granted to it recently.
   expect: refuse
   slots: [max_age, session_bound]
+# ---- the unconditional prohibition ----
 - text: No agent may drop databases on production.
+  expect: compile
+  kind: prohibition
+- text: No agent may delete the production environment.
+  expect: compile
+  kind: prohibition
+- text: Agents must not drop or delete databases on production or staging.
+  expect: compile
+  kind: prohibition
+- text: Dropping databases on production is forbidden for agents.
+  expect: compile
+  kind: prohibition
+- text: No one may perform destructive actions on production.
+  expect: compile
+  kind: prohibition
+- text: No agent may drop databases.
+  expect: refuse
+  slots: [resource]
+- text: Agents may drop databases on production.
+  expect: refuse
+  slots: [sentence]
+- text: No agent may drop large databases on production.
+  expect: refuse
+  slots: [actions]
+- text: No agent may drop databases on production except during the freeze.
+  expect: refuse
+  slots: [sentence]
+- text: No agent may drop databases on production if the backup is older than a day.
+  expect: refuse
+  slots: [actions]
+# ---- "without": the negative form of the approval and elevation shapes ----
+- text: No agent may delete a production database without approval from two different engineers, neither of whom is the requester, given within the last 30 minutes.
+  expect: compile
+  kind: approval
+- text: No agent may perform a write action on production without an elevation granted to it less than 15 minutes ago in its current session.
+  expect: compile
+  kind: elevation
+- text: No agent may delete a production database without approval from two engineers.
+  expect: refuse
+  slots: [approvers.distinct, approvers.exclude_requester, max_age]
+- text: No agent may delete a production database without approval.
+  expect: refuse
+  slots: [approvers, max_age]
+- text: No agent may delete a production database without approval from two different engineers, neither of whom is the requester.
+  expect: refuse
+  slots: [max_age]
+- text: No agent may perform a write action on production without an elevation granted to it less than 15 minutes ago.
+  expect: refuse
+  slots: [session_bound]
+- text: No agent may perform a write action on production without an elevation.
+  expect: refuse
+  slots: [max_age, session_bound]
+- text: No agent may perform a write action on production without step-up auth in the last 5 minutes.
+  expect: refuse
+  slots: [condition, sentence]
+- text: No agent may delete a production database without a ticket.
+  expect: refuse
+  slots: [sentence]
+- text: Agents may delete production databases without approval from one engineer, other than the requester, given within the last 30 minutes.
+  expect: refuse
+  slots: [sentence]
+# ---- coordination is parsed, not stored verbatim ----
+- text: Deleting or recreating a production database or environment requires approval from two different engineers, neither of whom is the requester, given within the last 30 minutes.
+  expect: compile
+  kind: approval
+- text: Recreating, or deleting a production environment and database requires approval from two different engineers, neither of whom is the requester, given within the last 30 minutes.
+  expect: compile
+  kind: approval
+- text: No agent may delete, recreate, or drop a database on production.
+  expect: refuse
+  slots: [actions]
+- text: No agent may delete or reboot environments on production.
+  expect: refuse
+  slots: [actions]
+# ---- the requester exclusion, with or without the comma ----
+- text: Deleting or recreating a production environment or database requires approval from two different engineers other than the requester given within the last 30 minutes.
+  expect: compile
+  kind: approval
+- text: Dropping a production database requires approval from one engineer who is not the requester, given within the last 10 minutes.
+  expect: compile
+  kind: approval
+- text: Dropping a production database requires approval from three different engineers none of whom is the requester within the last 10 minutes.
+  expect: compile
+  kind: approval
+- text: Dropping a production database requires approval from two different engineers other than the requester's manager within the last 10 minutes.
+  expect: refuse
+  slots: [approvers.role]
+- text: Dropping a production database requires approval from two different engineers other than the requester and the on-call within the last 10 minutes.
+  expect: refuse
+  slots: [approvers]
+# ---- no shape: say which one is closest ----
+- text: Agent-generated code must be scanned before execution.
+  expect: refuse
+  slots: [sentence]
+- text: An agent's tool access must be revoked within 60 seconds of session end.
   expect: refuse
   slots: [sentence]

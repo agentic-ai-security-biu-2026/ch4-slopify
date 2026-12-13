@@ -23,6 +23,7 @@ import yaml
 import clausewall
 from clausewall.bundle import (
     BASELINE_CLAUSE,
+    CLAIMS,
     ENTITIES,
     MANIFEST,
     POLICIES,
@@ -33,8 +34,9 @@ from clausewall.bundle import (
 )
 from clausewall.canonical import sha256_hex, sha256_json
 from clausewall.catalog import Catalog, Inventory
+from clausewall.claim_table import ClaimTable, ClaimTableError, load_claim_table
 from clausewall.compiler.ambiguity import Refusal
-from clausewall.compiler.backtranslate import back_translate, signoff_problem
+from clausewall.compiler.backtranslate import CLAIMS_EVIDENCE, back_translate, signoff_problem
 from clausewall.compiler.cases import CaseResult, cases_to_json, generate_cases, run_cases
 from clausewall.compiler.clauses import Clause, split_clauses
 from clausewall.compiler.emit_cedar import (
@@ -44,15 +46,29 @@ from clausewall.compiler.emit_cedar import (
     policy_ids,
     rule_policies,
 )
-from clausewall.compiler.ir import AnyRule, ApprovalRule, Calendar, PendingSignoff, Signoff
-from clausewall.compiler.patterns import LEXICON, LEXICON_PATH, parse_clause
+from clausewall.compiler.ir import (
+    AnyRule,
+    ApprovalRule,
+    Calendar,
+    EvidenceRule,
+    PendingSignoff,
+    Signoff,
+)
+from clausewall.compiler.lexicon import (
+    LEXICON_PATH,
+    VOCABULARY_NAME,
+    Lexicon,
+    check_lexicon,
+    parse_lexicon,
+)
+from clausewall.compiler.patterns import parse_clause
 from clausewall.compiler.signoffs import (
     STORE_NAME,
     delete_signoff,
     load_signoffs,
     record_signoff,
 )
-from clausewall.compiler.validate import Problem, validate_rules
+from clausewall.compiler.validate import Problem, overlap_problems, validate_rules
 
 BASELINE_NAME = "baseline.cedar"
 INVENTORY_NAME = "inventory.yaml"
@@ -74,7 +90,10 @@ class Inputs:
     inventory: Inventory
     calendars: Mapping[str, Calendar]
     baseline: str
+    lexicon: Lexicon  # the core grammar plus this policy set's vocabulary.yaml
     tools_yaml: bytes  # copied byte for byte into the bundle
+    claims: ClaimTable | None  # claims.yaml of the set, if it has one (checked against tools)
+    claims_yaml: bytes | None  # copied byte for byte into the bundle when a rule uses it
     sources: Mapping[str, str]  # relative path -> sha256 of the raw bytes
 
 
@@ -95,6 +114,7 @@ class BuildResult:
     cases: tuple[CaseResult, ...]  # empty: the build stopped before the cases gate
     bundle_sha256: str | None  # None: no bundle was written
     orphaned: tuple[str, ...] = ()  # signed clause ids that are no longer in the runbook
+    warnings: tuple[Problem, ...] = ()  # across rules, reported but not blocking
 
     @property
     def unsigned(self) -> tuple[RuleResult, ...]:
@@ -141,35 +161,83 @@ def check_baseline(text: str) -> frozenset[str]:
 
 
 def load_inputs(root: Path, runbook: Path, policies_dir: Path) -> Inputs:
-    """Read every data file exactly once; ``sources`` pins each one by the hash of its bytes."""
-    calendars = sorted(set(LEXICON.tables["calendars"].values()))
-    names = (TOOLS, INVENTORY_NAME, BASELINE_NAME, *(f"{name}.yaml" for name in calendars))
+    """Read every data file exactly once; ``sources`` pins each one by the hash of its bytes.
+
+    The calendars read are those the set's vocabulary names and that exist beside it; a rule
+    naming a calendar that has no file is refused (``unknown_calendar``), never guessed. The
+    claims table is read if the set has one; a claims rule without it cannot be built.
+    """
+    core_bytes = LEXICON_PATH.read_bytes()
+    vocabulary_bytes = (policies_dir / VOCABULARY_NAME).read_bytes()
+    lexicon = parse_lexicon(yaml.safe_load(core_bytes), yaml.safe_load(vocabulary_bytes) or {})
+    calendars = sorted(set(lexicon.tables["calendars"].values()))
+    files = (f"{name}.yaml" for name in calendars)
+    names = (
+        TOOLS,
+        INVENTORY_NAME,
+        BASELINE_NAME,
+        *(f for f in files if (policies_dir / f).exists()),
+        *((CLAIMS,) if (policies_dir / CLAIMS).exists() else ()),
+    )
     raw = {name: (policies_dir / name).read_bytes() for name in names}
+    raw[VOCABULARY_NAME] = vocabulary_bytes
     runbook_bytes = runbook.read_bytes()
     sources = {_relative(runbook, root): sha256_hex(runbook_bytes)}
-    sources |= {_relative(policies_dir / n, root): sha256_hex(raw[n]) for n in names}
-    lexicon = LEXICON_PATH.relative_to(_PACKAGE_ROOT).as_posix()
-    sources[lexicon] = sha256_hex(LEXICON_PATH.read_bytes())
+    sources |= {_relative(policies_dir / n, root): sha256_hex(data) for n, data in raw.items()}
+    sources[LEXICON_PATH.relative_to(_PACKAGE_ROOT).as_posix()] = sha256_hex(core_bytes)
+    catalog = Catalog.model_validate(yaml.safe_load(raw[TOOLS]))
+    inventory = Inventory.model_validate(yaml.safe_load(raw[INVENTORY_NAME]))
+    check_lexicon(lexicon, catalog, inventory)
+    claims_yaml = raw.get(CLAIMS)
+    try:
+        claims = None if claims_yaml is None else load_claim_table(claims_yaml, catalog)
+    except ClaimTableError as exc:
+        raise BuildError(str(exc)) from exc
     return Inputs(
         clauses=split_clauses(runbook_bytes.decode("utf-8"), _relative(runbook, root)),
-        catalog=Catalog.model_validate(yaml.safe_load(raw[TOOLS])),
-        inventory=Inventory.model_validate(yaml.safe_load(raw[INVENTORY_NAME])),
-        calendars={c: Calendar.model_validate(yaml.safe_load(raw[f"{c}.yaml"])) for c in calendars},
+        catalog=catalog,
+        inventory=inventory,
+        calendars={
+            c: Calendar.model_validate(yaml.safe_load(raw[f"{c}.yaml"]))
+            for c in calendars
+            if f"{c}.yaml" in raw
+        },
         baseline=raw[BASELINE_NAME].decode("utf-8"),
+        lexicon=lexicon,
         tools_yaml=raw[TOOLS],
+        claims=claims,
+        claims_yaml=claims_yaml,
         sources=dict(sorted(sources.items())),
     )
 
 
 def _problem(rule: AnyRule, inputs: Inputs) -> str | None:
-    problem = signoff_problem(rule, inputs.catalog, inputs.inventory, inputs.calendars)
-    if problem is None and rule.signoff.signed_by not in inputs.inventory.engineers:
-        return f"signed by {rule.signoff.signed_by!r}, who is not an engineer in the inventory"
+    problem = signoff_problem(
+        rule, inputs.catalog, inputs.inventory, inputs.calendars, inputs.claims
+    )
+    signoff = rule.signoff  # approved whenever ``problem`` is None; isinstance narrows it
+    if (
+        problem is None
+        and isinstance(signoff, Signoff)
+        and signoff.signed_by not in inputs.inventory.engineers
+    ):
+        return f"signed by {signoff.signed_by!r}, who is not an engineer in the inventory"
     return problem
 
 
+def _text(rule: AnyRule, inputs: Inputs) -> str:
+    """Today's back-translation; a claims rule in a set without ``claims.yaml`` is an error."""
+    if uses_claims(rule) and inputs.claims is None:
+        raise BuildError(f"rule {rule.clause_id} is about claims, but there is no {CLAIMS}")
+    return back_translate(rule, inputs.catalog, inputs.inventory, inputs.calendars, inputs.claims)
+
+
+def uses_claims(rule: AnyRule) -> bool:
+    return isinstance(rule, EvidenceRule) and rule.evidence == CLAIMS_EVIDENCE
+
+
 def _result(rule: AnyRule, store: Mapping[str, Signoff], inputs: Inputs) -> RuleResult:
-    text = back_translate(rule, inputs.catalog, inputs.inventory, inputs.calendars)
+    text = _text(rule, inputs)
     signoff = store.get(rule.clause_id) or PendingSignoff(status="pending", back_translation=text)
     rule = rule.model_copy(update={"signoff": signoff})
     ids = tuple(policy_ids("".join(rule_policies(rule, inputs.calendars))))
@@ -201,12 +269,15 @@ def _metadata(inputs: Inputs, results: tuple[RuleResult, ...]) -> dict[str, obje
 def _bundle_files(inputs: Inputs, results: tuple[RuleResult, ...]) -> dict[str, bytes]:
     rules = emit_policies([r.rule for r in results], inputs.calendars)
     baseline = f"\n// ---- {BASELINE_NAME}, copied verbatim ----\n\n{inputs.baseline}"
-    return {
+    files = {
         POLICIES: (rules + baseline).encode("utf-8"),
         SCHEMA: emit_schema(inputs.catalog).encode("utf-8"),
         ENTITIES: emit_entities(inputs.inventory).encode("utf-8"),
         TOOLS: inputs.tools_yaml,
     }
+    if inputs.claims_yaml is not None and any(uses_claims(r.rule) for r in results):
+        files[CLAIMS] = inputs.claims_yaml  # only where a policy reads it: the loader's rule
+    return files
 
 
 def write_bundle(
@@ -227,7 +298,9 @@ def write_bundle(
         if set(loaded.annotations) != expected:
             raise BuildError(f"emitted policies {sorted(loaded.annotations)} != {sorted(expected)}")
         rules = [r.rule for r in results]
-        cases = generate_cases(rules, inputs.catalog, inputs.inventory, inputs.calendars)
+        cases = generate_cases(
+            rules, inputs.catalog, inputs.inventory, inputs.calendars, inputs.claims
+        )
         checked = run_cases(loaded, cases)
         if not all(result.passed for result in checked):
             return None, checked
@@ -243,10 +316,15 @@ def write_bundle(
         shutil.rmtree(staging, ignore_errors=True)
 
 
+def parse(inputs: Inputs, clause: Clause) -> AnyRule | Refusal:
+    """``clause`` parsed against the inputs' catalog, inventory, calendars and vocabulary."""
+    return parse_clause(
+        clause, inputs.catalog, inputs.inventory, inputs.calendars, lexicon=inputs.lexicon
+    )
+
+
 def _parse(inputs: Inputs) -> list[AnyRule | Refusal]:
-    return [
-        parse_clause(c, inputs.catalog, inputs.inventory, inputs.calendars) for c in inputs.clauses
-    ]
+    return [parse(inputs, c) for c in inputs.clauses]
 
 
 def compile_runbook(root: Path, runbook: Path, policies_dir: Path, out: Path) -> BuildResult:
@@ -257,11 +335,16 @@ def compile_runbook(root: Path, runbook: Path, policies_dir: Path, out: Path) ->
     refusals = tuple(p for p in parsed if isinstance(p, Refusal))
     store = load_signoffs(policies_dir / STORE_NAME)
     results = tuple(_result(r, store, inputs) for r in parsed if not isinstance(r, Refusal))
-    problems = tuple(validate_rules(r.rule for r in results))
+    blocking, warnings = overlap_problems(
+        [r.rule for r in results], inputs.catalog, inputs.inventory
+    )
+    problems = (*validate_rules(r.rule for r in results), *blocking)
     orphaned = tuple(sorted(set(store) - {c.id for c in inputs.clauses}))
     blocked = refusals or problems or orphaned or any(r.problem for r in results)
     sha, cases = (None, ()) if blocked else write_bundle(out, inputs, results)
-    return BuildResult(inputs.clauses, results, refusals, problems, cases, sha, orphaned)
+    return BuildResult(
+        inputs.clauses, results, refusals, problems, cases, sha, orphaned, tuple(warnings)
+    )
 
 
 def check_bundle(
@@ -284,7 +367,8 @@ def check_bundle(
         raise BuildError(f"clauses no longer parse: {refused}")
     rules = [p for p in parsed if not isinstance(p, Refusal)]
     return run_cases(
-        bundle, generate_cases(rules, inputs.catalog, inputs.inventory, inputs.calendars)
+        bundle,
+        generate_cases(rules, inputs.catalog, inputs.inventory, inputs.calendars, inputs.claims),
     )
 
 
@@ -298,10 +382,10 @@ def sign_clause(
         raise BuildError(f"no clause {clause_id!r} in {_relative(runbook, root)}")
     if signer not in inputs.inventory.engineers:
         raise BuildError(f"{signer!r} is not an engineer in the inventory")
-    rule = parse_clause(clause, inputs.catalog, inputs.inventory, inputs.calendars)
+    rule = parse(inputs, clause)
     if isinstance(rule, Refusal):
         raise BuildError(f"clause {clause_id} does not parse; nothing to sign:\n{rule.render()}")
-    text = back_translate(rule, inputs.catalog, inputs.inventory, inputs.calendars)
+    text = _text(rule, inputs)
     signoff = Signoff(
         status="approved", back_translation=text, signed_by=signer, signed_at=signed_at
     )

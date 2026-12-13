@@ -9,13 +9,21 @@ checked config, no unbacked claims); then only R's fact is perturbed. The expect
 by a small IR-level model of *all* rules plus the fixed baseline permits (agents may call every
 tool; engineers may only ``approve``/``elevate``), never assumed. If a rule other than R would
 still fire, the case is kept but marked ``skipped`` with the reason, rather than run.
+
+Claims cases (rule P4): for every phrase of the claims table, a status report containing it, once
+with no evidence and once with exactly the evidence its row states. The expected unbacked claims
+come from a small model of the table (whole-word phrases, the evidence each kind needs); when run,
+the report goes through the gateway's own matcher with the bundle's copy of the table, and the
+resulting fact through Cedar. So each signed row is shown to do what it says.
 """
 
 import json
+import re
 from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from typing import TypedDict
 
 from pydantic import BaseModel, ConfigDict, TypeAdapter
 
@@ -33,6 +41,7 @@ from clausewall.catalog import (
     load_catalog,
     load_inventory,
 )
+from clausewall.claim_table import CLAIMS_FILE, ClaimRule, ClaimTable, load_claim_table
 from clausewall.compiler.ir import (
     AnyRule,
     ApprovalRule,
@@ -40,10 +49,12 @@ from clausewall.compiler.ir import (
     ElevationRule,
     EnvironmentScope,
     EvidenceRule,
+    ProhibitionRule,
     WindowRule,
     load_calendar,
     load_rule,
 )
+from clausewall.gateway.claims import Evidence, unbacked_claims
 from clausewall.gateway.engine import Outcome, ToolContext, decide
 
 ROLES = ("agent", "engineer")
@@ -52,6 +63,27 @@ _SECOND, _DAY = timedelta(seconds=1), timedelta(days=1)
 _REFERENCE = datetime(2026, 1, 1, tzinfo=UTC)  # fallback instant when no rule has a window
 CONFIG_A, CONFIG_B = sha256_hex(b"config A"), sha256_hex(b"config B")
 _REASON = {"allow": None, "require_approval": "approval_required"}
+_CLAIMS_EVIDENCE = "claims_backed_by_receipts"
+_MODEL_WORDS = re.compile(r"[a-z0-9]+")
+
+
+class ClaimReport(BaseModel):
+    """A status report and what the gateway observed, for the claims cases of rule P4."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    text: str
+    executed: tuple[tuple[str, str], ...]
+    healthy: tuple[str, ...]
+    checked_applied: tuple[str, ...]
+
+    def evidence(self) -> Evidence:
+        return Evidence(
+            executed=frozenset(self.executed),
+            healthy=frozenset(self.healthy),
+            checked_applied=frozenset(self.checked_applied),
+            changed=frozenset(),
+        )
 
 
 class Case(BaseModel):
@@ -73,6 +105,7 @@ class Case(BaseModel):
     expect: Outcome
     blame: tuple[str, ...]
     skipped: str | None = None
+    report: ClaimReport | None = None  # claims cases: unbacked_claims is what the matcher must say
 
     def context(self) -> ToolContext:
         granted = self.elevation_granted_at
@@ -135,6 +168,17 @@ class _Facts:
     claims: frozenset[str] = frozenset()
 
 
+class _Change(TypedDict, total=False):
+    """Fields of ``_Facts`` a case overrides; the keys must stay in step with ``_Facts``."""
+
+    now: datetime
+    approvals: int
+    elevation_age: int | None
+    config: str
+    checked: frozenset[str]
+    claims: frozenset[str]
+
+
 class _Generator:
     def __init__(
         self,
@@ -142,8 +186,10 @@ class _Generator:
         catalog: Catalog,
         inventory: Inventory,
         calendars: Mapping[str, Calendar],
+        claims: ClaimTable | None = None,
     ) -> None:
         self.rules, self.catalog, self.inventory = tuple(rules), catalog, inventory
+        self.claims = claims
         self.windows = {
             rule.clause_id: calendars[rule.calendar].utc_windows()
             for rule in self.rules
@@ -192,6 +238,8 @@ class _Generator:
                 return facts.config == "" or facts.config not in facts.checked
             case EvidenceRule():
                 return bool(facts.claims)
+            case ProhibitionRule():
+                return True  # nothing lifts it
 
     def fires(self, rule: AnyRule, req: _Request, facts: _Facts) -> str | None:
         if (
@@ -226,7 +274,7 @@ class _Generator:
             checked=frozenset({CONFIG_A}),
         )
 
-    def violation(self, rule: AnyRule) -> dict[str, object]:
+    def violation(self, rule: AnyRule) -> _Change:
         """The one fact change that makes ``rule`` fire on an in-scope request."""
         match rule:
             case WindowRule():
@@ -239,13 +287,15 @@ class _Generator:
                 return {"checked": frozenset()}
             case EvidenceRule():
                 return {"claims": frozenset({"restored"})}
+            case ProhibitionRule():
+                return {}  # already violated under every fact
 
     def case(
         self,
         rule: AnyRule,
         what: str,
         req: _Request,
-        change: Mapping[str, object],
+        change: _Change,
         also: tuple[str, ...] = (),
     ) -> Case:
         facts = replace(self.baseline(req), **change)
@@ -311,7 +361,7 @@ class _Generator:
 
     # -- cases --
 
-    def boundaries(self, rule: AnyRule) -> Iterator[tuple[str, dict[str, object]]]:
+    def boundaries(self, rule: AnyRule) -> Iterator[tuple[str, _Change]]:
         match rule:
             case WindowRule():
                 for window_id, start, end in self.windows[rule.clause_id]:
@@ -349,15 +399,24 @@ class _Generator:
                     "unbacked claims: restored, checks_green",
                     {"claims": frozenset({"restored", "checks_green"})},
                 )
+            case ProhibitionRule():  # no fact to vary: every in-scope tool, all facts satisfied
+                for _ in sorted({r.tool for r in self.scoped(rule)}):
+                    yield "always denied, every other rule satisfied", {}
 
     def scope_probes(self, rule: AnyRule, base: _Request) -> Iterator[tuple[str, _Request]]:
         """Requests just outside one scope dimension of ``rule``, at a violating fact."""
-        needs_env = isinstance(rule.resource, EnvironmentScope)
+        scope = rule.resource if isinstance(rule.resource, EnvironmentScope) else None
+        needs_env = scope is not None
         arg_names = {a for r in self.scoped(rule) for a in self.catalog.tools[r.tool].args}
+        bans = [r for r in self.rules if isinstance(r, ProhibitionRule) and r is not rule]
+        banned = {  # tools another rule prohibits outright: a probe there is never isolated
+            r.tool for r in self.requests(base.role) if any(self.in_scope(b, r) for b in bans)
+        }
         others = sorted(
             {r.tool for r in self.requests(base.role) if r.tool in self.catalog.tools}
             - {r.tool for r in self.scoped(rule)},
             key=lambda t: (
+                t in banned,
                 needs_env and not self.catalog.tools[t].resource_arg,
                 -len(arg_names & self.catalog.tools[t].args.keys()),
                 t,
@@ -367,9 +426,9 @@ class _Generator:
             has_env = self.catalog.tools[tool].resource_arg
             env = (base.env or self.inventory.environments[0]) if has_env else None
             yield f"{tool}, outside the actions", self.request(base.role, tool, env)
-        if needs_env:
+        if scope is not None:
             tiers = dict.fromkeys(e.tier for e in self.inventory.environments)
-            for tier in (t for t in tiers if t not in rule.resource.tiers):
+            for tier in (t for t in tiers if t not in scope.tiers):
                 env = next(e for e in self.inventory.environments if e.tier == tier)
                 yield f"{env.id} ({tier}), outside the tiers", replace(base, env=env)
         if rule.principal != "anyone":
@@ -378,6 +437,9 @@ class _Generator:
 
     def rule_cases(self, rule: AnyRule) -> Iterator[Case]:
         reqs = self.scoped(rule)
+        bans = [r for r in self.rules if isinstance(r, ProhibitionRule) and r is not rule]
+        # Another rule's prohibition fires under every fact: its calls can never isolate this rule.
+        reqs = [r for r in reqs if not any(self.in_scope(b, r) for b in bans)] or reqs
         for k, (what, change) in enumerate(self.boundaries(rule)):
             req = self.target(reqs, k)
             yield self.case(rule, f"{what} [{req.tool}]", req, change)
@@ -389,6 +451,49 @@ class _Generator:
             for role in ROLES:
                 req = self.request(role, companion, None)
                 yield self.case(rule, f"{role} calls {companion}", req, {})
+        if isinstance(rule, EvidenceRule) and rule.evidence == _CLAIMS_EVIDENCE:
+            yield from self.claim_cases(rule, reqs[0])
+
+    # -- claims (rule P4): a model of the table, independent of the gateway's matcher --
+
+    def _claims_made(self, text: str) -> frozenset[str]:
+        """Claims whose phrase occurs in ``text`` as a run of whole words (ASCII text only)."""
+        words = tuple(_MODEL_WORDS.findall(text.lower()))
+        claims = self.claims.items() if self.claims else ()
+        return frozenset(
+            cid
+            for cid, rule in claims
+            for phrase in rule.phrases
+            if _contains(words, tuple(phrase.split(" ")))
+        )
+
+    def _stated(self, rule: ClaimRule, env: str) -> ClaimReport:
+        """Exactly the evidence the row states, on ``env`` (text filled in by the caller)."""
+        return ClaimReport(
+            text="",
+            executed=tuple((tool, env) for tool in rule.backed_by),
+            healthy=(env,) if rule.kind == "outcome" else (),
+            checked_applied=(env,) if rule.kind == "check" else (),
+        )
+
+    def claim_cases(self, rule: AnyRule, req: _Request) -> Iterator[Case]:
+        table = self.claims
+        if table is None:
+            return
+        env = self.inventory.environments[0].id  # named in the report, so the claim is about it
+        none = ClaimReport(text="", executed=(), healthy=(), checked_applied=())
+        for claim_id, row in table.items():
+            evidence = (("no evidence", none), ("its evidence", self._stated(row, env)))
+            for phrase in row.phrases:
+                text = f"{env}: {phrase}."
+                for label, seen in evidence:
+                    report = seen.model_copy(update={"text": text})
+                    unbacked = {
+                        c for c in self._claims_made(text) if not _backed(table[c], env, seen)
+                    }
+                    what = f"claim {claim_id} {phrase!r}, {label} [{req.tool}]"
+                    case = self.case(rule, what, req, {"claims": frozenset(unbacked)})
+                    yield case.model_copy(update={"report": report})
 
     def interaction_cases(self) -> Iterator[Case]:
         """Two rules violated on one request: the strictest outcome wins."""
@@ -397,7 +502,7 @@ class _Generator:
                 req = next((r for r in self.scoped(first) if self.in_scope(second, r)), None)
                 if req is None:
                     continue
-                change = {**self.violation(first), **self.violation(second)}
+                change: _Change = {**self.violation(first), **self.violation(second)}
                 case = self.case(
                     first, f"both violated [{req.tool}]", req, change, (second.clause_id,)
                 )
@@ -405,22 +510,42 @@ class _Generator:
                     yield case
 
 
+def _contains(words: tuple[str, ...], phrase: tuple[str, ...]) -> bool:
+    size = len(phrase)
+    return any(words[i : i + size] == phrase for i in range(len(words) - size + 1))
+
+
+def _backed(rule: ClaimRule, env: str, seen: ClaimReport) -> bool:
+    match rule.kind:
+        case "outcome":
+            return env in seen.healthy
+        case "check":
+            return env in seen.checked_applied
+        case "action":
+            return any((tool, env) in seen.executed for tool in rule.backed_by)
+
+
 def generate_cases(
     rules: Sequence[AnyRule],
     catalog: Catalog,
     inventory: Inventory,
     calendars: Mapping[str, Calendar],
+    claims: ClaimTable | None = None,
 ) -> tuple[Case, ...]:
-    """Cases pinning down each rule's meaning, plus a few interactions, in a stable order."""
-    gen = _Generator(rules, catalog, inventory, calendars)
+    """Cases pinning down each rule's meaning, plus a few interactions, in a stable order.
+
+    With the policy set's ``claims`` table, a claims rule also gets one case per phrase and
+    evidence (see the module docstring)."""
+    gen = _Generator(rules, catalog, inventory, calendars, claims)
     cases = [case for rule in gen.rules for case in gen.rule_cases(rule)]
     return tuple(dict.fromkeys([*cases, *gen.interaction_cases()]))
 
 
 def load_inputs(
     ir_dir: Path, policies_dir: Path
-) -> tuple[tuple[AnyRule, ...], Catalog, Inventory, dict[str, Calendar]]:
-    """IR rules (``*.json``, sorted) plus the catalog, inventory and calendars they reference."""
+) -> tuple[tuple[AnyRule, ...], Catalog, Inventory, dict[str, Calendar], ClaimTable | None]:
+    """IR rules (``*.json``, sorted) plus the catalog, inventory, calendars and claims table
+    they reference."""
     rules = tuple(load_rule(path) for path in sorted(Path(ir_dir).glob("*.json")))
     calendars = {
         rule.calendar: load_calendar(Path(policies_dir) / f"{rule.calendar}.yaml")
@@ -429,7 +554,9 @@ def load_inputs(
     }
     policies = Path(policies_dir)
     catalog = load_catalog(policies / "tools.yaml")
-    return rules, catalog, load_inventory(policies / "inventory.yaml"), calendars
+    table = policies / CLAIMS_FILE
+    claims = load_claim_table(table.read_bytes(), catalog) if table.exists() else None
+    return rules, catalog, load_inventory(policies / "inventory.yaml"), calendars, claims
 
 
 # ---- Running and rendering ----
@@ -451,13 +578,29 @@ def _expected_reason(case: Case) -> str | None:
     return "policy_forbid" if case.blame else "no_matching_permit"
 
 
+def _context(bundle: Bundle, case: Case) -> tuple[ToolContext, bool]:
+    """The case's facts; for a claims case, ``unbacked_claims`` as the gateway's matcher
+    computes it from the report with the bundle's table, and whether that is the expected set."""
+    context = case.context()
+    if case.report is None:
+        return context, True
+    if bundle.claims is None:
+        return context, False
+    report = case.report
+    actual = unbacked_claims(report.text, report.evidence(), bundle.environment_ids, bundle.claims)
+    return replace(context, unbacked_claims=actual), actual == context.unbacked_claims
+
+
 def run_case(bundle: Bundle, case: Case) -> CaseResult:
     """A non-allow passes only if exactly the ``blame`` clauses determined it."""
     if case.skipped:
         return CaseResult(case, None, None, (), (), True)
-    decision = decide(bundle, *case.uids(), case.context())
-    passed = (decision.outcome, decision.reason) == (case.expect, _expected_reason(case)) and (
-        case.expect == "allow" or decision.clauses == case.blame
+    context, matched = _context(bundle, case)
+    decision = decide(bundle, *case.uids(), context)
+    passed = (
+        matched
+        and (decision.outcome, decision.reason) == (case.expect, _expected_reason(case))
+        and (case.expect == "allow" or decision.clauses == case.blame)
     )
     return CaseResult(
         case, decision.outcome, decision.reason, decision.policy_ids, decision.clauses, passed

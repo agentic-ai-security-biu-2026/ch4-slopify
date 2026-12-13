@@ -5,7 +5,7 @@ import pytest
 
 from clausewall.catalog import load_catalog, load_inventory
 from clausewall.compiler.ir import RULE, load_calendar
-from clausewall.compiler.validate import validate_rule, validate_rules
+from clausewall.compiler.validate import overlap_problems, validate_rule, validate_rules
 
 ROOT = Path(__file__).resolve().parents[3]
 POLICIES = ROOT / "policies"
@@ -73,3 +73,56 @@ def test_cross_rule_problems() -> None:
     other = RULE.validate_python({**golden("P2"), "max_age": {"value": 1, "unit": "hours"}})
     codes = {(p.code, p.slot) for p in validate_rules([p2, other])}
     assert codes == {("duplicate_clause", "clause_id"), ("conflicting_parameter", "max_age")}
+
+
+# ---- a prohibition that overlaps another rule ----
+
+
+def ban(**patch: object):
+    data = golden("P1")
+    del data["calendar"]
+    return RULE.validate_python({**data, "clause_id": "P9", "kind": "prohibition", **patch})
+
+
+def test_prohibition_validates_clean() -> None:
+    assert validate_rule(ban(), CATALOG, INVENTORY, CALENDARS) == []
+    assert validate_rule(ban(actions=["post_status"], resource="any"), CATALOG, INVENTORY,
+                         CALENDARS) == []  # fmt: skip
+
+
+def test_a_prohibition_covering_a_whole_approval_rule_blocks() -> None:
+    p2 = RULE.validate_python(golden("P2"))
+    blocking, warnings = overlap_problems([p2, ban(principal="anyone")], CATALOG, INVENTORY)
+    assert [(p.code, p.slot) for p in blocking] == [("unreachable_rule", "actions")]
+    assert "P9 always denies every call P2 holds for approval" in blocking[0].message
+    assert warnings == []
+
+
+@pytest.mark.parametrize(
+    ("patch", "extent"),
+    [
+        ({"principal": "agent"}, "some calls"),  # P2 also covers engineers
+        ({"principal": "anyone", "actions": ["drop_database"]}, "some calls"),
+    ],
+)
+def test_a_partial_overlap_with_an_approval_rule_warns(patch: dict, extent: str) -> None:
+    p2 = RULE.validate_python(golden("P2"))
+    blocking, warnings = overlap_problems([p2, ban(**patch)], CATALOG, INVENTORY)
+    assert blocking == []
+    assert [(p.code, p.slot) for p in warnings] == [("overlapping_rule", "actions")]
+    assert f"P9 always denies {extent} that P2 holds for approval" in warnings[0].message
+    assert "no approval lets them through" in warnings[0].message
+
+
+def test_a_prohibition_making_a_deny_rule_redundant_warns() -> None:
+    p1 = RULE.validate_python(golden("P1"))
+    blocking, warnings = overlap_problems([p1, ban()], CATALOG, INVENTORY)
+    assert blocking == [] and "every call that P1 also denies" in warnings[0].message
+    assert "it is redundant there" in warnings[0].message
+
+
+def test_disjoint_rules_do_not_overlap() -> None:
+    rules = [RULE.validate_python(golden(cid)) for cid in IDS]
+    narrow = ban(actions=["restart_service"], resource={"tiers": ["staging"]})
+    assert overlap_problems([*rules, narrow], CATALOG, INVENTORY) == ([], [])
+    assert overlap_problems(rules, CATALOG, INVENTORY) == ([], [])

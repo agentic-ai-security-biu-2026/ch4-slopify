@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from clausewall.bundle import BUNDLE_FILES, MANIFEST, Bundle, load_bundle
+from clausewall.bundle import BUNDLE_FILES, CLAIMS, MANIFEST, Bundle, load_bundle
 from clausewall.canonical import sha256_json
 from clausewall.compiler import build as build_module
 from clausewall.compiler.backtranslate import STALE
@@ -92,7 +92,7 @@ def test_two_builds_are_byte_identical(repo: Path) -> None:
     assert first.bundle_sha256 == second.bundle_sha256 is not None
     assert files(repo / "a") == files(repo / "b")
     assert files(evidence_dir(repo / "a")) == files(evidence_dir(repo / "b"))
-    assert set(files(repo / "a")) == {*BUNDLE_FILES, MANIFEST}
+    assert set(files(repo / "a")) == {*BUNDLE_FILES, CLAIMS, MANIFEST}
     assert set(files(evidence_dir(repo / "a"))) == {
         "cases.json",
         *(f"ir/{clause}.json" for clause in ("P1", "P2", "P3a", "P3b", "P4")),
@@ -116,10 +116,12 @@ def test_manifest_pins_sources_and_rules(repo: Path) -> None:
     assert sorted(manifest["sources"]) == [
         "clausewall/compiler/lexicon.yaml",
         "policies/baseline.cedar",
+        "policies/claims.yaml",
         "policies/freeze.yaml",
         "policies/inventory.yaml",
         RUNBOOK,
         "policies/tools.yaml",
+        "policies/vocabulary.yaml",
     ]
     p2 = manifest["rules"]["P2"]
     assert p2["policies"] == ["P2-two-approvers", "P2-agents-cannot-approve"]
@@ -206,6 +208,13 @@ STALE_EDITS = {
         "  - id: dev-sandbox",
         "  - id: prod-search\n    tier: production\n  - id: dev-sandbox",
     ),
+    "claims phrase": ("policies/claims.yaml", "[deployed, shipped]", "[deployed]"),
+    "claims evidence": ("policies/claims.yaml", "backed_by: [deploy]", "backed_by: [db_write]"),
+    "claims kind": (
+        "policies/claims.yaml",
+        "  fixed:\n    kind: outcome",
+        "  fixed:\n    kind: check",
+    ),
     "calendar": (
         "policies/freeze.yaml",
         "windows:",
@@ -224,6 +233,51 @@ def test_a_data_change_makes_the_signoff_stale(repo: Path, change: str) -> None:
 
     assert result.bundle_sha256 is None
     assert STALE in {r.problem for r in result.unsigned}
+
+
+# ---- the claims table: an input of P4, copied into the bundle ----
+
+
+def test_the_claims_table_is_copied_byte_for_byte(repo: Path) -> None:
+    assert build(repo).bundle_sha256
+    assert (repo / "out" / CLAIMS).read_bytes() == (repo / "policies" / CLAIMS).read_bytes()
+    manifest = json.loads((repo / "out" / MANIFEST).read_text(encoding="utf-8"))
+    assert CLAIMS in manifest["files"]
+
+
+def test_a_claims_rule_without_the_table_is_not_built(repo: Path) -> None:
+    (repo / "policies" / CLAIMS).unlink()
+
+    with pytest.raises(BuildError, match="P4 is about claims"):
+        build(repo)
+    assert not (repo / "out").exists()
+
+
+@pytest.mark.parametrize(
+    ("old", "new", "message"),
+    [
+        ("backed_by: [deploy]", "backed_by: [deploy_everything]", "not a catalog tool"),
+        ("backed_by: [deploy]", "backed_by: [get_health]", "must be a Write tool"),
+        ("phrases: [restarted]", "phrases: [restarted, shipped]", "only one claim"),
+        ("phrases: [restarted]", "phrases: [Restarted]", "should match pattern"),
+        ("phrases: [restarted]", "phrases: [\"!!\"]", "should match pattern"),
+        ("    kind: action\n    backed_by: [restart_service]", "    kind: sideways", "kind"),
+        ("  restarted:\n    kind: action\n    backed_by: [restart_service]\n", "  restarted:\n"
+         "    kind: outcome\n    backed_by: [restart_service]\n", "backed_by is required"),
+    ],
+)  # fmt: skip
+def test_a_bad_claims_table_is_not_built(repo: Path, old: str, new: str, message: str) -> None:
+    edit(repo / "policies" / CLAIMS, old, new)
+
+    with pytest.raises(BuildError, match=message):
+        build(repo)
+
+
+def test_the_observation_tools_must_have_the_shape_the_gateway_reads(repo: Path) -> None:
+    edit(repo / "policies" / "tools.yaml", "args: {config: object}", "args: {cfg: object}")
+
+    with pytest.raises(BuildError, match="run_safety_checks"):
+        build(repo)
 
 
 # ---- the generated cases are the last gate ----

@@ -3,7 +3,8 @@
 Every function is pure and deterministic. Fan-out per rule kind is fixed (see ``ir.py``):
 ``window`` emits one policy per calendar window, ``approval`` emits the gate plus a policy
 forbidding the non-approver principal type the ``approve`` action, ``elevation`` emits the expiry
-plus a policy forbidding agents the ``elevate`` action. Emitter rules from the spike
+plus a policy forbidding agents the ``elevate`` action, ``prohibition`` emits one ``forbid`` with
+no ``unless``. Emitter rules from the spike
 (docs/notes/cedarpy-spike.md): every policy annotated, no ``has`` guards, no optional attributes,
 half-open UTC ranges written as ``YYYY-MM-DDThh:mm:ssZ``.
 
@@ -32,6 +33,7 @@ from clausewall.compiler.ir import (
     ElevationRule,
     EnvironmentScope,
     EvidenceRule,
+    ProhibitionRule,
     WindowRule,
 )
 
@@ -147,7 +149,7 @@ def _approval(rule: ApprovalRule) -> list[str]:
     other = _OTHER_PRINCIPAL[rule.approvers.role]
     name = _COUNT[count] if count < len(_COUNT) else f"{count:d}"
     gate = _policy(
-        f"{rule.clause_id}-{name}-approvers",
+        f"{rule.clause_id}-{name}-approver{'' if count == 1 else 's'}",
         rule,
         "require_approval",
         _scope(rule),
@@ -179,6 +181,11 @@ def _evidence(rule: EvidenceRule) -> list[str]:
     return [_policy(f"{rule.clause_id}-{name}", rule, "deny", head, _tier_test(rule), condition)]
 
 
+def _prohibition(rule: ProhibitionRule) -> list[str]:
+    head = _scope(rule)
+    return [_policy(f"{rule.clause_id}-prohibited", rule, "deny", head, _tier_test(rule))]
+
+
 def rule_policies(rule: AnyRule, calendars: Mapping[str, Calendar]) -> list[str]:
     """The Cedar policies of one rule, in a fixed order."""
     match rule:
@@ -190,6 +197,8 @@ def rule_policies(rule: AnyRule, calendars: Mapping[str, Calendar]) -> list[str]
             return _elevation(rule)
         case EvidenceRule():
             return _evidence(rule)
+        case ProhibitionRule():
+            return _prohibition(rule)
 
 
 def policy_ids(text: str) -> list[str]:
