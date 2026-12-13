@@ -1,0 +1,166 @@
+"""``POST /sessions``, ``/approvals``, ``/elevations`` (docs/CONTRACTS.md sections 2.2-2.4).
+
+Each one checks steps 3-4, then does the rest inside one ``StateStore.update``: the check that
+the request is pending (or the agent has a session), Cedar, both audit lines and the record.
+Nothing can slip in between the check and the record, and if an audit line cannot be written
+the update raises and the state is left exactly as it was: no unaudited grant ever exists.
+"""
+
+from collections.abc import Callable
+from dataclasses import replace
+from datetime import datetime
+from secrets import token_hex
+
+from clausewall.bundle import Bundle
+from clausewall.canonical import utc_text
+from clausewall.catalog import NAMESPACE, PLATFORM, EntityUid, entity_string
+from clausewall.gateway.audit import (
+    AuditError,
+    approval_grant_line,
+    elevation_grant_line,
+    session_line,
+)
+from clausewall.gateway.engine import Decision, decide
+from clausewall.gateway.facts import grant_context
+from clausewall.gateway.pipeline import (
+    ALLOW,
+    AUDIT_UNAVAILABLE,
+    DeniedError,
+    Deps,
+    Draft,
+    Payload,
+    Reply,
+    Request,
+    denial_reply,
+    deny,
+    hash_or_none,
+    refuse,
+    request_clock,
+    valid_bundle,
+    write_decision,
+)
+from clausewall.gateway.state import (
+    GatewayState,
+    current_session,
+    is_pending,
+    record_approval,
+    record_elevation,
+    start_session,
+)
+
+PLATFORM_RESOURCE = entity_string(PLATFORM)
+Step = Callable[[GatewayState], tuple[GatewayState, Reply]]
+
+
+def _admit(deps: Deps, draft: Draft, request: Request) -> tuple[Bundle, Draft, datetime]:
+    """Steps 3-4 of section 2.1, shared by the three grant endpoints."""
+    bundle = valid_bundle(deps)
+    return bundle, *request_clock(deps, draft, request)
+
+
+def _atomically(deps: Deps, step: Step) -> Reply:
+    try:
+        return deps.store.update(step)
+    except AuditError:
+        return AUDIT_UNAVAILABLE
+
+
+def open_session(
+    deps: Deps, draft: Draft, principal: EntityUid, payload: Payload, request: Request
+) -> Reply:
+    try:
+        _, draft, _ = _admit(deps, draft, request)
+    except DeniedError as refusal:
+        return refuse(deps, draft, refusal.decision)
+    session_id = "s-" + token_hex(16)
+
+    def step(state: GatewayState) -> tuple[GatewayState, Reply]:
+        started, ended = start_session(state, principal, session_id)
+        write_decision(deps, draft, ALLOW)
+        deps.audit.append(
+            session_line(
+                draft.stamp,
+                receipt_id=draft.receipt_id,
+                principal=str(draft.principal),
+                session_id=session_id,
+                ended_session_id=ended,
+            )
+        )
+        return started, Reply(200, {"ok": True, "session_id": session_id})
+
+    return _atomically(deps, step)
+
+
+def approve(
+    deps: Deps, draft: Draft, principal: EntityUid, payload: Payload, request: Request
+) -> Reply:
+    request_id = payload.get("request_id")
+    draft = replace(
+        draft,
+        tool="approve",
+        resource=PLATFORM_RESOURCE,
+        args_sha256=hash_or_none({"request_id": request_id}),
+    )
+    try:
+        bundle, draft, now = _admit(deps, draft, request)
+    except DeniedError as refusal:
+        return refuse(deps, draft, refusal.decision)
+
+    def step(state: GatewayState) -> tuple[GatewayState, Reply]:
+        if not isinstance(request_id, str) or not is_pending(state, request_id):
+            decision = deny("unknown_request")
+        else:
+            decision = _grant_decision(bundle, principal, "approve", now)
+        decided = write_decision(deps, draft, decision)
+        if decision.outcome != "allow":
+            return state, denial_reply(draft, decision)
+        grant = {"request_id": request_id, "approver": principal.id, "issued_at": utc_text(now)}
+        deps.audit.append(approval_grant_line(draft.stamp, decided=decided, **grant))
+        approved = record_approval(state, str(request_id), principal, now)
+        return approved, _granted(draft, grant)
+
+    return _atomically(deps, step)
+
+
+def elevate(
+    deps: Deps, draft: Draft, principal: EntityUid, payload: Payload, request: Request
+) -> Reply:
+    agent_id = payload.get("agent")
+    draft = replace(
+        draft,
+        tool="elevate",
+        resource=PLATFORM_RESOURCE,
+        args_sha256=hash_or_none({"agent": agent_id}),
+    )
+    try:
+        bundle, draft, now = _admit(deps, draft, request)
+    except DeniedError as refusal:
+        return refuse(deps, draft, refusal.decision)
+    agent = EntityUid(type=f"{NAMESPACE}::Agent", id=agent_id if isinstance(agent_id, str) else "")
+
+    def step(state: GatewayState) -> tuple[GatewayState, Reply]:
+        session_id = current_session(state, agent)
+        if agent not in bundle.principals:
+            decision = deny("unknown_principal")
+        elif session_id is None:
+            decision = deny("no_active_session")
+        else:
+            decision = _grant_decision(bundle, principal, "elevate", now)
+        decided = write_decision(deps, draft, decision)
+        if decision.outcome != "allow" or session_id is None:
+            return state, denial_reply(draft, decision)
+        grant = {"agent": agent.id, "session_id": session_id, "granted_at": utc_text(now)}
+        deps.audit.append(elevation_grant_line(draft.stamp, decided=decided, **grant))
+        elevated = record_elevation(state, agent, session_id, now)
+        return elevated, _granted(draft, grant)
+
+    return _atomically(deps, step)
+
+
+def _grant_decision(bundle: Bundle, principal: EntityUid, action: str, now: datetime) -> Decision:
+    uid = EntityUid(type=f"{NAMESPACE}::Action", id=action)
+    return decide(bundle, principal, uid, PLATFORM, grant_context(now))
+
+
+def _granted(draft: Draft, grant: dict[str, str]) -> Reply:
+    return Reply(200, {"ok": True, "decision": "allow", "receipt_id": draft.receipt_id, **grant})
