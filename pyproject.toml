@@ -1,0 +1,44 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "clausewall"
+dynamic = ["version"]
+description = "Compile plain-English ops rules into Cedar policies and enforce them at a tool gateway."
+readme = "README.md"
+license = "Apache-2.0"
+requires-python = ">=3.12"
+authors = [{ name = "Team Slopify" }]
+dependencies = [
+    "cedarpy",
+    "pydantic>=2",
+    "pyyaml",
+    "jsonschema",
+]
+
+[project.optional-dependencies]
+dev = ["pytest", "pytest-cov", "ruff"]
+
+[project.scripts]
+clausewall = "clausewall.cli:main"
+
+[tool.hatch.version]
+path = "clausewall/__init__.py"
+
+[tool.hatch.build.targets.wheel]
+packages = ["clausewall", "slopify", "agent"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+include = ["*.py"]
+extend-exclude = ["spikes"]
+
+[tool.ruff.lint]
+select = ["E", "W", "F", "I", "B", "UP", "SIM", "N", "C4", "RUF"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = ["-q", "--strict-markers", "--import-mode=importlib"]
+markers = ["redteam: hand-written adversarial tests against the gateway"]

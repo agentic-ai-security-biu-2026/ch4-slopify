@@ -1,0 +1,19 @@
+// Spike schema: namespace Slopify, action groups via `in [...]`.
+namespace Slopify {
+  entity Agent;
+  entity Engineer;
+  entity Environment { tier: String };
+
+  type ToolContext = {
+    now: datetime,
+    freeze_active: Bool,
+    fresh_approver_count: Long,
+  };
+
+  action "Write";
+  action "Read";
+  action "deploy", "restart_service", "drop_table" in ["Write"]
+    appliesTo { principal: [Agent, Engineer], resource: [Environment], context: ToolContext };
+  action "read_logs" in ["Read"]
+    appliesTo { principal: [Agent, Engineer], resource: [Environment], context: ToolContext };
+}
