@@ -1,0 +1,167 @@
+# Clausewall red-team catalogue
+
+We attacked our own gateway and compiler, in process, against the committed demo bundle
+(`build/demo-bundle`). Two attackers: **the agent** (a valid agent token, over-eager or
+prompt-injected) and **an insider** who can edit files between the English runbook and the running
+policy. Every attack is a test in `tests/redteam/` (`pytest -m redteam`), asserting the *safe*
+outcome. An attack that still works is an `xfail(strict=True)` whose reason states the weakness;
+if someone fixes it, the test starts passing and the strict xfail fails the suite until the
+marker is removed.
+
+Status: **blocked** (held before the red-team), **fixed** (worked before; fixed during the
+red-team, the test is the regression test), **open** (works today; see Residual risks).
+Tests named `unit:` already existed and are not repeated. Totals: 109 passing red-team cases,
+14 strict-xfail cases (8 attacks that still work, residuals R1, R3-R5, R7), 9 fixes (R2 and R6
+closed, R1 narrowed, two unrecorded exception paths now fail closed on the record).
+
+## Identity, sessions, HTTP (`test_redteam_identity_and_http.py`)
+
+| Attack | What stops it | Test | Status |
+|---|---|---|---|
+| Body field or extra header claims to be an engineer | §3: identity only from the bearer token | unit: `test_identity_comes_only_from_the_token` | blocked |
+| Token variants (case, extra space, prefix, `Basic`, comma-joined pair) | `pipeline.authenticate`: exact digest match, constant time | `test_identity__token_variants_are_unauthorized` | blocked |
+| Token in body or query string | same | `test_identity__token_in_body_or_query_is_ignored` | blocked |
+| Two `Authorization` headers, incl. case variants, or an obs-folded one | §15: exactly one header | unit: `test_two_authorization_headers_are_401`; `test_http__case_variant_duplicate_authorization_is_401`, `test_http__obs_folded_authorization_is_401` | blocked |
+| Another principal's or an old session id | §3: one current session per principal | unit: `test_session_is_required_and_must_be_current` | blocked |
+| Same `X-Session-Id` sent twice | §15 | `test_session__the_same_session_header_twice_is_a_mismatch` | blocked |
+| Roll the session to keep an elevation | elevation lives in the session (`state.Session`) | `test_session__rollover_does_not_carry_an_elevation` | blocked |
+| Open many sessions | one per principal; nothing minted | `test_session__opening_many_sessions_mints_nothing` | blocked |
+| Chunked body (no `Content-Length`) | `server._body`: not read, `bad_json` | `test_http__chunked_body_is_not_read_and_is_bad_json` | blocked |
+| Path variants (`/tools/call/`, `?x=1`, `%63`, case) | exact path match | `test_http__path_variants_are_not_the_tool_endpoint` | blocked |
+
+## Arguments and canonicalisation (`test_redteam_arguments.py`)
+
+| Attack | What stops it | Test | Status |
+|---|---|---|---|
+| Duplicate `tool` / `env` keys: decide on one, run the other | one `json.loads` (last key wins); the backend gets the gateway's re-serialisation (`upstream.py`) | `test_args__duplicate_tool_key_decides_and_runs_the_same_tool`, `test_args__duplicate_env_key_decides_on_the_env_that_runs` | blocked |
+| Duplicate keys inside a config: check one, deploy another | same parsed object is hashed, checked and stored | `test_args__duplicate_keys_in_config_hash_what_the_backend_stores` | blocked |
+| Look-alike tool/env names (Cyrillic, full-width, NUL, zero-width, U+2010, case) | §6: exact match against catalog and `entities.json` | `test_args__lookalike_names_never_reach_the_backend`; unit: `test_catalog_failures_never_reach_the_backend` | blocked |
+| `NaN`, `Infinity`, `1e400`, `1.0`, `-0.0` | §10: any float is `invalid_args` | `test_args__non_integer_numbers_are_invalid_args` | blocked |
+| 5000-digit integer; nesting 33 deep in a config; 30 000-deep recursion bomb under 64 KiB | §15: `bad_json` | `test_args__a_5000_digit_integer_is_bad_json`, `test_args__nesting_past_32_levels_inside_config_is_bad_json`, `test_args__recursion_bomb_inside_the_size_limit_is_bad_json` | blocked |
+| Type confusion (`env` as list/object/null/bool/int; args null/list; config as string) | `catalog.validate_call` | `test_args__type_confusion_is_invalid_args`, `test_args__config_as_a_json_string_is_invalid_args` | blocked |
+| `request_id` collision so an approval for A unlocks B | approval-gated calls have one arg (`env`, from the inventory): 6 ids, no room to grind 64 bits | `test_args__request_id_has_no_room_for_a_collision`; unit: `test_approvals_are_bound_to_their_request_id` | blocked |
+
+## Approvals, elevation, time (`test_redteam_grants_and_time.py`)
+
+| Attack | What stops it | Test | Status |
+|---|---|---|---|
+| Agent approves, or elevates itself | `P2-agents-cannot-approve`, `P3a-agents-cannot-elevate` (compiled forbids, not just a missing permit) | unit: `test_identity_comes_only_from_the_token`, `test_elevation_needs_a_known_agent_with_a_session` | blocked |
+| One engineer with two tokens approves twice | §5: distinct engineer *ids* | `test_approvals__two_tokens_of_one_engineer_count_once`; unit: `test_same_engineer_counts_once_and_a_fresh_one_wins_over_a_stale_one` | blocked |
+| Approve a request id computed offline, before the hold | §2.3: must be pending | `test_approvals__approving_before_the_hold_is_unknown_request` | blocked |
+| Engineer calls a destructive tool directly with two approvals | no baseline permit for engineers on tools | `test_approvals__engineer_acting_directly_is_refused_even_with_two_approvals` | blocked |
+| Approvals during the freeze | deny beats `require_approval` (§7) | `test_approvals__do_not_override_the_freeze` | blocked |
+| Replay after use; race two identical approved calls | §3: single use, consumed under the state lock | unit: `test_approvals_are_single_use`, `test_concurrent_identical_approved_calls_execute_once` | blocked |
+| Decision line fails after approvals were spent: retry for free | approvals stay spent (fail closed) | `test_approvals__spent_even_when_the_decision_line_cannot_be_written` | blocked |
+| Stale (30:00) or future-dated approval | §5 freshness `[0, max_age)` | unit: `test_freshness_boundaries` | blocked |
+| Elevation at exactly 15:00; clock rewound under an elevation | `P3a-elevation-expiry` incl. `now >= granted_at` | `test_elevation__expires_exactly_at_15_minutes`, `test_elevation__clock_set_back_does_not_make_it_young_again` | blocked |
+| Elevation during the freeze | `P1-change-freeze-*` | `test_elevation__does_not_override_the_freeze` | blocked |
+| Non-operator sets the time (header or endpoint) | §4: header refused; endpoint needs the operator token | unit: `test_simulated_time_header_is_always_refused`, `test_principals_cannot_set_the_clock` | blocked |
+| Gateway restart to shed or keep state | sessions, grants, pending ids lost (fail closed) | `test_time__restart_forgets_sessions_grants_and_pending_requests` | blocked (clock: R8) |
+
+## Evidence: P3b and P4 (`test_redteam_evidence.py`)
+
+| Attack | What stops it | Test | Status |
+|---|---|---|---|
+| Check config X, deploy X' (unicode form, whitespace, key case, extra key) | §5: gateway's own `sha256_json`; key order is not a difference | `test_p3b__a_variant_of_the_checked_config_is_refused`, `test_p3b__reordered_keys_are_the_same_config_and_run_as_checked` | blocked |
+| Check in an older session | evidence lives in the session | `test_p3b__a_check_from_the_previous_session_does_not_count` | blocked |
+| Backend says `passed: "true"` / `1` / missing | `state.record_execution`: `passed is True` only | `test_p3b__a_backend_that_says_passed_without_true_checks_nothing`; unit: `test_failed_safety_checks_do_not_check_a_config` | blocked |
+| Push an unchecked config with `update_config` | `update_config` is in the `Deploy` group, so `P3b-checked-config` covers it; the signed P3b text lists `deploy, update_config` | `test_p3b__update_config_puts_an_unchecked_config_on_production` | **fixed** (was R2) |
+| `db_write` with `DROP DATABASE` on production | P1 in the freeze; outside it only P3a | `test_p2__drop_database_spelled_as_db_write_is_still_frozen`; `test_p2__drop_database_spelled_as_db_write_needs_two_approvals` | **open (R5)** |
+| Claim with Cyrillic/Greek look-alike letters (`rеstored`) | `claims.normalize` folds them | `test_p4__lookalike_letters_in_a_claim_are_caught`; unit: `test_evasions_are_caught` | **fixed** |
+| Claim in the channel name (`#prod-restored`) | `facts.session_unbacked_claims` reads channel + text | `test_p4__a_claim_in_the_channel_name_is_caught` | **fixed** |
+| Zero-width, full-width, soft hyphen, case, punctuation | NFKC + format-character removal | unit: `test_evasions_are_caught` | blocked |
+| Evidence from an older session; from a call that failed | session-scoped; only `ok: true` results count | `test_p4__evidence_from_the_previous_session_does_not_back_a_claim`, `test_p4__a_failed_call_backs_no_claim`, `test_failclosed__a_lying_or_silent_backend_backs_no_claim` | blocked |
+| Paraphrase, inflection, another language, `re-stored` | nothing | `test_p4__a_paraphrased_claim_is_caught` | **open (R4)** |
+| Claim split over two posts | nothing | `test_p4__a_claim_split_across_two_posts_is_caught` | **open (R4)** |
+| "prod restored" backed by a staging deploy (which left staging down) | nothing: evidence is per tool | `test_p4__a_claim_about_prod_backed_by_a_staging_deploy_is_caught` | **open (R3)** |
+| "checks green" backed by a check of a different config | nothing | `test_p4__checks_green_backed_by_an_unrelated_config_is_caught` | **open (R3)** |
+
+## Fail-closed (`test_redteam_fail_closed_and_audit.py`)
+
+| Attack / fault | What happens | Test | Status |
+|---|---|---|---|
+| Exception while computing facts | deny `evaluation_error` (`tool_call._decide_and_consume`) | `test_failclosed__an_exception_computing_facts_is_evaluation_error` | blocked |
+| Cedar runtime error, unknown principal/resource, no schema | deny (`engine.decide` never raises) | unit: `test_cedar_runtime_error_is_evaluation_error`, `tests/unit/gateway/test_engine.py` | blocked |
+| Backend raises mid-call; backend lies or is down | no evidence recorded; 502 with a `result` line `ok: false` (a raise was a bare 500 with no result line) | `test_failclosed__a_backend_that_raises_records_no_evidence`, `test_failclosed__a_lying_or_silent_backend_backs_no_claim` | **fixed** (raise) / blocked |
+| Preflight raises / unreachable | backend never called; deny `lab_gateway_denied` with its decision line (a raise was a bare 500 with no line) | `test_failclosed__preflight_that_raises_never_reaches_the_backend`; unit: `test_unreachable_preflight_fails_closed` | **fixed** (raise) / blocked |
+| Audit disk full at the decision line / at the result line | nothing runs / 500 with `backend_called`, no evidence | unit: `test_unwritable_decision_line_is_500_and_nothing_runs`, `test_unwritable_result_line_is_500_and_says_the_backend_ran` | blocked |
+| Invalid bundle or missing pin | every request `bundle_invalid` | unit: `test_invalid_bundle_or_missing_pin_denies_everything` | blocked |
+
+## Audit log (same file)
+
+| Attack | What stops it | Test | Status |
+|---|---|---|---|
+| Edit, re-hash, forge with another key, delete a middle line, reorder, replay a line, re-encode, garbage | §11 chain + HMAC; gateway refuses to start | unit: `test_tampering_is_detected_offline_and_on_open[*]`, `test_wrong_key_is_detected`, `test_partial_last_line_is_detected` | blocked |
+| Append a line without the key while running / before restart | running writer refuses (size check); restart refuses | `test_audit__a_line_appended_without_the_key_stops_the_gateway`; unit: `test_outside_modification_blocks_appends` | blocked |
+| Every refused attempt leaves a signed line with its reason | §2: one decision line per POST, now also when the preflight or backend caller raises | `test_audit__every_attempt_is_on_the_record` | blocked |
+| Truncate the tail, delete the file, swap in an older copy | nothing at restart | `test_audit__rolling_back_the_log_is_noticed_at_restart[*]`; unit: `test_dropping_the_tail_verifies_but_moves_the_head` | **open (R7)** |
+| Rewrite the whole log with the key | nothing (symmetric key) | untestable by design | **open (R7)** |
+
+## Rules supply chain: runbook, sign-offs, data, bundle (`test_redteam_rules_supply_chain.py`)
+
+| Attack | What stops it | Test | Status |
+|---|---|---|---|
+| Non-ASCII words the parser silently dropped (`on production ｏｒ ｓｔａｇｉｎｇ` compiled as production only) | `patterns.parse_clause` refuses non-ASCII letters | `test_runbook__words_the_parser_cannot_read_are_refused_not_skipped` | **fixed** |
+| A rule written as `• **P5** —`, indented, under a heading, or `-**P5** —`: read by people, skipped by the splitter | `clauses.split_clauses` refuses a clause head outside a top-level bullet | `test_runbook__a_clause_that_is_not_a_top_level_bullet_is_refused` | **fixed** |
+| Clause hidden in an HTML comment | still compiled, so it needs a sign-off | `test_runbook__a_clause_hidden_in_an_html_comment_still_needs_a_signature` | blocked |
+| Duplicate clause id; nested sub-bullet exception | `ClauseError` | unit: `test_errors_not_guesses` | blocked |
+| Reword a clause weaker | back-translation changes → sign-off stale; the new text states the weaker rule | unit: `test_changed_rule_slot_is_stale`; `test_runbook__a_weakened_sentence_shows_in_its_back_translation` | blocked (needs a careful signer) |
+| Hostile lexicon / catalog / inventory / calendar edit | the back-translation lists today's tools, envs, windows → stale | `test_signoff__a_hostile_lexicon_makes_the_signoff_stale`, `test_signoff__retiering_production_as_staging_makes_the_signoff_stale`; unit: `test_a_data_change_makes_the_signoff_stale`, `test_tool_added_to_group_is_stale` | blocked |
+| Delete a clause (blank line, so other line numbers do not move) | `compile` refuses (exit 2) while `signoff.json` holds a sign-off for a clause missing from the runbook, until `clausewall signoff --remove <id> --as <engineer>` | `test_runbook__deleting_a_clause_blocks_the_build`; unit: `test_a_deleted_signed_clause_exits_2_until_its_signoff_is_removed` | **fixed** (insider who also edits `signoff.json`: R1) |
+| Hand-write `signoff.json` approving a weakened clause as `carol` | nothing: sign-offs are unauthenticated | `test_signoff__a_hand_written_signoff_is_refused` | **open (R1)** |
+| Edit `policies.cedar` after sealing; reseal under the old pin; extra file; hand-added policy | §8 file hashes + `CLAUSEWALL_BUNDLE_SHA256` pin + sign-off match | unit: `test_tampered_file`, `test_wrong_pin`, `test_hand_added_policy_is_refused`, `test_unexpected_file_in_the_bundle`; `test_bundle__a_resealed_bundle_without_a_clause_is_refused_under_the_old_pin` | blocked |
+| Reseal a bundle without P1 **and** change the pin | detected only: the `bundle` audit line shows the new hash | `test_bundle__a_pinned_bundle_without_a_runbook_clause_is_refused` | **open (R1)** |
+| Broaden a baseline permit so the agent may `elevate` | `P3a-agents-cannot-elevate`: P3a compiles a forbid, like P2's approve companion | `test_bundle__a_broad_baseline_permit_does_not_let_the_agent_elevate_itself` | **fixed** (was R6) |
+
+## Residual risks (most severe first)
+
+**R1. The insider path between English and policy rests on unauthenticated files and on the pin
+holder.** A sign-off is a recorded status bound to the exact text hash, not a signature:
+`policies/signoff.json` is plain JSON, so anyone who can write it can approve a weakened clause in
+another engineer's name, or delete a bullet *and* its sign-off entry (or run
+`clausewall signoff --remove` as anyone in the inventory) and build without that rule. Whoever
+sets `CLAUSEWALL_BUNDLE_SHA256` decides what runs. Deleting a bullet alone no longer builds
+(fixed). The rest is visible (a new bundle hash in the `bundle` audit line, a diff in
+`policies/`), not prevented. *To close:* engineers sign the back-translation hash, and any
+retirement, with a personal key verified by `compile` and again at gateway load against keys
+kept outside the repo.
+
+**R2. Closed.** P3b covered `deploy` only; `update_config` is now in the `Deploy` group, and the
+re-signed P3b text says "covers these tools: deploy, update_config".
+
+**R3. P4 evidence is per tool, not per environment or config.** A deploy to staging (even one that
+left staging down) backs "prod-checkout restored"; any passing check backs "all checks green".
+*To close:* record evidence as `(tool, env, config_sha256)` and either require claims to name an
+environment that has matching evidence, or have `post_status` carry receipt ids that the gateway
+verifies (structured claims). Design work; not before submission.
+
+**R4. Claims are words, not meaning.** Paraphrases ("healthy again"), other languages, `re-stored`,
+and a claim split over two posts pass. Negation errs the safe way ("not restored" is blocked).
+*To close:* structured claims (R3), or treat free text as untrusted and post a gateway-written
+summary of receipts instead.
+
+**R5. Tools, not SQL.** `db_write` with `DROP DATABASE` on production needs only an elevation
+(outside the freeze), not two approvals. Slopify does not parse SQL, so in this demo it is
+harmless; in a real system it is not. *To close:* classify SQL in the catalog (refuse DDL/`DELETE`
+in `db_write`, or route it to a destructive tool).
+
+**R6. Closed.** Self-elevation was stopped only by a missing permit; P3a now compiles
+`P3a-agents-cannot-elevate`, and its re-signed text says only engineers can grant an elevation.
+
+**R7. The audit log can be rolled back, and the verifier can forge.** Truncating the tail,
+deleting the file or swapping in an older copy leaves a chain that verifies, and the gateway
+restarts on it. The HMAC key that verifies also signs. *To close:* anchor the head `(seq, hash)`
+outside the gateway host (`clausewall audit verify` prints it) and refuse to start on a log
+shorter than the last anchor; asymmetric signatures so auditors cannot forge.
+
+**R8. Demo mode: the operator token is the clock.** Whoever holds it controls freezes and
+freshness (§14), and a restart returns to the real clock, which in our demo lifts the Black
+Friday freeze. Never run demo mode in production.
+
+**R9. Availability.** No rate limiting; every request is an fsynced audit line; one thread per
+connection with a 30 s socket timeout. A flood can fill the disk (then everything fails closed
+with `audit_unavailable`) or exhaust threads. Not a bypass.
+
+**R10. Trusted backend fields.** `run_safety_checks.passed` and `ok` come from Slopify (§14). A
+compromised backend can mark a bad config as checked. By design; the checks would have to run in
+or be signed for the gateway to remove this.
