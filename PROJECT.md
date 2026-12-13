@@ -247,4 +247,4 @@ minimum bar even if the compiler slips.
 - [ ] Members and GitHub usernames
 - [ ] Do we have a Nebius Token Factory key? (Not required.)
 - [ ] Cedar datetime in policy vs `freeze_active` computed by the gateway (decide after the spike)
-- [ ] Ownership split (suggestion: compiler / gateway and receipts / Slopify, Rex and demo)
+- [x] Task tracking: GitHub issues with milestones M1–M3; start with the pinned issue #1
