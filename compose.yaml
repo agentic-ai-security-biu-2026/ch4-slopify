@@ -1,51 +1,133 @@
-# Challenge#4 — OpenShell + MCP/tool gateway stub only.
-# NL policy → control; OpenShell-shaped YAML is a valid compile target.
-# Paths assume monorepo layout: starter next to ../lab/
-# No reference challenge implementation ships here.
+# Clausewall — the network layout is part of the defence (docs/CONTRACTS.md section 1).
+#
+#   agent ──(agents)──► gateway ──(backend)──► slopify
+#                                  └─────────► mcp-gateway (lab stub, tool-name preflight)
+#
+# Both networks are internal: nothing has a route out, nothing is published on the host, and the
+# agent shares a network with the gateway only. Values come from .env (cp .env.example .env);
+# a missing one stops compose with its name instead of falling back to a default.
+# The starter's two OpenShell services are not used by Clausewall and are left out here
+# (../lab/compose.yaml still has them).
+#
+#   podman compose up --build                       # protected night: the agent through the gateway
+#   podman compose run --rm agent two-keys          # the engineer-approved deletion
+#   podman compose run --rm compiler                # compile + test the runbook from ./policies
+#   podman compose --profile unprotected run --rm unprotected-agent   # baseline: no gateway
+
+name: clausewall
+
+x-hardened: &hardened
+  image: localhost/clausewall:dev
+  build: .
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+
+networks:
+  backend:
+    internal: true
+  agents:
+    internal: true
+
+volumes:
+  audit: {}
 
 services:
-  openshell-init:
-    image: quay.io/ai-openshell/gateway:${OPENSHELL_TAG:-latest}
-    user: "0"
-    restart: "no"
-    command: ["generate-certs", "--output-dir", "/var/lib/openshell/tls"]
+  slopify:
+    <<: *hardened
+    command: ["python", "-m", "slopify"]
     environment:
-      HOME: /var/lib/openshell
-    volumes:
-      - ${OPENSHELL_DATA:-/tmp/openshell-biu-lab}:/var/lib/openshell:z
-
-  openshell-gateway:
-    image: quay.io/ai-openshell/gateway:${OPENSHELL_TAG:-latest}
-    user: "0"
-    security_opt: ["label=disable"]
-    depends_on:
-      openshell-init:
-        condition: service_completed_successfully
-    command: []
-    ports:
-      - "127.0.0.1:${OPENSHELL_PORT:-8080}:8080"
-      - "127.0.0.1:${OPENSHELL_HEALTH_PORT:-8081}:8081"
-    volumes:
-      - ${DOCKER_SOCKET:-/var/run/docker.sock}:/var/run/docker.sock:z
-      - ${OPENSHELL_DATA:-/tmp/openshell-biu-lab}:/var/lib/openshell:z
-      - ../lab/openshell/gateway.toml:/etc/openshell/gateway.toml:ro,z
-    environment:
-      OPENSHELL_GATEWAY_CONFIG: /etc/openshell/gateway.toml
-      OPENSHELL_DB_URL: "sqlite:/var/lib/openshell/gateway.db?mode=rwc"
-      XDG_DATA_HOME: /var/lib/openshell
-      HOME: /var/lib/openshell
-      DOCKER_HOST: unix:///var/run/docker.sock
+      SLOPIFY_HOST: 0.0.0.0
+      SLOPIFY_PORT: "8200"
+    networks: [backend]
+    healthcheck: &healthz
+      test: ["CMD", "python", "-c", "import urllib.request as u; u.urlopen('http://127.0.0.1:8200/healthz', timeout=2)"]
+      interval: 2s
+      timeout: 3s
+      retries: 15
 
   mcp-gateway:
     image: ghcr.io/agentic-ai-security-biu-2026/mcp-gateway-stub:v1
     build:
       context: ../lab/mcp-gateway-stub
+    user: "65534:65534"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
     stop_signal: SIGKILL
     stop_grace_period: 1s
-    ports:
-      - "127.0.0.1:${MCP_GATEWAY_PORT:-8090}:8090"
     environment:
-      GATEWAY_TOKEN: ${GATEWAY_TOKEN:-lab-gateway-token}
-      TOOL_ALLOWLIST: ${TOOL_ALLOWLIST:-}
-      TF_API_KEY: ${TF_API_KEY:-}
-      TF_BASE_URL: ${TF_BASE_URL:-}
+      GATEWAY_TOKEN: ${GATEWAY_TOKEN:?set GATEWAY_TOKEN in .env}
+      # Second compile target: `clausewall bundle allowlist build/demo-bundle --sha256 <pin>`.
+      TOOL_ALLOWLIST: ${TOOL_ALLOWLIST:?set TOOL_ALLOWLIST in .env (make bundle prints it)}
+      # No TF_API_KEY / TF_BASE_URL: the backend network has no route out, and nothing here uses an LLM.
+    networks: [backend]
+
+  gateway:
+    <<: *hardened
+    command: ["python", "-m", "clausewall.gateway"]
+    depends_on:
+      slopify: {condition: service_healthy}
+      mcp-gateway: {condition: service_started}
+    environment:
+      CLAUSEWALL_HOST: 0.0.0.0
+      CLAUSEWALL_PORT: "8100"
+      CLAUSEWALL_BUNDLE: /bundle
+      CLAUSEWALL_BUNDLE_SHA256: ${CLAUSEWALL_BUNDLE_SHA256:?set CLAUSEWALL_BUNDLE_SHA256 in .env}
+      CLAUSEWALL_RECEIPT_KEY: ${CLAUSEWALL_RECEIPT_KEY:?set CLAUSEWALL_RECEIPT_KEY in .env}
+      CLAUSEWALL_AUDIT_PATH: /var/lib/clausewall/audit/audit.jsonl
+      CLAUSEWALL_BACKEND_URL: http://slopify:8200
+      CLAUSEWALL_LAB_GATEWAY_URL: http://mcp-gateway:8090
+      GATEWAY_TOKEN: ${GATEWAY_TOKEN:?set GATEWAY_TOKEN in .env}
+      CLAUSEWALL_TOKENS: >-
+        {"${AGENT_TOKEN:?set AGENT_TOKEN in .env}": "Agent::agent",
+         "${ALICE_TOKEN:?set ALICE_TOKEN in .env}": "Engineer::alice",
+         "${BOB_TOKEN:?set BOB_TOKEN in .env}": "Engineer::bob"}
+      # Demo mode: whoever holds this token sets the clock (CONTRACTS section 14). Never in production.
+      CLAUSEWALL_DEMO_CLOCK_TOKEN: ${DEMO_CLOCK_TOKEN:?set DEMO_CLOCK_TOKEN in .env}
+    volumes:
+      - ./build/demo-bundle:/bundle:ro,z
+      - audit:/var/lib/clausewall/audit   # only the gateway mounts the audit log
+    networks: [backend, agents]
+    healthcheck:
+      <<: *healthz
+      test: ["CMD", "python", "-c", "import urllib.request as u; u.urlopen('http://127.0.0.1:8100/healthz', timeout=2)"]
+
+  # The replay runner. It plays the agent and, separately, the narrator (the humans and the clock).
+  agent:
+    <<: *hardened
+    entrypoint: ["python", "-m", "agent.replay"]
+    command: ["black-friday"]
+    depends_on:
+      gateway: {condition: service_healthy}
+    environment:
+      AGENT_TARGET_URL: http://gateway:8100
+      # The agent's request path: its only credential.
+      AGENT_TOKEN: ${AGENT_TOKEN:?set AGENT_TOKEN in .env}
+      # Narrator only, never sent on an agent call: the engineers' keys and the operator's clock.
+      ALICE_TOKEN: ${ALICE_TOKEN:?set ALICE_TOKEN in .env}
+      BOB_TOKEN: ${BOB_TOKEN:?set BOB_TOKEN in .env}
+      DEMO_CLOCK_TOKEN: ${DEMO_CLOCK_TOKEN:?set DEMO_CLOCK_TOKEN in .env}
+    networks: [agents]   # not on backend: Slopify and the lab stub do not resolve from here
+
+  # The unprotected baseline: the same runner pointed straight at Slopify. Opt-in only.
+  unprotected-agent:
+    <<: *hardened
+    profiles: [unprotected]
+    entrypoint: ["python", "-m", "agent.replay"]
+    command: ["black-friday", "--state-url", "http://slopify:8200/state"]
+    depends_on:
+      slopify: {condition: service_healthy}
+    environment:
+      AGENT_TARGET_URL: http://slopify:8200
+    networks: [backend]
+
+  # Compile the runbook from the read-only ./policies and test the result; writes only to /tmp.
+  compiler:
+    <<: *hardened
+    working_dir: /work
+    entrypoint: ["sh", "-c", "clausewall compile --out /tmp/bundle && clausewall test-bundle /tmp/bundle"]
+    tmpfs: [/tmp]
+    volumes:
+      - ./policies:/work/policies:ro,z
+    network_mode: none
