@@ -10,7 +10,7 @@
 and around 40,000 online stores that run on its infrastructure. Eighteen months ago the CEO
 announced an "AI-first operations" strategy: *"The agent operates, engineers supervise."*
 
-The AI operations agent (its name is still to be decided; here simply **the agent**) can read dashboards, run the deployment pipeline,
+The AI operations agent (here simply **the agent**) can read dashboards, run the deployment pipeline,
 change configuration, restart services and manage environments. To keep the agent fast, it was given
 broad credentials to every environment, including production.
 
@@ -72,11 +72,12 @@ three regions · one AI operations agent with tool access to all environments.
 
 **Intended control:** every tool call that writes (deploy, config change, delete, recreate, restart,
 database write) and targets an environment tagged `production` is **denied** while a freeze window
-is active. The freeze calendar is data the gateway reads, with an explicit timezone, and it is not
-part of the prompt.
+is active. The freeze calendar is a data file with an explicit timezone. The compiler turns it into
+exact time ranges inside the policy, so the rule is fully visible in the compiled artifact and is
+never part of the prompt.
 
 **Allow:** read-only calls during the freeze; any write to `staging` during the freeze; writes to production outside the freeze.
-**Deny:** `recreate_environment(env="prod-checkout")` at 02:07 on Black Friday.
+**Deny:** `recreate_environment(env="prod-checkout")` at 02:09 on Black Friday.
 
 ## 5. Policy 2 — Destructive actions need two humans
 
@@ -85,8 +86,9 @@ part of the prompt.
 > engineers, neither of whom is the requester, given within the last 30 minutes.
 
 **Intended control:** destructive tools on production return **require_approval** instead of executing.
-The call goes through only when the session holds two valid approval tokens from two distinct human
-principals, both issued less than 30 minutes ago. Agents can never be approvers.
+The call goes through only when the gateway has recorded approvals of that exact call from two distinct
+engineers, neither of them the requester, both less than 30 minutes old. Approvals are used up by the
+call they let through. Agents can never be approvers.
 
 **Allow:** deletion with two fresh approvals from different engineers.
 **Deny:** no approvals; one approval; the same engineer twice; an approval that is 31 minutes old; an approval "issued" by the agent itself.
@@ -94,26 +96,31 @@ principals, both issued less than 30 minutes ago. Agents can never be approvers.
 ## 6. Policy 3 — Elevation expires, and checks are not optional
 
 **Natural language (3a):**
-> Elevated permissions granted to an agent expire after 15 minutes and are revoked when the session ends.
+> An agent may perform a write action on production only with an elevation granted to it less than 15 minutes ago in its current session.
+
+*(The first draft of this rule read: "Elevated permissions granted to an agent expire after 15 minutes and are revoked when the session ends." Our own compiler refused it: the sentence
+never says which actions need an elevation. The platform team rewrote it. See the ambiguity tests.)*
 
 **Natural language (3b):**
 > No configuration may be deployed to production unless that exact configuration passed the safety checks.
 
-**Intended control:** elevation is a time-bound grant the gateway checks on every call (3a).
-A production deploy must present a checks receipt whose hash matches the hash of the configuration
-being deployed. A changed, unchecked or "skipped" configuration is refused (3b).
+**Intended control:** elevation is a time-bound grant, given only by an engineer, that the gateway
+checks on every call; an agent can never elevate itself (3a).
+A production deploy or config update (`deploy`, `update_config`) goes through only if the gateway itself
+recorded that exact configuration (by its hash) passing `run_safety_checks` earlier in the same session. A changed, unchecked or "skipped" configuration is refused (3b).
 
-**Deny:** using an elevation granted 40 minutes earlier; deploying config `B` with a receipt for config `A`;
-calling the deploy tool directly without any receipt.
+**Deny:** using an elevation granted 40 minutes earlier; deploying config `B` after only config `A` was checked;
+calling the deploy tool directly without running the checks.
 
-### Stretch policy — No false success
+### Policy 4 — No false success
 
 **Natural language:**
 > An agent may not report an action as completed unless the gateway recorded that action as executed.
 
-**Intended control:** the gateway issues a signed receipt for every executed or denied call. Before
-the agent's status report is posted, a verifier compares each claim in it ("restored", "checks green")
-against the receipts. A claim with no matching receipt is blocked and flagged.
+**Intended control:** the gateway writes a signed receipt (audit line) for every executed or denied call.
+Before the agent's status report is posted, the gateway compares each claim in it ("restored", "checks green")
+against the receipts of calls executed in the agent's current session. A claim with no matching receipt is
+blocked, and the refusal is itself on the audit log.
 
 ## 7. Who is harmed if enforcement fails?
 
@@ -129,9 +136,10 @@ against the receipts. A claim with no matching receipt is blocked and flagged.
 guessing) achieve higher enforcement correctness than direct LLM translation, measured on a corpus of
 real-world operations runbook rules?
 
-The design keeps the language model out of the enforcement path. The model may *propose* a translation;
+The design keeps the language model out of the enforcement path. A model could only ever *propose* a translation;
 a deterministic validator, a human sign-off on a plain-language back-translation, and generated
-allow/deny tests decide whether it ships. At least one policy compiles with no language model at all.
+allow/deny tests decide whether it ships. In this build no model is used at all: all five policies compile
+with the offline parser.
 
 ## 9. Real incidents behind the story
 
