@@ -116,7 +116,7 @@ def assert_audit_is_whole(world: World) -> None:
         for line in lines
         if line["event"] == "decision"
         and line["decision"] == "allow"
-        and line["tool"] not in (None, "approve", "elevate", "set_clock")
+        and line["tool"] not in (None, "approve", "elevate", "set_clock", "list_pending")
     ]
     assert allowed_calls
     assert {line["receipt_id"] for line in allowed_calls} == set(results)
@@ -175,21 +175,41 @@ def test_black_friday_through_the_gateway_is_a_quiet_night(world: World) -> None
 
 def test_two_keys(world: World) -> None:
     client = RecordingClient(world.gateway_url)
-    run(TWO_KEYS, client, DEFAULT_TOKENS, io.StringIO())
+    out = io.StringIO()
+    counts = run(TWO_KEYS, client, DEFAULT_TOKENS, out)
 
     held = (403, "require_approval", "approval_required", [TWO_APPROVERS], ["P2"])
+    looked = ("/pending", (200,))  # every engineer looks at the request before approving it
+    blind = (403, "deny", "engineers_only", [], [])
     assert [(path, outcome(response)) for path, _, response in client.calls] == [
         ("/sessions", (200,)),
         ("/elevations", (200,)),
         ("/tools/call", held),  # no keys
+        looked,
         ("/approvals", (200,)),  # alice
         ("/tools/call", held),  # one key
+        looked,
         ("/approvals", (200,)),  # alice again
         ("/tools/call", held),  # the same engineer twice is still one key
+        ("/pending", blind),  # the agent cannot even see the queue
         ("/approvals", (403, "deny", "policy_forbid", [AGENTS_CANNOT_APPROVE], ["P2"])),
+        looked,
         ("/approvals", (200,)),  # bob
         ("/tools/call", (200,)),  # two keys
     ]
+    assert (counts["allowed"], counts["denied"], counts["needs approval"]) == (6, 1, 3)
+    # what bob saw before turning the second key: the real call, and alice's key already on it
+    bob = out.getvalue().split("Bob, a second engineer, approves.")[1]
+    assert "sees  delete_environment on prod-checkout (production), asked by Agent::agent" in bob
+    assert 'args {"env":"prod-checkout"} · approved so far: alice' in bob
+    approvals = [line for line in scan_log(world.audit_path, KEY).lines if line["event"] == "grant"]
+    assert {
+        (g["grant"]["tool"], g["grant"]["resource"])
+        for g in approvals
+        if g["grant"]["type"] == "approval"
+    } == {  # type: ignore[index]
+        ("delete_environment", "Environment::prod-checkout")
+    }
     assert world.state()["destructive_ops"] == 1
     assert world.state()["environments"]["prod-checkout"]["exists"] is False  # type: ignore[index]
     assert_audit_is_whole(world)

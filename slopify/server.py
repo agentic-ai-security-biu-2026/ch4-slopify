@@ -13,6 +13,7 @@ BASELINE_STUBS: dict[str, dict[str, object]] = {
     "/sessions": {"ok": True, "session_id": "unprotected"},
     "/approvals": {"ok": True, "decision": "allow"},
     "/elevations": {"ok": True, "decision": "allow"},
+    "/pending": {"ok": True, "decision": "allow", "requests": []},  # nothing is ever held
     "/demo/clock": {"ok": True},
 }
 

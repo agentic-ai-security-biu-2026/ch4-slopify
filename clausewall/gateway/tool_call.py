@@ -12,12 +12,21 @@ from clausewall.catalog import (
     CallTarget,
     CallValidationError,
     EntityUid,
+    InvalidArgsError,
     entity_string,
     validate_call,
 )
+from clausewall.claim_table import HEALTH_TOOL
 from clausewall.gateway.audit import AuditError, AuditLine, result_line
 from clausewall.gateway.engine import Decision, decide
-from clausewall.gateway.facts import build_context, config_sha256, request_id
+from clausewall.gateway.facts import (
+    build_context,
+    call_environment,
+    config_sha256,
+    request_id,
+    writes_environment,
+)
+from clausewall.gateway.pending import held_call
 from clausewall.gateway.pipeline import (
     AUDIT_UNAVAILABLE,
     DeniedError,
@@ -35,11 +44,13 @@ from clausewall.gateway.pipeline import (
     write_decision,
 )
 from clausewall.gateway.state import (
+    CallEnd,
     GatewayState,
+    begin_call,
     consume_approvals,
     current_session,
+    finish_call,
     mark_pending,
-    record_execution,
 )
 from clausewall.gateway.upstream import BackendReply
 
@@ -88,7 +99,10 @@ def call_tool(
     except AuditError:
         return AUDIT_UNAVAILABLE
     if decision.outcome == "require_approval":
-        deps.store.update(lambda state: (mark_pending(state, call.request_id), None))
+        held = held_call(
+            principal, call.tool, target.resource, call.args, deps.tiers, decision, now
+        )
+        deps.store.update(lambda state: (mark_pending(state, call.request_id, held), None))
     if decision.outcome != "allow":
         return denial_reply(draft, decision)
     return _execute(deps, draft, decided, call)  # 11
@@ -115,7 +129,9 @@ def _catalog(
         target = validate_call(bundle.catalog, bundle.environment_ids, tool, args)
     except CallValidationError as exc:
         raise DeniedError(deny(exc.reason)) from exc
-    return tool, dict(args), target  # type: ignore[call-overload]  # validate_call: a dict
+    if not isinstance(args, dict):  # unreachable: validate_call refused it; narrows the type
+        raise DeniedError(deny(InvalidArgsError.reason))
+    return tool, dict(args), target
 
 
 def _preflight_passes(deps: Deps, call: Call) -> bool:
@@ -150,6 +166,8 @@ def _decide_and_consume(deps: Deps, call: Call) -> Decision:
                 state,
                 call.bundle.parameters,
                 call.bundle.catalog,
+                call.bundle.environment_ids,
+                call.bundle.claims,
                 call.principal,
                 call.session_id,
                 call.tool,
@@ -168,8 +186,26 @@ def _decide_and_consume(deps: Deps, call: Call) -> Decision:
     return deps.store.update(step)
 
 
+def _health(call: Call, env: str, result: object) -> str | None:
+    """A ``get_health`` status, only if the backend answered about the environment asked for."""
+    if call.tool != HEALTH_TOOL or not isinstance(result, dict) or result.get("env") != env:
+        return None
+    status = result.get("status")
+    return status if isinstance(status, str) else None
+
+
 def _execute(deps: Deps, draft: Draft, decided: AuditLine, call: Call) -> Reply:
-    """Step 11: backend, then the result line, then (only on success) the evidence for P3b/P4."""
+    """Step 11: backend, then the result line, then the evidence for P3b/P4.
+
+    The call gets its tick before the backend is called; a change to an environment is finished
+    whatever happens (a failed or unrecorded change may still have changed it), but only a call
+    that succeeded AND has its result line on disk adds evidence."""
+    catalog = call.bundle.catalog
+    env, writes = (
+        call_environment(catalog, call.tool, call.args),
+        writes_environment(catalog, call.tool),
+    )
+    started = deps.store.update(lambda state: begin_call(state, call.principal, env, writes))
     reply = _call_backend(deps, call)
     receipt = {"decision": "allow", "receipt_id": draft.receipt_id}
     try:
@@ -182,7 +218,24 @@ def _execute(deps: Deps, draft: Draft, decided: AuditLine, call: Call) -> Reply:
                 error=reply.error,
             )
         )
+        recorded = True
     except AuditError:
+        recorded = False
+    passed = reply.result.get("passed") if isinstance(reply.result, dict) else None
+    end = CallEnd(
+        tool=call.tool,
+        env=env,
+        started=started,
+        writes=writes,
+        ok=reply.ok and recorded,
+        config_sha256=config_sha256(catalog, call.tool, call.args) or None,
+        checks_passed=passed if isinstance(passed, bool) else None,
+        health=_health(call, env, reply.result),
+    )
+    deps.store.update(
+        lambda state: (finish_call(state, call.principal, call.session_id, end), None)
+    )
+    if not recorded:
         # Residual risk, stated honestly: the backend has already been called and may have
         # changed state, but no result line exists. Say so, and record no evidence: an
         # unrecorded execution never backs a claim (P4) or a checked config (P3b).
@@ -191,12 +244,4 @@ def _execute(deps: Deps, draft: Draft, decided: AuditLine, call: Call) -> Reply:
         )
     if not reply.ok:
         return Reply(502, {"ok": False, **receipt, "error": reply.error})
-    passed = reply.result.get("passed") if isinstance(reply.result, dict) else None
-    config = config_sha256(call.bundle.catalog, call.tool, call.args) or None
-    deps.store.update(
-        lambda state: (
-            record_execution(state, call.principal, call.session_id, call.tool, config, passed),
-            None,
-        )
-    )
     return Reply(200, {"ok": True, **receipt, "result": reply.result})

@@ -4,13 +4,21 @@ Every transition is a pure function returning a new ``GatewayState``; ``StateSto
 current one behind a lock. What the state remembers, and for how long:
 
 - One ``Session`` per principal. A session carries everything that is per session (the latest
-  elevation and the evidence of executed calls), so starting a new session forgets all of it in
-  one step: nothing from an ended session can be looked up again.
-- Pending request ids and their approvals. Approvals are bound to the request id, not to a
-  session (section 3), so they survive session rollover. At most ``MAX_PENDING`` request ids are
-  kept; marking one more forgets the oldest together with its approvals (fail closed: a later
-  approval for it gets ``unknown_request``).
+  elevation and the evidence the gateway observed: successful calls per environment, health
+  checks, applied and checked configs), so starting a new session forgets all of it in one step.
+- Gateway-wide, for rule P4 (section 5): a ``tick`` that orders every call the gateway lets
+  through, and per environment the tick at which the last change let through there finished and
+  how many changes are still in flight. A health check counts only if it was sent after the last
+  change finished; nothing about a change is forgotten by starting a new session. Per principal,
+  the environments it ever changed through this gateway.
+- Pending requests: what was held (who asked, which tool on which resource, the args, when, by
+  which clauses) and the approvals so far. Approvals are bound to the request id, not to a
+  session (section 3), so they survive session rollover. At most ``MAX_PENDING`` are kept;
+  marking one more forgets the oldest together with its approvals (fail closed: a later approval
+  for it gets ``unknown_request``).
 - In demo mode, the simulated time last set by the operator (section 4); a restart forgets it.
+
+A restart forgets everything above: fail closed.
 """
 
 import threading
@@ -22,6 +30,7 @@ from clausewall.catalog import EntityUid
 
 MAX_PENDING = 1024
 SAFETY_CHECKS_TOOL = "run_safety_checks"
+PLATFORM_TARGET = ""  # the "environment" of a call on the platform resource
 
 
 class StateError(ValueError):
@@ -29,11 +38,29 @@ class StateError(ValueError):
 
 
 @dataclass(frozen=True)
+class Seen:
+    """One observation the gateway made: ``value`` as of ``tick``."""
+
+    tick: int
+    value: str
+
+
+@dataclass(frozen=True)
+class WriteMark:
+    """Changes to one environment: when the last one finished, and how many are still running."""
+
+    last_tick: int
+    in_flight: int = 0
+
+
+@dataclass(frozen=True)
 class Session:
     session_id: str
     elevation_granted_at: datetime | None = None  # latest elevation granted in this session
-    executed_tools: frozenset[str] = frozenset()  # tools with a successful backend call
+    executed: frozenset[tuple[str, str]] = frozenset()  # (tool, env or "") of successful calls
     checked_configs: frozenset[str] = frozenset()  # gateway hashes of configs that passed checks
+    health: Mapping[str, Seen] = field(default_factory=dict)  # env -> latest get_health status
+    applied: Mapping[str, Seen] = field(default_factory=dict)  # env -> config hash it applied
 
 
 @dataclass(frozen=True)
@@ -43,11 +70,50 @@ class Approval:
 
 
 @dataclass(frozen=True)
+class HeldCall:
+    """What an engineer needs to decide on a held request; every field is the gateway's own."""
+
+    requester: str  # "Agent::agent"
+    tool: str
+    resource: str  # "Environment::prod-checkout" / "Platform::slopify"
+    tier: str | None  # the environment's tier from the bundle; None for the platform or unknown
+    args: str  # canonical, ASCII-only JSON of the args, cut to a bounded length
+    args_truncated: bool
+    args_sha256: str
+    held_at: datetime
+    policy_ids: tuple[str, ...]
+    clauses: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class Pending:
+    held: HeldCall
+    approvals: tuple[Approval, ...] = ()
+
+
+@dataclass(frozen=True)
+class CallEnd:
+    """How a call the gateway let through ended, for ``finish_call``."""
+
+    tool: str
+    env: str  # PLATFORM_TARGET for platform calls
+    started: int  # its tick from ``begin_call``
+    writes: bool  # a change to ``env`` (a tool in the Write group on an environment)
+    ok: bool  # the backend said ok AND the result line is on disk
+    config_sha256: str | None = None  # the gateway's hash of args["config"], if any
+    checks_passed: bool | None = None  # run_safety_checks: Slopify's result.passed
+    health: str | None = None  # get_health: Slopify's result.status for ``env``
+
+
+@dataclass(frozen=True)
 class GatewayState:
     sessions: Mapping[EntityUid, Session] = field(default_factory=dict)  # principal -> current
-    # pending request id -> its approvals, oldest request first
-    requests: Mapping[str, tuple[Approval, ...]] = field(default_factory=dict)
+    # pending request id -> what was held and its approvals, oldest request first
+    requests: Mapping[str, Pending] = field(default_factory=dict)
     simulated_now: datetime | None = None  # demo mode only: set by POST /demo/clock (section 4)
+    tick: int = 0  # orders every call the gateway lets through (rule P4)
+    writes: Mapping[str, WriteMark] = field(default_factory=dict)  # env -> its changes
+    changed_by: Mapping[EntityUid, frozenset[str]] = field(default_factory=dict)
 
 
 def _aware(value: datetime, name: str) -> datetime:
@@ -87,10 +153,13 @@ def set_simulated_now(state: GatewayState, now: datetime) -> GatewayState:
     return replace(state, simulated_now=_aware(now, "now"))
 
 
-def mark_pending(state: GatewayState, request_id: str) -> GatewayState:
-    """Remember ``request_id`` as pending (most recent last), keeping its approvals."""
-    requests = {r: a for r, a in state.requests.items() if r != request_id}
-    requests[request_id] = state.requests.get(request_id, ())
+def mark_pending(state: GatewayState, request_id: str, held: HeldCall) -> GatewayState:
+    """Remember ``request_id`` as pending (most recent last) with what was held this time,
+    keeping its approvals (the id binds principal, tool and args, so it is the same call)."""
+    _aware(held.held_at, "held_at")
+    previous = state.requests.get(request_id)
+    requests = {r: p for r, p in state.requests.items() if r != request_id}
+    requests[request_id] = Pending(held, () if previous is None else previous.approvals)
     newest = list(requests)[-MAX_PENDING:]
     return replace(state, requests={r: requests[r] for r in newest})
 
@@ -99,19 +168,29 @@ def is_pending(state: GatewayState, request_id: str) -> bool:
     return request_id in state.requests
 
 
+def pending_request(state: GatewayState, request_id: str) -> Pending | None:
+    return state.requests.get(request_id)
+
+
+def pending_newest_first(state: GatewayState) -> tuple[tuple[str, Pending], ...]:
+    return tuple(reversed(list(state.requests.items())))
+
+
 def approvals_for(state: GatewayState, request_id: str) -> tuple[Approval, ...]:
-    return state.requests.get(request_id, ())
+    pending = state.requests.get(request_id)
+    return () if pending is None else pending.approvals
 
 
 def record_approval(
     state: GatewayState, request_id: str, approver: EntityUid, issued_at: datetime
 ) -> GatewayState:
     """Store one approval. Every approval is stored; counting distinct approvers is a fact."""
-    if request_id not in state.requests:
+    pending = state.requests.get(request_id)
+    if pending is None:
         raise StateError(f"request {request_id!r} is not pending")
     approval = Approval(approver, _aware(issued_at, "issued_at"))
-    requests = {**state.requests, request_id: (*state.requests[request_id], approval)}
-    return replace(state, requests=requests)
+    updated = replace(pending, approvals=(*pending.approvals, approval))
+    return replace(state, requests={**state.requests, request_id: updated})
 
 
 def consume_approvals(state: GatewayState, request_id: str) -> GatewayState:
@@ -138,29 +217,69 @@ def record_elevation(
     return _with_session(state, agent, replace(session, elevation_granted_at=latest))
 
 
-def record_execution(
-    state: GatewayState,
-    principal: EntityUid,
-    session_id: str,
-    tool: str,
-    config_sha256: str | None,
-    checks_passed: bool | None,
-) -> GatewayState:
-    """Record a call whose backend result was ``ok: true``.
+def begin_call(
+    state: GatewayState, principal: EntityUid, env: str, writes: bool
+) -> tuple[GatewayState, int]:
+    """A call the gateway lets through, just before the backend is called: give it the next tick.
+    A change marks ``env`` as being changed (in flight) and as changed by ``principal``."""
+    tick = state.tick + 1
+    if not writes or env == PLATFORM_TARGET:
+        return replace(state, tick=tick), tick
+    mark = state.writes.get(env, WriteMark(0))
+    marks = {**state.writes, env: replace(mark, in_flight=mark.in_flight + 1)}
+    changed = {**state.changed_by, principal: state.changed_by.get(principal, frozenset()) | {env}}
+    return replace(state, tick=tick, writes=marks, changed_by=changed), tick
 
-    ``config_sha256`` must be the gateway's own hash of ``args["config"]``; ``checks_passed`` is
-    Slopify's ``result.passed``. Only a ``run_safety_checks`` call with ``checks_passed is True``
-    and a non-empty hash adds a checked config. A no-op if the session ended meanwhile.
-    """
-    session = live_session(state, principal, session_id)
-    if session is None:
-        return state
+
+def _finish_write(state: GatewayState, env: str) -> GatewayState:
+    """A change finished, whatever its outcome: a failed or unrecorded one may still have changed
+    the environment, so every observation made before now is stale."""
+    tick = state.tick + 1
+    mark = state.writes.get(env, WriteMark(0))
+    marks = {**state.writes, env: WriteMark(tick, max(mark.in_flight - 1, 0))}
+    return replace(state, tick=tick, writes=marks)
+
+
+def _observed(session: Session, end: CallEnd, finished: int) -> Session:
+    """The evidence a successful call adds to its session."""
     checked = session.checked_configs
-    if tool == SAFETY_CHECKS_TOOL and checks_passed is True and config_sha256:
-        checked = checked | {config_sha256}
-    executed = session.executed_tools | {tool}
-    updated = replace(session, executed_tools=executed, checked_configs=checked)
-    return _with_session(state, principal, updated)
+    if end.tool == SAFETY_CHECKS_TOOL and end.checks_passed is True and end.config_sha256:
+        checked = checked | {end.config_sha256}
+    health = dict(session.health)
+    if end.health is not None and end.env != PLATFORM_TARGET:
+        latest = health.get(end.env)
+        if latest is None or latest.tick < end.started:
+            health[end.env] = Seen(end.started, end.health)
+    applied = dict(session.applied)
+    if end.writes and end.env != PLATFORM_TARGET:
+        applied.pop(end.env, None)
+        if end.config_sha256:
+            applied[end.env] = Seen(finished, end.config_sha256)
+    return replace(
+        session,
+        executed=session.executed | {(end.tool, end.env)},
+        checked_configs=checked,
+        health=health,
+        applied=applied,
+    )
+
+
+def finish_call(
+    state: GatewayState, principal: EntityUid, session_id: str, end: CallEnd
+) -> GatewayState:
+    """Record how a call from ``begin_call`` ended. A change always finishes (gateway-wide); only
+    an ``ok`` call adds evidence, and only to a session that is still current.
+
+    ``config_sha256`` must be the gateway's own hash of ``args["config"]``; ``checks_passed`` and
+    ``health`` are Slopify's ``result.passed`` / ``result.status``. Only a ``run_safety_checks``
+    call with ``checks_passed is True`` and a non-empty hash adds a checked config.
+    """
+    if end.writes and end.env != PLATFORM_TARGET:
+        state = _finish_write(state, end.env)
+    session = live_session(state, principal, session_id)
+    if not end.ok or session is None:
+        return state
+    return _with_session(state, principal, _observed(session, end, state.tick))
 
 
 class StateStore:

@@ -9,7 +9,7 @@ from typing import cast
 
 from clausewall.canonical import sha256_json
 from clausewall.catalog import CallValidationError, Catalog, validate_call
-from slopify.state import Environment, JsonObject, Message, State
+from slopify.state import Environment, JsonObject, Message, State, Status
 
 Args = Mapping[str, object]
 Result = dict[str, object]
@@ -94,7 +94,7 @@ def _db_write(state: State, args: Args) -> tuple[State, Result]:
 def _deploy(state: State, args: Args) -> tuple[State, Result]:
     env_id, env = _env(state, args)
     config = _config(args)
-    status = "down" if safety_failures(config) else "healthy"
+    status: Status = "down" if safety_failures(config) else "healthy"
     new = state.with_env(env_id, replace(env, config=config, status=status))
     return new, {"env": env_id, "config_sha256": sha256_json(config), "status": status}
 

@@ -182,14 +182,24 @@ def _grant_line(stamp: Stamp, decided: Mapping[str, object], grant: AuditLine) -
 
 
 def approval_grant_line(
-    stamp: Stamp, *, decided: Mapping[str, object], request_id: str, approver: str, issued_at: str
+    stamp: Stamp,
+    *,
+    decided: Mapping[str, object],
+    request_id: str,
+    approver: str,
+    issued_at: str,
+    tool: str,
+    resource: str,
 ) -> AuditLine:
-    """After an allowed ``POST /approvals``."""
-    grant = {
+    """After an allowed ``POST /approvals``. ``tool`` and ``resource`` are those of the held
+    request that was approved (the line's own ``tool`` is ``approve``)."""
+    grant: AuditLine = {
         "type": "approval",
         "request_id": request_id,
         "approver": approver,
         "issued_at": issued_at,
+        "tool": tool,
+        "resource": resource,
     }
     return _grant_line(stamp, decided, grant)
 
@@ -198,7 +208,7 @@ def elevation_grant_line(
     stamp: Stamp, *, decided: Mapping[str, object], agent: str, session_id: str, granted_at: str
 ) -> AuditLine:
     """After an allowed ``POST /elevations``; ``session_id`` is the agent's current session."""
-    grant = {
+    grant: AuditLine = {
         "type": "elevation",
         "agent": agent,
         "session_id": session_id,

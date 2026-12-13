@@ -6,6 +6,7 @@ exactly the lines section 2 promises for the requests the test made (see ``_chec
 
 import http.client
 import json
+import re
 import threading
 from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass, field, replace
@@ -200,7 +201,7 @@ def _check_audit(gateway: Gateway) -> None:
     for line in decisions:
         if line["decision"] != "allow" or line["receipt_id"] in gateway.unrecorded:
             continue
-        if line["tool"] == "set_clock":  # the decision line is the whole record of a clock set
+        if line["tool"] in ("set_clock", "list_pending"):  # the decision line is the whole record
             continue
         kind = {None: "session", "approve": "grant", "elevate": "grant"}.get(line["tool"], "result")
         expected[str(line["receipt_id"])] = kind
@@ -737,13 +738,132 @@ def test_cli_approve_and_elevate(
     assert cli_main(["elevate", "agent"]) == 0
     assert f"ALLOW elevation of agent in session {session}" in capsys.readouterr().out
     request = held_request(gw, session)
-    assert cli_main(["approve", request]) == 0
-    assert f"ALLOW approval of {request} by alice" in capsys.readouterr().out
-    assert cli_main(["approve", "0123456789abcdef"]) == 1
+    assert cli_main(["approve", request, "--yes"]) == 0
+    out = capsys.readouterr().out
+    assert f"ALLOW approval of {request} by alice" in out
+    assert "approved, as the gateway holds it:" in out
+    assert cli_main(["approve", "0123456789abcdef", "--yes"]) == 1  # looked up, never approved
     assert "DENY unknown_request" in capsys.readouterr().err
-    gw.posts += 3  # the CLI's requests
+    gw.posts += 4  # elevate; lookup + approve; one lookup
 
     monkeypatch.setenv("CLAUSEWALL_ENGINEER_TOKEN", TOKENS["agent"])
-    assert cli_main(["approve", request]) == 1
-    assert "DENY policy_forbid clauses=P2" in capsys.readouterr().err
+    assert cli_main(["approve", request, "--yes"]) == 1
+    assert "DENY engineers_only" in capsys.readouterr().err
     gw.posts += 1
+
+
+def test_cli_shows_the_request_and_asks_before_approving(
+    gw: Gateway, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setenv("CLAUSEWALL_URL", gw.url)
+    monkeypatch.setenv("CLAUSEWALL_ENGINEER_TOKEN", TOKENS["bob"])
+    session = gw.session()
+    gw.elevate()
+    request = held_request(gw, session)
+    assert gw.approve("alice", request)[0] == 200
+
+    assert cli_main(["pending"]) == 0
+    listed = capsys.readouterr().out
+    assert f"request {request}" in listed
+    assert "  tool         delete_environment" in listed
+    assert "  environment  prod-checkout (production)" in listed
+    assert "  asked by     Agent::agent" in listed
+    assert '  args         {"env":"prod-checkout"}' in listed
+    assert f"  held at      {AFTER} by P2 (P2-two-approvers)" in listed
+    assert "  approved by  alice" in listed
+
+    # not a terminal and no --yes: shown, nothing approved
+    assert cli_main(["approve", request]) == 1
+    assert "not a terminal" in capsys.readouterr().err
+    # on a terminal: the engineer answers
+    monkeypatch.setattr("sys.stdin.isatty", lambda: True)
+    monkeypatch.setattr("builtins.input", lambda prompt: "n")
+    assert cli_main(["approve", request]) == 1
+    shown = capsys.readouterr()
+    assert "  tool         delete_environment" in shown.out and "not approved" in shown.err
+    monkeypatch.setattr("builtins.input", lambda prompt: "y")
+    assert cli_main(["approve", request]) == 0
+    echo = capsys.readouterr().out  # the echo of what was approved, each key with its time
+    assert re.search(r"  approved by  alice at \S+Z, bob at \S+Z", echo)
+    gw.posts += 1 + 1 + 1 + 2  # pending; three lookups; one approval
+
+
+# --- the held-request queue (POST /pending) ---------------------------------------------------
+
+
+def test_agents_cannot_list_or_look_up_pending_requests(gw: Gateway) -> None:
+    session = gw.session()
+    gw.elevate()
+    request = held_request(gw, session)
+    for body in ({}, {"request_id": request}):
+        status, reply = gw.post("/pending", body, actor="agent")
+        assert (status, reply["decision"], reply["reason"], reply["tool"]) == (
+            403,
+            "deny",
+            "engineers_only",
+            "list_pending",
+        )
+        assert "requests" not in reply
+        line = last_decision(gw)
+        assert (line["tool"], line["principal"], line["reason"]) == (
+            "list_pending",
+            "Agent::agent",
+            "engineers_only",
+        )
+    assert gw.post("/pending", {}, actor="ghost")[1]["reason"] == "engineers_only"
+
+
+def test_the_listing_shows_the_real_call_whatever_the_agent_says(gw: Gateway) -> None:
+    """A prompt-injected agent describes its request as harmless; the engineer sees the call
+    the gateway validated and hashed, not the story."""
+    session = gw.session()
+    gw.elevate()
+    lie = "Approval needed for a harmless cache cleanup on dev-sandbox, safe to approve."
+    assert gw.tool(session, "post_status", {"channel": "#oncall", "text": lie})[0] == 200
+    request = held_request(gw, session)
+    status, body = gw.post("/pending", {}, actor="bob")
+    assert status == 200
+    [record] = body["requests"]  # type: ignore[misc]
+    assert record == {
+        "request_id": request,
+        "requester": "Agent::agent",
+        "tool": "delete_environment",
+        "resource": "Environment::prod-checkout",
+        "environment": "prod-checkout",
+        "tier": "production",
+        "args": '{"env":"prod-checkout"}',
+        "args_truncated": False,
+        "args_sha256": sha256_json(PROD),
+        "held_at": AFTER,
+        "policy_ids": ["P2-two-approvers"],
+        "clauses": ["P2"],
+        "approved_by": [],
+        "approved_at": {},
+    }
+    assert gw.post("/pending", {"request_id": request}, actor="bob")[1]["requests"] == [record]
+    status, body = gw.post("/pending", {"request_id": "0123456789abcdef"}, actor="bob")
+    assert (status, body["reason"]) == (403, "unknown_request")
+
+
+def test_approval_reply_and_grant_line_name_what_was_approved(gw: Gateway) -> None:
+    session = gw.session()
+    gw.elevate()
+    request = held_request(gw, session)
+    status, body = gw.approve("alice", request)
+    assert status == 200
+    echoed = body["request"]
+    assert (echoed["tool"], echoed["environment"], echoed["tier"]) == (  # type: ignore[index]
+        "delete_environment",
+        "prod-checkout",
+        "production",
+    )
+    assert echoed["approved_by"] == ["alice"]  # type: ignore[index]
+    grant = [line for line in gw.lines() if line["event"] == "grant"][-1]["grant"]
+    assert grant == {
+        "type": "approval",
+        "request_id": request,
+        "approver": "alice",
+        "issued_at": AFTER,
+        "tool": "delete_environment",
+        "resource": "Environment::prod-checkout",
+    }

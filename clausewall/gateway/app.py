@@ -18,6 +18,7 @@ from clausewall.gateway.config import Config
 from clausewall.gateway.demo_clock import PATH as DEMO_CLOCK_PATH
 from clausewall.gateway.demo_clock import set_clock
 from clausewall.gateway.grants import approve, elevate, open_session
+from clausewall.gateway.pending import list_pending, read_tiers
 from clausewall.gateway.pipeline import (
     DeniedError,
     Deps,
@@ -42,6 +43,7 @@ ENDPOINTS: Mapping[str, Endpoint] = {
     "/sessions": open_session,
     "/approvals": approve,
     "/elevations": elevate,
+    "/pending": list_pending,
 }
 
 
@@ -105,6 +107,7 @@ def open_gateway(config: Config, clock: Callable[[], datetime] = real_now) -> De
         else preflight_caller(config.lab_gateway_url, config.lab_gateway_token),
         demo_clock_token=config.demo_clock_token,
         clock=clock,
+        tiers=read_tiers(config.bundle_dir, bundle),
     )
     audit.append(bundle_line(new_draft(deps).stamp, ok=bundle is not None, reason=reason))
     return deps

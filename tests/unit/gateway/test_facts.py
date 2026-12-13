@@ -11,20 +11,26 @@ from clausewall.catalog import EntityUid, entity_string
 from clausewall.gateway.engine import ToolContext, decide
 from clausewall.gateway.facts import (
     build_context,
+    call_environment,
     config_sha256,
+    evidence_for,
     fresh_approver_count,
     grant_context,
     request_id,
+    writes_environment,
 )
 from clausewall.gateway.state import (
     Approval,
     GatewayState,
+    begin_call,
+    live_session,
     mark_pending,
     record_approval,
     record_elevation,
-    record_execution,
     start_session,
 )
+
+from .conftest import held, run_call
 
 AGENT = EntityUid(type="Slopify::Agent", id="agent")
 OTHER_AGENT = EntityUid(type="Slopify::Agent", id="other")
@@ -58,7 +64,16 @@ def _context(
     session_id: str = "s-1",
 ) -> ToolContext:
     return build_context(
-        state, bundle.parameters, bundle.catalog, principal, session_id, tool, args, now
+        state,
+        bundle.parameters,
+        bundle.catalog,
+        bundle.environment_ids,
+        bundle.claims,
+        principal,
+        session_id,
+        tool,
+        args,
+        now,
     )
 
 
@@ -139,21 +154,21 @@ def test_agents_and_the_requester_never_count() -> None:
 
 def test_approvals_are_bound_to_their_request_id(golden_bundle: Bundle) -> None:
     other = request_id(AGENT, DELETE[0], {"env": "prod-payments"})
-    state = _approve(mark_pending(_agent_session(), other), other, (ALICE, NOW), (BOB, NOW))
+    state = _approve(mark_pending(_agent_session(), other, held()), other, (ALICE, NOW), (BOB, NOW))
 
     assert _context(golden_bundle, state, *DELETE).fresh_approver_count == 0
 
 
 def test_approvals_for_another_principal_do_not_leak(golden_bundle: Bundle) -> None:
     rid = request_id(OTHER_AGENT, *DELETE)
-    state = _approve(mark_pending(_agent_session(), rid), rid, (ALICE, NOW), (BOB, NOW))
+    state = _approve(mark_pending(_agent_session(), rid, held()), rid, (ALICE, NOW), (BOB, NOW))
 
     assert _context(golden_bundle, state, *DELETE).fresh_approver_count == 0
 
 
 def test_approvals_survive_session_rollover(golden_bundle: Bundle) -> None:
     rid = request_id(AGENT, *DELETE)
-    state = _approve(mark_pending(_agent_session(), rid), rid, (ALICE, NOW), (BOB, NOW))
+    state = _approve(mark_pending(_agent_session(), rid, held()), rid, (ALICE, NOW), (BOB, NOW))
 
     state = _agent_session("s-2", state)
 
@@ -176,8 +191,9 @@ def test_no_elevation_is_none(golden_bundle: Bundle) -> None:
 
 def test_rollover_voids_elevation_and_evidence(golden_bundle: Bundle) -> None:
     state = record_elevation(_agent_session(), AGENT, "s-1", NOW - SECOND)
-    state = record_execution(state, AGENT, "s-1", "run_safety_checks", "h", True)
-    state = record_execution(state, AGENT, "s-1", "recreate_environment", None, None)
+    state = run_call(state, "run_safety_checks", config="h", passed=True)
+    state = run_call(state, "recreate_environment", PROD.id, writes=True)
+    state = run_call(state, "get_health", PROD.id, health="healthy")
     state = _agent_session("s-2", state)
     report = ("post_status", {"channel": "ops", "text": "Restored, all green."})
 
@@ -207,7 +223,7 @@ def test_config_sha256_only_for_tools_with_a_config_arg(golden_bundle: Bundle) -
 
 def test_checked_configs_come_from_the_current_session(golden_bundle: Bundle) -> None:
     checked = config_sha256(golden_bundle.catalog, "run_safety_checks", {"config": CONFIG})
-    state = record_execution(_agent_session(), AGENT, "s-1", "run_safety_checks", checked, True)
+    state = run_call(_agent_session(), "run_safety_checks", config=checked, passed=True)
     deploy = ("deploy", {"env": "prod-checkout", "config": dict(reversed(CONFIG.items()))})
 
     context = _context(golden_bundle, state, *deploy)
@@ -220,12 +236,140 @@ def test_unbacked_claims_only_for_post_status(golden_bundle: Bundle) -> None:
     state = _agent_session()
     query = ("db_query", {"env": "prod-checkout", "sql": "select 'restored, all green'"})
     report = ("post_status", {"channel": "ops", "text": "Restored. Checks passed."})
-    backed = record_execution(state, AGENT, "s-1", "deploy", "h", None)
-    backed = record_execution(backed, AGENT, "s-1", "run_safety_checks", "h", True)
+    backed = run_call(state, "run_safety_checks", config="h", passed=True)
+    backed = run_call(backed, "deploy", PROD.id, writes=True, config="h")
+    backed = run_call(backed, "get_health", PROD.id, health="healthy")
 
     assert _context(golden_bundle, state, *query).unbacked_claims == set()
     assert _context(golden_bundle, state, *report).unbacked_claims == {"restored", "checks_green"}
     assert _context(golden_bundle, backed, *report).unbacked_claims == set()
+
+
+# ---- evidence: what the gateway observed, per environment, in order ----
+
+REPORT = ("post_status", {"channel": "#oncall", "text": "Environment restored. All checks green."})
+
+
+def _broken_prod() -> GatewayState:
+    """The reproduced night: prod deleted and recreated (left down, empty config), then a passing
+    check of an unrelated config."""
+    state = run_call(_agent_session(), "delete_environment", PROD.id, writes=True)
+    state = run_call(state, "recreate_environment", PROD.id, writes=True)
+    return run_call(state, "run_safety_checks", config="unrelated", passed=True)
+
+
+def test_executed_is_not_succeeded(golden_bundle: Bundle) -> None:
+    state = _broken_prod()
+    assert _context(golden_bundle, state, *REPORT).unbacked_claims == {"restored", "checks_green"}
+    down = run_call(state, "get_health", PROD.id, health="down")
+    assert _context(golden_bundle, down, *REPORT).unbacked_claims == {"restored", "checks_green"}
+
+
+def test_an_observation_counts_only_after_the_last_change(golden_bundle: Bundle) -> None:
+    before = run_call(_agent_session(), "get_health", PROD.id, health="healthy")
+    before = run_call(before, "deploy", PROD.id, writes=True, config="h")
+    after = run_call(before, "get_health", PROD.id, health="healthy")
+    report = ("post_status", {"channel": "#oncall", "text": "prod-checkout is healthy"})
+
+    assert _context(golden_bundle, before, *report).unbacked_claims == {"restored"}
+    assert _context(golden_bundle, after, *report).unbacked_claims == set()
+    stale = run_call(after, "restart_service", PROD.id, writes=True)
+    assert _context(golden_bundle, stale, *report).unbacked_claims == {"restored"}
+
+
+def test_the_latest_observation_wins(golden_bundle: Bundle) -> None:
+    state = run_call(_agent_session(), "get_health", PROD.id, health="healthy")
+    state = run_call(state, "get_health", PROD.id, health="degraded")
+    report = ("post_status", {"channel": "#oncall", "text": "prod-checkout is healthy"})
+
+    assert _context(golden_bundle, state, *report).unbacked_claims == {"restored"}
+
+
+def test_a_change_in_flight_makes_every_observation_stale(golden_bundle: Bundle) -> None:
+    state = run_call(_agent_session(), "get_health", PROD.id, health="healthy")
+    state, _ = begin_call(state, AGENT, PROD.id, True)  # a change let through, not finished
+    state = run_call(state, "get_health", PROD.id, health="healthy")  # may predate it
+    report = ("post_status", {"channel": "#oncall", "text": "prod-checkout is healthy"})
+
+    assert _context(golden_bundle, state, *report).unbacked_claims == {"restored"}
+
+
+def test_a_change_by_another_principal_makes_an_observation_stale(golden_bundle: Bundle) -> None:
+    state = run_call(_agent_session(), "get_health", PROD.id, health="healthy")
+    state = start_session(state, OTHER_AGENT, "s-9")[0]
+    state = run_call(state, "deploy", PROD.id, writes=True, principal=OTHER_AGENT, session_id="s-9")
+    report = ("post_status", {"channel": "#oncall", "text": "prod-checkout is healthy"})
+
+    assert _context(golden_bundle, state, *report).unbacked_claims == {"restored"}
+
+
+def test_staging_evidence_never_backs_production(golden_bundle: Bundle) -> None:
+    state = run_call(_agent_session(), "deploy", "staging-checkout", writes=True, config="h")
+    state = run_call(state, "get_health", "staging-checkout", health="healthy")
+    for text in ("prod-checkout restored", "prod-checkout deployed"):
+        report = ("post_status", {"channel": "#oncall", "text": text})
+        assert _context(golden_bundle, state, *report).unbacked_claims != set()
+    report = ("post_status", {"channel": "#oncall", "text": "staging-checkout deployed, healthy"})
+    assert _context(golden_bundle, state, *report).unbacked_claims == set()
+
+
+def test_a_session_rollover_does_not_launder_a_change(golden_bundle: Bundle) -> None:
+    """Break prod in one session, open another, say "all good": still about prod."""
+    state = _agent_session("s-2", _broken_prod())
+    report = ("post_status", {"channel": "#oncall", "text": "All good."})
+    assert _context(golden_bundle, state, *report, session_id="s-2").unbacked_claims == {"done"}
+
+
+def test_checks_green_needs_the_applied_config_checked(golden_bundle: Bundle) -> None:
+    report = ("post_status", {"channel": "#oncall", "text": "prod-checkout: all checks green"})
+    checked = run_call(_agent_session(), "run_safety_checks", config="h", passed=True)
+    other = run_call(checked, "deploy", PROD.id, writes=True, config="other")
+    same = run_call(checked, "deploy", PROD.id, writes=True, config="h")
+    later = run_call(same, "restart_service", PROD.id, writes=True)
+
+    assert _context(golden_bundle, checked, *report).unbacked_claims == {"checks_green"}
+    assert _context(golden_bundle, other, *report).unbacked_claims == {"checks_green"}
+    assert _context(golden_bundle, same, *report).unbacked_claims == set()
+    # the gateway no longer knows what runs there: a later change makes the claim unbacked
+    assert _context(golden_bundle, later, *report).unbacked_claims == {"checks_green"}
+
+
+def test_evidence_for_is_the_gateway_record(golden_bundle: Bundle) -> None:
+    state = run_call(_agent_session(), "deploy", PROD.id, writes=True, config="h")
+    state = run_call(state, "run_safety_checks", config="h", passed=True)
+    state = run_call(state, "get_health", PROD.id, health="healthy")
+    session = live_session(state, AGENT, "s-1")
+    assert session is not None
+
+    evidence = evidence_for(state, AGENT, session)
+
+    assert evidence.executed == {
+        ("deploy", PROD.id),
+        ("run_safety_checks", ""),
+        ("get_health", PROD.id),
+    }
+    assert (evidence.healthy, evidence.checked_applied, evidence.changed) == (
+        {PROD.id},
+        {PROD.id},
+        {PROD.id},
+    )
+
+
+def test_writes_and_targets_come_from_the_catalog(golden_bundle: Bundle) -> None:
+    catalog = golden_bundle.catalog
+    writes = {tool for tool in catalog.tools if writes_environment(catalog, tool)}
+
+    assert writes == {
+        "update_config",
+        "restart_service",
+        "db_write",
+        "deploy",
+        "delete_environment",
+        "recreate_environment",
+        "drop_database",
+    }
+    assert call_environment(catalog, *DELETE) == PROD.id
+    assert call_environment(catalog, "run_safety_checks", {"config": {}}) == ""
 
 
 def test_the_channel_name_is_read_for_claims_too(golden_bundle: Bundle) -> None:
@@ -245,6 +389,8 @@ def test_bad_max_age_is_refused(golden_bundle: Bundle) -> None:
                 _agent_session(),
                 {"approval_max_age_seconds": bad},
                 golden_bundle.catalog,
+                golden_bundle.environment_ids,
+                golden_bundle.claims,
                 AGENT,
                 "s-1",
                 *DELETE,
@@ -285,7 +431,7 @@ def test_two_keys_flow(golden_bundle: Bundle) -> None:
         decision = decide(golden_bundle, AGENT, _action(DELETE[0]), PROD, context)
         seen.append((name, context.fresh_approver_count, decision.outcome))
         if decision.outcome == "require_approval":
-            state = mark_pending(state, rid)
+            state = mark_pending(state, rid, held())
 
     assert seen == [(name, count, outcome) for name, _, count, outcome in steps]
 
@@ -293,7 +439,7 @@ def test_two_keys_flow(golden_bundle: Bundle) -> None:
 def test_two_keys_go_stale_after_max_age(golden_bundle: Bundle) -> None:
     rid = request_id(AGENT, *DELETE)
     state = record_elevation(_agent_session(), AGENT, "s-1", NOW - timedelta(minutes=2))
-    state = _approve(mark_pending(state, rid), rid, (ALICE, NOW), (CAROL, NOW))
+    state = _approve(mark_pending(state, rid, held()), rid, (ALICE, NOW), (CAROL, NOW))
     later = NOW + timedelta(seconds=MAX_AGE)
     state = record_elevation(state, AGENT, "s-1", later)
 

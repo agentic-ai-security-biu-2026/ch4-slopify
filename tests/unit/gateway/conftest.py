@@ -4,12 +4,31 @@ import json
 import re
 import shutil
 from collections.abc import Callable
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
 
-from clausewall.bundle import BASELINE_CLAUSE, MANIFEST, POLICIES, Bundle, load_bundle, seal_bundle
+from clausewall.bundle import (
+    BASELINE_CLAUSE,
+    CLAIMS,
+    MANIFEST,
+    POLICIES,
+    Bundle,
+    load_bundle,
+    seal_bundle,
+)
 from clausewall.canonical import sha256_json
+from clausewall.catalog import EntityUid
+from clausewall.claim_table import CLAIMS_FACT
+from clausewall.gateway.state import (
+    PLATFORM_TARGET,
+    CallEnd,
+    GatewayState,
+    HeldCall,
+    begin_call,
+    finish_call,
+)
 
 GOLDEN = Path(__file__).resolve().parents[2] / "golden" / "bundle"
 PARAMETERS = {"approval_max_age_seconds": 1800}
@@ -43,7 +62,8 @@ def golden_bundle() -> Bundle:
 def make_bundle(tmp_path: Path) -> BundleFactory:
     """Copy the golden bundle, overwrite the given files, seal it; return (directory, pin).
 
-    New policies come with manifest ``rules`` that sign off every clause they cite.
+    New policies come with manifest ``rules`` that sign off every clause they cite; if they do
+    not read ``context.unbacked_claims``, the claims table goes too (the loader's invariant).
     """
 
     def build(files: dict[str, str] | None = None) -> tuple[Path, str]:
@@ -52,7 +72,50 @@ def make_bundle(tmp_path: Path) -> BundleFactory:
         shutil.copytree(GOLDEN, directory)
         for name, text in files.items():
             (directory / name).write_text(text, encoding="utf-8")
+        if POLICIES in files and CLAIMS_FACT not in files[POLICIES] and CLAIMS not in files:
+            (directory / CLAIMS).unlink()
         rules = {"rules": signed_rules(files[POLICIES])} if POLICIES in files else None
         return directory, seal_bundle(directory, PARAMETERS, rules)
 
     return build
+
+
+# --- gateway state helpers (rule P4 evidence, held requests) -----------------------------------
+
+AGENT_UID = EntityUid(type="Slopify::Agent", id="agent")
+HELD_AT = datetime(2026, 12, 2, 10, 0, tzinfo=UTC)
+
+
+def held(tool: str = "delete_environment", env: str = "prod-checkout") -> HeldCall:
+    """A held call as the gateway would record it."""
+    return HeldCall(
+        requester="Agent::agent",
+        tool=tool,
+        resource=f"Environment::{env}",
+        tier="production",
+        args=f'{{"env":"{env}"}}',
+        args_truncated=False,
+        args_sha256=sha256_json({"env": env}),
+        held_at=HELD_AT,
+        policy_ids=("P2-two-approvers",),
+        clauses=("P2",),
+    )
+
+
+def run_call(
+    state: GatewayState,
+    tool: str,
+    env: str = PLATFORM_TARGET,
+    *,
+    writes: bool = False,
+    ok: bool = True,
+    config: str | None = None,
+    passed: bool | None = None,
+    health: str | None = None,
+    principal: EntityUid = AGENT_UID,
+    session_id: str = "s-1",
+) -> GatewayState:
+    """One call let through and finished, as ``tool_call._execute`` records it."""
+    state, started = begin_call(state, principal, env, writes)
+    end = CallEnd(tool, env, started, writes, ok, config, passed, health)
+    return finish_call(state, principal, session_id, end)

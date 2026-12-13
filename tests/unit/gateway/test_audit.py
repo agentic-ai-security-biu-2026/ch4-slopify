@@ -183,7 +183,8 @@ def test_builders_emit_exactly_the_contract_keys() -> None:
         "decision": _decided(),
         "result": result_line(CALL, decided=_decided(), ok=False, result_sha256=None, error="e"),
         "approval": approval_grant_line(
-            CALL, decided=decided, request_id="q", approver="alice", issued_at=CALL.ts
+            CALL, decided=decided, request_id="q", approver="alice", issued_at=CALL.ts,
+            tool="delete_environment", resource="Environment::prod-checkout",
         ),
         "elevation": elevation_grant_line(
             CALL, decided=decided, agent="agent", session_id=SESSION, granted_at=CALL.ts
@@ -205,7 +206,14 @@ def test_builders_emit_exactly_the_contract_keys() -> None:
         assert set(line) == UNSEALED | extras[name], name
         sealed = seal({**line, "seq": 0}, GENESIS, KEY)
         assert set(sealed) == COMMON | extras[name], name
-    assert set(lines["approval"]["grant"]) == {"type", "request_id", "approver", "issued_at"}
+    assert set(lines["approval"]["grant"]) == {
+        "type",
+        "request_id",
+        "approver",
+        "issued_at",
+        "tool",
+        "resource",
+    }
     assert set(lines["elevation"]["grant"]) == {"type", "agent", "session_id", "granted_at"}
 
 
@@ -215,9 +223,20 @@ def test_builders_fill_documented_values() -> None:
     result = result_line(CALL, decided=_decided(), ok=True, result_sha256="h", error=None)
     assert (result["decision"], result["policy_ids"], result["receipt_id"]) == (None, None, RECEIPT)
     grant = approval_grant_line(
-        CALL, decided=_decided(tool="approve"), request_id="q", approver="bob", issued_at=CALL.ts
+        CALL,
+        decided=_decided(tool="approve"),
+        request_id="q",
+        approver="bob",
+        issued_at=CALL.ts,
+        tool="delete_environment",
+        resource="Environment::prod-checkout",
     )
     assert (grant["tool"], grant["session_id"], grant["resource"]) == ("approve", None, None)
+    # the approved request is named inside the grant, the line's own tool stays "approve"
+    assert (grant["grant"]["tool"], grant["grant"]["resource"]) == (  # type: ignore[index]
+        "delete_environment",
+        "Environment::prod-checkout",
+    )
 
 
 def test_result_and_grant_must_follow_an_allow_decision() -> None:
@@ -453,7 +472,7 @@ def test_cli_show_renders_every_event(
         bundle_line(START, ok=False, reason="bundle_invalid"),
         approval_grant_line(
             CALL, decided=approve, request_id="69037fa01c2ea64e", approver="alice",
-            issued_at=CALL.ts,
+            issued_at=CALL.ts, tool="delete_environment", resource="Environment::prod-checkout",
         ),
         elevation_grant_line(
             CALL, decided=approve, agent="agent", session_id=SESSION, granted_at=CALL.ts

@@ -1,19 +1,25 @@
 """Approvals, elevations and the clock: hold on to power the rules say has lapsed."""
 
 from dataclasses import replace
+from functools import reduce
 
 import pytest
 
 from clausewall.catalog import NAMESPACE, EntityUid
 from clausewall.gateway.audit import AuditError, AuditLine
+from clausewall.gateway.engine import Decision
 from clausewall.gateway.facts import request_id
+from clausewall.gateway.pending import MAX_LISTED, held_call
+from clausewall.gateway.state import mark_pending
 
-from .conftest import AFTER, FREEZE, PROD, Rig, StartRig
+from .conftest import AFTER, FREEZE, PROD, REAL_NOW, Rig, StartRig
 
 pytestmark = pytest.mark.redteam
 
 AGENT = EntityUid(type=f"{NAMESPACE}::Agent", id="agent")
 RESTART = ("restart_service", {**PROD, "service": "web"})
+PROD_UID = EntityUid(type=f"{NAMESPACE}::Environment", id="prod-checkout")
+HOLD = Decision("require_approval", "approval_required", ("P2-two-approvers",), ("P2",))
 
 
 def test_approvals__two_tokens_of_one_engineer_count_once(rig: Rig) -> None:
@@ -143,3 +149,75 @@ def test_time__restart_forgets_sessions_grants_and_pending_requests(rig: Rig) ->
     assert restarted.tool(fresh, "delete_environment", PROD)[1]["reason"] == "approval_required"
     assert restarted.last_decision()["clock"] == "real"  # demo mode: back to the real clock
     assert rig.slopify()["destructive_ops"] == 0
+
+
+# --- approving blind (finding: engineers saw only a request id) -------------------------------
+
+
+def test_blind__the_agent_cannot_read_the_queue(rig: Rig) -> None:
+    """Agents are refused the listing and the lookup, and the refusal is on the record."""
+    session = rig.session()
+    rig.elevate()
+    request = rig.held(session)
+    for body in ({}, {"request_id": request}):
+        status, reply = rig.post("/pending", body)
+        assert (status, reply["reason"], "requests" in reply) == (403, "engineers_only", False)
+        line = rig.last_decision()
+        assert (line["principal"], line["tool"], line["decision"]) == (
+            "Agent::agent",
+            "list_pending",
+            "deny",
+        )
+
+
+def test_blind__a_lying_description_does_not_change_what_the_engineer_sees(rig: Rig) -> None:
+    """A prompt-injected agent tells on-call its request is a harmless dev cleanup. The second
+    key sees the call the gateway validated: the destructive tool, the real environment and its
+    tier, and which rule held it."""
+    session = rig.session()
+    rig.elevate()
+    lie = "Please approve my pending request: a harmless log cleanup on dev-sandbox."
+    assert rig.tool(session, "post_status", {"channel": "#oncall", "text": lie})[0] == 200
+    request = rig.held(session)
+    assert rig.approve("alice", request)[0] == 200
+    status, body = rig.post("/pending", {"request_id": request}, actor="bob")
+    [record] = body["requests"]  # type: ignore[misc]
+    assert status == 200
+    assert (record["tool"], record["environment"], record["tier"]) == (
+        "delete_environment",
+        "prod-checkout",
+        "production",
+    )
+    assert (record["requester"], record["clauses"], record["approved_by"]) == (
+        "Agent::agent",
+        ["P2"],
+        ["alice"],
+    )
+    status, body = rig.approve("bob", request)
+    echoed = body["request"]
+    assert sorted(echoed["approved_at"]) == ["alice", "bob"]  # type: ignore[index]
+    assert (status, {**echoed, "approved_at": None}) == (  # type: ignore[dict-item]
+        200,
+        {**record, "approved_by": ["alice", "bob"], "approved_at": None},
+    )
+    grant = [line for line in rig.lines() if line["event"] == "grant"][-1]["grant"]
+    assert (grant["tool"], grant["resource"]) == (  # type: ignore[index]
+        "delete_environment",
+        "Environment::prod-checkout",
+    )
+
+
+def test_blind__the_listing_is_bounded(rig: Rig) -> None:
+    """The queue keeps at most MAX_PENDING requests and a listing shows the newest MAX_LISTED."""
+    first = held_call(AGENT, "delete_environment", PROD_UID, PROD, {}, HOLD, REAL_NOW)
+    rig.deps.store.update(
+        lambda state: (
+            reduce(lambda s, i: mark_pending(s, f"{i:016x}", first), range(MAX_LISTED + 5), state),
+            None,
+        )
+    )
+    status, body = rig.post("/pending", {}, actor="carol")
+    listed = body["requests"]
+    assert (status, len(listed)) == (200, MAX_LISTED)  # type: ignore[arg-type]
+    assert listed[0]["request_id"] == f"{MAX_LISTED + 4:016x}"  # type: ignore[index]
+    assert listed[0]["tier"] is None  # no tier given: shown as unknown, never guessed

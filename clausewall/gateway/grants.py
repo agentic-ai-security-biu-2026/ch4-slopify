@@ -22,6 +22,7 @@ from clausewall.gateway.audit import (
 )
 from clausewall.gateway.engine import Decision, decide
 from clausewall.gateway.facts import grant_context
+from clausewall.gateway.pending import held_record
 from clausewall.gateway.pipeline import (
     ALLOW,
     AUDIT_UNAVAILABLE,
@@ -42,7 +43,7 @@ from clausewall.gateway.pipeline import (
 from clausewall.gateway.state import (
     GatewayState,
     current_session,
-    is_pending,
+    pending_request,
     record_approval,
     record_elevation,
     start_session,
@@ -107,17 +108,22 @@ def approve(
         return refuse(deps, draft, refusal.decision)
 
     def step(state: GatewayState) -> tuple[GatewayState, Reply]:
-        if not isinstance(request_id, str) or not is_pending(state, request_id):
+        pending = pending_request(state, request_id) if isinstance(request_id, str) else None
+        if pending is None:
             decision = deny("unknown_request")
         else:
             decision = _grant_decision(bundle, principal, "approve", now)
         decided = write_decision(deps, draft, decision)
-        if decision.outcome != "allow":
+        if decision.outcome != "allow" or pending is None:
             return state, denial_reply(draft, decision)
-        grant = {"request_id": request_id, "approver": principal.id, "issued_at": utc_text(now)}
-        deps.audit.append(approval_grant_line(draft.stamp, decided=decided, **grant))
-        approved = record_approval(state, str(request_id), principal, now)
-        return approved, _granted(draft, grant)
+        rid = str(request_id)
+        grant = {"request_id": rid, "approver": principal.id, "issued_at": utc_text(now)}
+        held = {"tool": pending.held.tool, "resource": pending.held.resource}
+        deps.audit.append(approval_grant_line(draft.stamp, decided=decided, **grant, **held))
+        approved = record_approval(state, rid, principal, now)
+        # The reply echoes exactly what was approved, as the gateway holds it (with this approval).
+        record = held_record(rid, pending_request(approved, rid) or pending)
+        return approved, _granted(draft, grant, record)
 
     return _atomically(deps, step)
 
@@ -162,5 +168,9 @@ def _grant_decision(bundle: Bundle, principal: EntityUid, action: str, now: date
     return decide(bundle, principal, uid, PLATFORM, grant_context(now))
 
 
-def _granted(draft: Draft, grant: dict[str, str]) -> Reply:
-    return Reply(200, {"ok": True, "decision": "allow", "receipt_id": draft.receipt_id, **grant})
+def _granted(
+    draft: Draft, grant: dict[str, str], request: dict[str, object] | None = None
+) -> Reply:
+    body: dict[str, object] = {"ok": True, "decision": "allow", "receipt_id": draft.receipt_id}
+    extra = {} if request is None else {"request": request}
+    return Reply(200, {**body, **grant, **extra})

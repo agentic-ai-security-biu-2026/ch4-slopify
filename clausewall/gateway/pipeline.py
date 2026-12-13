@@ -8,7 +8,7 @@ one place and writes the decision line for whatever it had learned about the req
 import hmac
 import json
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from typing import Protocol
 
@@ -53,6 +53,7 @@ class Deps:
     preflight: Preflight | None  # None: no lab preflight
     demo_clock_token: bytes | None  # None: no demo clock, POST /demo/clock does not exist
     clock: Callable[[], datetime]  # the real clock
+    tiers: Mapping[str, str] = field(default_factory=dict)  # env id -> tier, for held requests
 
 
 @dataclass(frozen=True)
