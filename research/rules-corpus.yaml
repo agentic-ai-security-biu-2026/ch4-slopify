@@ -1,0 +1,166 @@
+# Corpus of 25 real-world operations rules, each labeled by whether a machine could enforce it as written.
+# Fields of each entry in `rules`:
+#   id                   stable id, R01..R25
+#   text                 the rule, quoted or closely paraphrased from the source
+#   source               public URL the rule comes from (every URL was fetched and checked on 2026-12-13)
+#   label                enforceable: a machine can enforce it as written without guessing, given data the
+#                        rule itself names (a calendar, a label, an approval record)
+#                        ambiguous: a key detail is missing or a term is vague, so enforcing it means guessing
+#   missing              ambiguous rules only: the undefined slots (who, which environments, how many,
+#                        which time zone, what counts as "major", ...)
+#   clarifying_question  ambiguous rules only: the question the compiler should ask before compiling
+# Selection note: rules were hand-picked to cover both labels, with a target of at least 14 ambiguous.
+# The 14/11 split reflects that choice, not a random sample of real runbooks.
+rules:
+  - id: R01
+    text: "Automated deployments to any production environment, including canary, are halted during the change lock period: every Friday 23:00 UTC to Monday 06:00 UTC."
+    source: https://handbook.gitlab.com/handbook/engineering/deployments-and-releases/deployments
+    label: enforceable
+
+  - id: R02
+    text: "During the change lock period, a manual deployment may be triggered through ChatOps only if it fixes a severity::1 availability or security issue."
+    source: https://handbook.gitlab.com/handbook/engineering/deployments-and-releases/deployments
+    label: enforceable
+
+  - id: R03
+    text: "Deployments to production are blocked by an active incident that carries the 'blocks deployment' label."
+    source: https://handbook.gitlab.com/handbook/engineering/deployments-and-releases/deployments
+    label: enforceable
+
+  - id: R04
+    text: "Deployments to production are blocked by failures in the blocking (smoke and reliable) automated end-to-end tests."
+    source: https://handbook.gitlab.com/handbook/engineering/deployments-and-releases/deployments
+    label: enforceable
+
+  - id: R05
+    text: "During a hard Production Change Lock, all code deployments, all C1-C4 infrastructure changes, all feature flag toggles and post-deployment migrations are blocked; only changes for active S1/S2 incident response are allowed, with approval from both the Engineer On-Call and the Incident Manager On Call."
+    source: https://handbook.gitlab.com/handbook/engineering/infrastructure-platforms/change-management/
+    label: enforceable
+
+  - id: R06
+    text: "A C1 change must be approved by Infrastructure Platform Leadership (platform_leadership_approved label) by a reviewer from a different team than the change author, and by the Engineer On-Call (eoc_approved label)."
+    source: https://handbook.gitlab.com/handbook/engineering/infrastructure-platforms/change-management/
+    label: enforceable
+
+  - id: R07
+    text: "The capacity-removal tool must not remove capacity when doing so would take any subsystem below its minimum required capacity level."
+    source: https://aws.amazon.com/message/41926/
+    label: enforceable
+
+  - id: R08
+    text: "The master process proceeds with a new configuration only after the Food Taster process has loaded it and returned \"Config OK\"."
+    source: https://techcommunity.microsoft.com/blog/azurenetworkingblog/-/4479416
+    label: enforceable
+
+  - id: R09
+    text: "A change during a freeze period requires an exception approved by both the Associate Vice President for Enterprise Technology and the business office liaison."
+    source: https://uit.stanford.edu/service/changemgt/freeze
+    label: enforceable
+
+  - id: R10
+    text: "Take LVM snapshots of the production databases every hour."
+    source: https://about.gitlab.com/blog/postmortem-of-database-outage-of-january-31/
+    label: enforceable
+
+  - id: R11
+    text: "During a declared code and action freeze, no changes may be made to production systems."
+    source: https://fortune.com/2025/07/23/ai-coding-tool-replit-wiped-database-called-it-a-catastrophic-failure/
+    label: enforceable
+
+  - id: R12
+    text: "Plannable C1 changes need at least 2 weeks' lead time."
+    source: https://handbook.gitlab.com/handbook/engineering/infrastructure-platforms/change-management/
+    label: ambiguous
+    missing: [definition of "plannable", which unplanned C1 changes are exempt, start point of the 2 weeks]
+    clarifying_question: "Which C1 changes count as plannable, and is the 2-week lead time measured from when the change issue is opened or from when it is approved?"
+
+  - id: R13
+    text: "Changes should be scheduled early enough in the technician's workday to allow several hours for unforeseen impacts to surface."
+    source: https://handbook.gitlab.com/handbook/engineering/infrastructure-platforms/change-management/
+    label: ambiguous
+    missing: [threshold for "several hours", the technician's workday hours, timezone, must vs should]
+    clarifying_question: "What is the latest start time allowed, in which time zone, and is it a hard block or a warning?"
+
+  - id: R14
+    text: "Defer non-urgent C1/C2 changes that lack a proven rollback path."
+    source: https://handbook.gitlab.com/handbook/engineering/infrastructure-platforms/change-management/
+    label: ambiguous
+    missing: [definition of "non-urgent", definition of "proven rollback path", deferral period]
+    clarifying_question: "Who marks a change as urgent, what evidence proves a rollback path (for example a rollback tested in staging), and until when must the change be deferred?"
+
+  - id: R15
+    text: "Nonemergency rollouts must proceed in stages."
+    source: https://sre.google/sre-book/service-best-practices/
+    label: ambiguous
+    missing: [definition of "emergency", number of stages, size of each stage, wait time between stages]
+    clarifying_question: "Who declares an emergency, and for other rollouts how many stages are required, what share of traffic does each stage get, and how long must each stage run before the next one?"
+
+  - id: R16
+    text: "If unexpected behavior is detected, roll back first and diagnose afterward."
+    source: https://sre.google/sre-book/service-best-practices/
+    label: ambiguous
+    missing: [threshold for "unexpected behavior", which metrics, time limit to roll back, principal who triggers it]
+    clarifying_question: "Which metrics and thresholds count as unexpected behavior, and who or what must start the rollback within how many minutes?"
+
+  - id: R17
+    text: "Validate both syntax and, if possible, semantics."
+    source: https://sre.google/sre-book/service-best-practices/
+    label: ambiguous
+    missing: [which configurations or changes, which semantic checks, definition of "if possible"]
+    clarifying_question: "Which configuration types must pass which semantic checks, and when is skipping semantic validation allowed?"
+
+  - id: R18
+    text: "Remove capacity more slowly."
+    source: https://aws.amazon.com/message/41926/
+    label: ambiguous
+    missing: [rate threshold, time window, which systems]
+    clarifying_question: "What is the maximum amount of capacity that may be removed per minute, and for which systems?"
+
+  - id: R19
+    text: "Do staged rollouts of WAF rules in the same manner used for other software."
+    source: https://blog.cloudflare.com/details-of-the-cloudflare-outage-on-july-2-2019/
+    label: ambiguous
+    missing: [the referenced rollout procedure, number and size of stages, exceptions for emergency rules]
+    clarifying_question: "Which existing rollout procedure applies (stages, sizes, wait times), and may an emergency rule skip it?"
+
+  - id: R20
+    text: "Harden ingestion of internally generated configuration files in the same way as user-generated input."
+    source: https://blog.cloudflare.com/18-november-2025-outage/
+    label: ambiguous
+    missing: [which files, which validations (size, schema, duplicates), action on failure]
+    clarifying_question: "Which generated files are in scope, which checks must each pass (for example maximum size and schema), and should a failing file be rejected while the last good one stays in use?"
+
+  - id: R21
+    text: "Exceptions to the change freeze must be pre-approved by OIT Leadership."
+    source: https://it.emory.edu/maintenance/scheduled.html
+    label: ambiguous
+    missing: [approver identity within "OIT Leadership", approver count, how far ahead]
+    clarifying_question: "Which roles count as OIT Leadership, how many of them must approve, and how long before the change must the approval be given?"
+
+  - id: R22
+    text: "Avoid making major production changes during the beginning-of-semester, end-of-semester and winter-closure windows."
+    source: https://ohio.edu/node/12551
+    label: ambiguous
+    missing: [definition of "major", must vs should, timezone]
+    clarifying_question: "What makes a production change major (for example downtime, or the systems touched), is it blocked or only discouraged, and in which time zone are the window times read?"
+
+  - id: R23
+    text: "Any changes to the listed systems during the change freeze should be avoided; other production environments that impact student systems may be added as needed."
+    source: https://technology.berkeley.edu/news/it-change-freeze-aug-8-15-and-aug-18-29
+    label: ambiguous
+    missing: [must vs should, environment scope (list can grow informally), timezone, freeze start and end times]
+    clarifying_question: "Is a change during the freeze blocked or only discouraged, which exact environments are in scope, and at what time and time zone does the freeze start and end?"
+
+  - id: R24
+    text: "Test, validate, and document changes to the system before finalizing the implementation of the changes."
+    source: https://fedramp.gov/2026/reference/controls/configuration-management/
+    label: ambiguous
+    missing: [which changes, which tests count, what documentation is required, who checks it]
+    clarifying_question: "Which changes need which tests, and what record must exist (for example a passing test run linked to the change) before the change may go live?"
+
+  - id: R25
+    text: "Use a staggered deployment strategy for Rapid Response Content, starting with a canary deployment."
+    source: https://www.bankinfosecurity.com/crowdstrike-says-code-testing-bugs-failed-to-prevent-outage-a-25833
+    label: ambiguous
+    missing: [canary size, number of stages, wait time between stages, success criteria]
+    clarifying_question: "How large is the canary, how long must it run, and which health signals must be clean before the next stage?"
