@@ -1,0 +1,34 @@
+{
+  "clause_id": "G6",
+  "source": {
+    "file": "examples/guide-policies/runbook.md",
+    "line": 9,
+    "sha256": "7bc2685622e66b130a3740e386dba347e4d8cf796595ce84bf0fc94e378e4395"
+  },
+  "parsed_by": "patterns",
+  "signoff": {
+    "status": "approved",
+    "back_translation": "Clause G6 (examples/guide-policies/runbook.md line 9, source sha256 7bc2685622e66b130a3740e386dba347e4d8cf796595ce84bf0fc94e378e4395):\nWho: anyone: agents (today: agent) and engineers (today: alice, bob, carol).\nWhat: group CustomerWrite, tool send_mail, which today covers these tools: delete_customer, send_mail, update_customer.\nWhere: any resource (every environment and the platform itself).\nUnless: at least 1 engineer (today: alice, bob, carol) has approved this exact call (same requester, tool and arguments), each approval less than 30 minutes old. The requester's own approval never counts, and agents never count. An approval exactly 30 minutes old no longer counts, and an approval dated in the future does not count.\nOutcome: the call is held until approved: the gateway returns require_approval with a request id, and the identical call retried once enough approvals exist is no longer held by this rule.\n",
+    "signed_by": "carol",
+    "signed_at": "2026-12-13T16:09:57Z"
+  },
+  "assumed": [],
+  "principal": "anyone",
+  "actions": [
+    "send_mail",
+    "CustomerWrite"
+  ],
+  "resource": "any",
+  "kind": "approval",
+  "effect": "require_approval",
+  "approvers": {
+    "count": 1,
+    "role": "engineer",
+    "distinct": true,
+    "exclude_requester": true
+  },
+  "max_age": {
+    "value": 30,
+    "unit": "minutes"
+  }
+}

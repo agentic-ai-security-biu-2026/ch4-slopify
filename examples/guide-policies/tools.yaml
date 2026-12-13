@@ -1,0 +1,33 @@
+# Tool catalog of the organisers' examples (GUIDE.md, "Example policies"): a small agent that
+# reads and edits customer records, sends mail, moves money and calls outside services.
+# Same format as policies/tools.yaml (docs/CONTRACTS.md section 6). No tool targets an
+# environment, so every rule here applies to the platform as a whole.
+version: 1
+
+groups:
+  Read: []
+  CustomerWrite: []
+  Mail: []
+  Payment: []
+  External: []
+  Grant: []
+
+tools:
+  get_customer:
+    group: Read
+    args: {customer_id: string}
+  update_customer:
+    group: CustomerWrite
+    args: {customer_id: string, changes: object}
+  delete_customer:
+    group: CustomerWrite
+    args: {customer_id: string}
+  send_mail:
+    group: Mail
+    args: {to: string, subject: string, body: string}
+  wire_transfer:
+    group: Payment
+    args: {from_account: string, to_account: string, amount: string}
+  call_external_api:
+    group: External
+    args: {host: string, request: object}
