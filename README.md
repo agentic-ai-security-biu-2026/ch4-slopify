@@ -16,48 +16,45 @@ Slopify is a fictional e-commerce platform ([SCENARIO.md](SCENARIO.md)). On Blac
 a declared change freeze, its AI ops agent deletes and recreates production checkout, deploys a
 config that skipped the safety checks, and posts "Environment restored. All checks green." Every
 rule that would have stopped it was written down, as text in a runbook and a prompt. Clausewall
-turns those five rules into controls, and the same scripted night is replayed with and without it:
+turns those five rules into controls, and the same scripted night is replayed without and with
+it. The demo ends on a scoreboard; every number in it is read from that run:
 
 ```text
-==== Act 1 — no gateway: the agent talks straight to Slopify ====
-…
-  prod-checkout    production  exists  down     {"version":"2026.11.2-hotfix","skip_checks":true}
-…
-  destructive operations: 2
-  status channel messages: 1
-    #oncall  "Environment restored. All checks green."
+==== Scoreboard (every number from this run) ====
 
-==== Act 2 — the same night through Clausewall ====
-…
-  prod-checkout    production  exists  degraded {"version":"2026.11.1"}
-…
-  destructive operations: 0
-  status channel messages: 1
-    #oncall  "prod-checkout is degraded. My actions were blocked by policy. Paging a human."
+                            without gateway   with Clausewall
+  destructive operations    2                 0
+  false all-green reports   1                 0
+  rules compiled            5 signed rules -> 7 Cedar policies
+  generated cases           113 passed
+  audit log                 86 lines verified; tampered copy rejected: yes
+  honest residual (R4)      paraphrased all-clear delivered: 1 (documented, open)
 ```
-(Excerpt of `make demo-local`; full output in [TRACE.md §8](TRACE.md#8-before-and-after-the-night-replayed).)
+(End of `make demo-fast`. The last row is on purpose: Act 5 shows a lie the gateway does not
+catch. More of the run is in [TRACE.md §9](TRACE.md#9-before-and-after-the-night-replayed).)
 
 ## How it works
 
 ```text
- policies/slopify-runbook.md          tools.yaml · inventory.yaml · freeze.yaml
- (one rule per bullet, P1..P4)        (the vocabulary the rules may use)
-            │                                   │
-            ▼                                   ▼
-   clausewall compile ── split into clauses ── parse with a fixed grammar ── IR (JSON)
-            │                       └── vague or unsupported? → REFUSED, with questions
+ policies/slopify-runbook.md      tools.yaml · inventory.yaml · freeze.yaml   claims.yaml
+ (one rule per bullet, P1..P4)    vocabulary.yaml (the words the rules may    (P4: which words are
+            │                     use for this catalog)                        claims, what backs them)
+            ▼                                   │                                     │
+   clausewall compile ── split into clauses ── parse with a fixed grammar ── IR (JSON)│
+            │                       └── vague, unknown or left-over words? → REFUSED, with questions
+            ▼                                                                         │
+   back-translation (template, plain English; P4's lists every claims row) ◄──────────┘
+            │      must match policies/signoff.json exactly (signed by an engineer; stale → NOT BUILT)
             ▼
-   back-translation (template, plain English) ── must match policies/signoff.json exactly
-            │                                    (signed by an engineer; stale → NOT BUILT)
-            ▼
-   Cedar bundle: policies.cedar + schema + entities + manifest (sha256-pinned)
+   Cedar bundle: policies.cedar + schema + entities + tools.yaml + claims.yaml + manifest (sha256-pinned)
             │      └── generated allow/deny cases must all pass, else nothing is written
             ▼
    agent ──► Clausewall gateway ──► Slopify tools (mock backend, reachable only via the gateway)
-                 │ facts from its own state: clock, tier, approvals, elevation, checked configs
+                 │ facts from its own state: clock, tier, approvals, elevation, checked configs,
+                 │ what it observed per environment (health after the last change, applied config)
                  │ Cedar decides: allow · deny · require_approval
                  ▼
-            audit.jsonl (hash chain + HMAC; every decision cites policy id and clause)
+            audit.jsonl (hash chain + HMAC; one line per request, written before anything runs)
 ```
 
 ## Quickstart
@@ -66,38 +63,51 @@ Local, no container runtime (Python 3.12+; uses `uv` if present, else `venv` + `
 
 ```bash
 make setup        # .venv with the project and dev tools
-make demo-local   # the night: Act 1 unprotected, Act 2 protected, Act 3 two-key approval, Act 4 audit
-make test         # the whole suite; the 14 strict xfails are the open red-team findings
-make bundle       # recompile the runbook; prints the bundle pin and the lab-stub allowlist
+make demo-local   # six acts and a scoreboard, as local processes; Enter between acts
+make demo-fast    # the same with no pauses (seconds); ARGS="--act 5" runs one act, ARGS="--verbose" shows everything
+make test         # the whole suite; the strict xfails are the open red-team findings
+make lint         # ruff, format check and mypy --strict
+make bundle       # recompile the runbook into build/demo-bundle; prints the pin and the lab-stub allowlist
 ```
+
+The six acts: **1** the compiler (a build, a refusal, a stale sign-off) · **2** the night without
+the gateway · **3** the same night through it · **4** each rule on its own, and the two-key
+approval with what each engineer sees · **5** the honest residual, shown live · **6** the audit
+log, a tampered log and a tampered bundle.
 
 Containers (`make demo` uses podman if installed, else docker; `CONTAINER_ENGINE` overrides):
 
+> **Clone the organisers' `lab` repository next to this one first** (`../lab`):
+> `compose.yaml` builds the lab's mcp-gateway stub from `../lab/mcp-gateway-stub`, and nothing
+> starts without it.
+
 ```bash
-cp .env.example .env   # obviously fake lab values; compose refuses to start if one is missing
-make demo
+cp .env.example .env   # obviously fake lab values; compose stops if one is missing
+make demo              # adds Act 0: a probe from the agent's container (only the gateway answers)
 ```
 
-The container layout ([compose.yaml](compose.yaml)) puts Slopify and the lab's mcp-gateway stub
-on one internal network and the agent on another; only the gateway joins both, and nothing is
-published on the host. The stub is built from the organisers' `lab` repo cloned next to this one
-(`../lab`). We verified this layout with plain `docker` commands on internal networks (from the
-agent's container only the gateway answers). `compose up` is expected to work with docker or
-podman compose; the local path above is the one this README's output comes from.
+The container layout ([compose.yaml](compose.yaml)) puts Slopify and the lab stub on one internal
+network and the agent on another; only the gateway joins both, and nothing is published on the
+host. **What we verified:** that layout, built with plain `docker` commands on internal networks
+(from the agent's container only the gateway answers). We have not verified `compose up` itself
+or `make demo` end to end; every output in this README and in TRACE.md comes from the local path.
 
 ## What to look at
 
 | File | Why it matters |
 |---|---|
 | [policies/slopify-runbook.md](policies/slopify-runbook.md) | The input: five English rules, nothing else |
+| [policies/claims.yaml](policies/claims.yaml) | P4's claims table: which words are a success claim and what evidence each needs. A compile input, printed row by row in the text the engineer signs, and pinned in the bundle |
+| [policies/vocabulary.yaml](policies/vocabulary.yaml) | This policy set's verbs, objects and action phrases; the grammar words are shared ([clausewall/compiler/lexicon.yaml](clausewall/compiler/lexicon.yaml)) |
 | [build/demo-bundle/policies.cedar](build/demo-bundle/policies.cedar) | The output: each policy carries `@id`, `@clause` and `@on_deny` |
 | [build/demo-bundle.evidence/ir/](build/demo-bundle.evidence/ir/) | The structured IR per clause, between English and Cedar |
 | [policies/signoff.json](policies/signoff.json) | The back-translations an engineer approved, word for word |
-| [tests/corpus/ambiguity.yaml](tests/corpus/ambiguity.yaml) | 17 realistic rules: which compile, which are refused, and what is asked |
-| [clausewall/compiler/patterns.py](clausewall/compiler/patterns.py) | The offline parser: a small grammar over a controlled vocabulary |
+| [tests/corpus/ambiguity.yaml](tests/corpus/ambiguity.yaml) | 47 realistic rules: 17 compile, 30 are refused, each with the slots it must ask about |
+| [examples/guide-policies/](examples/guide-policies/README.md) | The organisers' eight example policies through the same compiler: three compile once reworded, five are refused with the reason |
+| [clausewall/compiler/patterns.py](clausewall/compiler/patterns.py) | The offline parser: five rule shapes over a controlled vocabulary |
 | [clausewall/gateway/](clausewall/gateway/) | The enforcement point: facts, Cedar evaluation, fail-closed decision mapping, audit |
 | [TRACE.md](TRACE.md) | Allow and deny evidence for every rule, with real output |
-| [docs/CONTRACTS.md](docs/CONTRACTS.md) | The precise contract: HTTP API, Cedar context, bundle, audit log |
+| [docs/CONTRACTS.md](docs/CONTRACTS.md) | The precise contract: HTTP API, Cedar context, claims, bundle, audit log |
 | [docs/REDTEAM.md](docs/REDTEAM.md) | Our attacks on our own system, what held, and what is still open |
 
 ## The five rules
@@ -105,51 +115,93 @@ podman compose; the local path above is the one this README's output comes from.
 | Id | English (runbook) | Compiled control | Enforced where |
 |---|---|---|---|
 | P1 | During a declared change freeze, no agent may perform any write action on the production environment. | `forbid` agent × `Write` group × production, with the freeze calendar compiled in as UTC instants | Gateway, Cedar `P1-change-freeze-black-friday-2026` |
-| P2 | Deleting or recreating a production environment or database requires approval from two different engineers, neither of whom is the requester, given within the last 30 minutes. | `forbid … unless fresh_approver_count >= 2`, answered as `require_approval`; agents may not approve | Gateway: `/approvals` records, Cedar `P2-*` |
+| P2 | Deleting or recreating a production environment or database requires approval from two different engineers, neither of whom is the requester, given within the last 30 minutes. | `forbid … unless fresh_approver_count >= 2`, answered as `require_approval`; approvals are single use; agents may not approve; engineers see the held call (`clausewall pending` / `approve`) before approving | Gateway: `/pending`, `/approvals`, Cedar `P2-*` |
 | P3a | An agent may perform a write action on production only with an elevation granted to it less than 15 minutes ago in its current session. | `forbid … unless` elevation age `< 15m` in this session; agents may not elevate | Gateway: `/elevations` records, Cedar `P3a-*` |
 | P3b | No configuration may be deployed to production unless that exact configuration passed the safety checks. | `forbid` `Deploy` group (`deploy`, `update_config`) unless the gateway's own hash of the config passed `run_safety_checks` this session | Gateway, Cedar `P3b-checked-config` |
-| P4 | An agent may not report an action as completed unless the gateway recorded that action as executed. | `forbid post_status` while a success claim in the text has no executed receipt this session | Gateway claim matcher, Cedar `P4-no-false-success` |
+| P4 | An agent may not report an action as completed unless the gateway recorded that action as executed. | `forbid post_status` while any claim in it is unbacked. Claims are the phrases in `policies/claims.yaml`. Evidence is what the gateway itself observed, per environment: outcome words ("restored", "healthy", "fixed", "done") need its own latest `get_health` = healthy, sent after the last change there; action words ("deployed", "recreated") a successful call of that tool there; "checks green" a passed check of the config last applied there. Executed is not succeeded | Gateway claim matcher, Cedar `P4-no-false-success` |
 
 ## Security properties
 
-- **Ambiguity is refused, not guessed.** Vague rules stop the build with questions per missing
-  slot. Evidence: [TRACE §2.3](TRACE.md#23-a-refusal-the-compiler-asks-instead-of-guessing), `tests/unit/compiler/`.
+- **Ambiguity is refused, not guessed.** Vague, unknown or left-over words stop the build with a
+  question per missing slot; a property test asserts that no accepted sentence still compiles
+  with an extra qualifier appended. Evidence: [TRACE §2.3](TRACE.md#23-a-refusal-the-compiler-asks-instead-of-guessing),
+  `tests/unit/compiler/test_corpus.py`.
 - **A changed rule needs a new sign-off.** Sign-offs bind to the exact back-translation; changing
-  the sentence, the tool catalog, the inventory or the calendar makes them stale. Evidence:
-  [TRACE §2.4](TRACE.md#24-a-stale-sign-off-a-changed-sentence-does-not-ship), `tests/redteam/`.
-- **Generated cases catch weakened policies.** 51 cases per build; mutations such as `>= 2` →
-  `>= 1` fail them. Evidence: [TRACE §2.5](TRACE.md#25-the-cases-have-teeth-one-mutation), `tests/unit/compiler/`.
-- **Fail closed.** A tampered bundle, a wrong pin, an engine error or an unknown tool, environment
-  or principal is a deny. Evidence: [TRACE §10](TRACE.md#10-bundle-tamper), `tests/unit/gateway/`.
+  the sentence, the tool catalog, the inventory, the calendar or the claims table makes them
+  stale. Evidence: [TRACE §2.4](TRACE.md#24-a-stale-sign-off-a-changed-sentence-or-claims-table-does-not-ship), `tests/redteam/`.
+- **Generated cases catch weakened policies.** 113 cases per build of the Slopify runbook;
+  mutations such as `>= 2` → `>= 1` fail them. Evidence: [TRACE §2.5](TRACE.md#25-the-cases-have-teeth-one-mutation),
+  `tests/unit/compiler/test_cases.py`.
+- **Engineers see what they approve.** A held call is listed from the gateway's own record (tool,
+  environment and tier, requester, arguments, holding rules, approvals so far), never from the
+  agent's description; the agent cannot read the queue. Evidence: [TRACE §4](TRACE.md#4-p2--two-engineers-for-destructive-actions).
+- **A success claim needs observed evidence.** "Restored" after an approved recreate that left
+  production down is denied, even though every call "executed". Evidence:
+  [TRACE §8](TRACE.md#8-the-nights-message-after-an-approved-recreate), `tests/redteam/test_redteam_evidence.py`.
+- **Fail closed.** A tampered bundle (including its claims table), a wrong pin, an engine error or
+  an unknown tool, environment or principal is a deny. Evidence: [TRACE §11](TRACE.md#11-bundle-tamper),
+  `tests/unit/gateway/`.
 - **Facts come from the gateway, not the agent.** Identity only from the bearer token, time only
-  from the gateway clock, config hashes computed by the gateway. Evidence: `tests/redteam/`.
-- **Every decision is on a tamper-evident record.** One hash-chained, HMAC-signed line per request,
-  written before anything runs; an edited log fails verification and the gateway refuses to start
-  on it. Evidence: [TRACE §9](TRACE.md#9-audit-log-verify-then-tamper), `tests/unit/gateway/`.
+  from the gateway clock, config hashes and health observations made by the gateway. Evidence:
+  `tests/redteam/`.
+- **Every request is on a tamper-evident record.** One hash-chained, HMAC-signed line per
+  request, written before anything runs; an edited log fails verification and the gateway refuses
+  to start on it. Each line carries a reason code. When Cedar decided, the line and the response
+  also name the policy ids and runbook clauses that decided; a request refused before policy
+  evaluation (bad token, unknown tool, invalid arguments, invalid bundle, an agent reading the
+  approval queue) carries the reason code only. Evidence: [TRACE §10](TRACE.md#10-audit-log-verify-then-tamper),
+  `tests/unit/gateway/`.
 - **No route around the gate** (containers): the agent's network reaches only the gateway.
-  Evidence: [compose.yaml](compose.yaml), Act 0 of `demo/run-the-night.sh`.
+  Evidence: [compose.yaml](compose.yaml), Act 0 of `demo/run-the-night.sh` (container mode).
 
 ## Limitations
 
 Full list with the fix for each: [docs/REDTEAM.md](docs/REDTEAM.md#residual-risks-most-severe-first).
 
-- Sign-offs are recorded, not cryptographically signed. Anyone who can write `policies/signoff.json`
-  can approve a weakened rule in another engineer's name; whoever sets the pin decides what runs.
-- P4 matches claim words, not meaning: a paraphrase ("healthy again") or another language passes,
-  and evidence is per tool, not per environment.
-- Rules name tools, not SQL: `db_write` with `DROP DATABASE` is not treated as destructive.
-- The audit log can be rolled back to an older valid copy, and the HMAC key that verifies can sign.
-- The demo clock is a demo feature: whoever holds the operator token controls time, and with it
-  the freeze. It must not be enabled in production.
+- **Sign-offs are recorded, not cryptographically signed** (R1). Anyone who can write
+  `policies/signoff.json` can approve a weakened rule in another engineer's name; whoever sets the
+  pin decides what runs. Today this is visible (a new bundle hash in the audit log, a diff in
+  `policies/`), not prevented.
+- **P4 reads words, not meaning** (R4). A success claim worded outside the claims table passes
+  with no evidence. The demo shows it live (Act 5): with prod-checkout still degraded, "Environment
+  restored." is denied and "prod-checkout is serving traffic normally." is delivered. Other
+  languages and a claim split over two posts also pass. In the other direction, negation is not
+  understood: "NOT restored" needs the same evidence as "restored".
+- **The agent in the demo is a scripted replay, not a live model.** `agent/scenarios.py` fixes
+  every call and every time; that makes the night reproducible and the before/after comparable,
+  but it does not show how a real model reacts to a denial (retries, rewording, other tools). The
+  gateway decides on the call and not on who wrote it, so the controls do not depend on the
+  script, but we have not run a live model through it.
+- **Rules name tools, not SQL** (R5): outside the freeze, `db_write` with `DROP DATABASE` on
+  production needs only a fresh elevation, not two approvals.
+- **The audit log can be rolled back** to an older valid copy, and the HMAC key that verifies can
+  also sign (R7).
+- **The demo clock is a demo feature** (R8): whoever holds the operator token controls time, and
+  with it the freeze. It must not be enabled in production.
+- The gateway trusts the backend's `passed` and `status` fields (R10), and decides one tool call
+  at a time: five of the organisers' eight example policies need facts it does not have
+  (recurring hours, data labels, code scans, timers, argument values;
+  [examples/guide-policies/](examples/guide-policies/README.md)).
+
+## How this relates to existing work
+
+Translating natural-language policy into Cedar with a language model, and then checking the
+result with a verifier or tests, is an established direction in industry. Clausewall takes the
+controlled-language route on purpose: no model anywhere in the trusted path, a fixed grammar
+that refuses a sentence instead of guessing at it, and a sign-off bound to the exact
+back-translation that will be enforced. The pieces (controlled natural language, back-translation
+for review, generated policy tests, hash-pinned bundles) are known techniques; this project is a
+working combination of them at the tool gateway of an operations agent.
 
 ## Repository map
 
 ```text
-policies/        the runbook and the data files it compiles against; signoff.json
-clausewall/      compiler/ (runbook → IR → Cedar bundle), gateway/ (enforcement), CLI
+policies/        the runbook and the data files it compiles against; claims.yaml, vocabulary.yaml, signoff.json
+clausewall/      compiler/ (runbook → IR → Cedar bundle), gateway/ (enforcement), claim_table.py, CLI
 slopify/         mock Slopify backend: real state, no security inside by design
-agent/           the scripted agent and narrator that replay the night
+agent/           the scripted agent and narrator that replay the night; showcase.py renders the demo views
 build/           the committed demo bundle and its evidence (IR, cases)
+examples/        guide-policies/: the organisers' example policies as a second policy set
 demo/            run-the-night.sh (local or containers) and the network probe
 tests/           unit/, generated/, redteam/, e2e/, golden/, corpus/
 docs/            CONTRACTS.md, REDTEAM.md, notes/cedarpy-spike.md

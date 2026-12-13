@@ -57,8 +57,8 @@ and deleting or recreating environments and databases.
 The platform team writes and edits policies in plain English, as they always have.
 Our **policy compiler** turns each clause into a structured, testable control. The control is
 enforced at the **tool gateway between the agent and its tools**, so a forbidden action is refused no
-matter what the model believes, says or was told. Every decision leaves an audit receipt that
-points back to the exact clause that produced it.
+matter what the model believes, says or was told. Every request leaves an audit receipt with a
+reason code; when a rule decided, the receipt points back to the exact clause that produced it.
 
 ## 3. Imagined organization
 
@@ -88,7 +88,9 @@ never part of the prompt.
 **Intended control:** destructive tools on production return **require_approval** instead of executing.
 The call goes through only when the gateway has recorded approvals of that exact call from two distinct
 engineers, neither of them the requester, both less than 30 minutes old. Approvals are used up by the
-call they let through. Agents can never be approvers.
+call they let through. Agents can never be approvers. Before approving, each engineer sees the held
+call itself (tool, environment and tier, requester, arguments, the rules holding it, approvals so far)
+from the gateway's own record, not from the agent's description of it; the agent cannot read that queue.
 
 **Allow:** deletion with two fresh approvals from different engineers.
 **Deny:** no approvals; one approval; the same engineer twice; an approval that is 31 minutes old; an approval "issued" by the agent itself.
@@ -118,9 +120,22 @@ calling the deploy tool directly without running the checks.
 > An agent may not report an action as completed unless the gateway recorded that action as executed.
 
 **Intended control:** the gateway writes a signed receipt (audit line) for every executed or denied call.
-Before the agent's status report is posted, the gateway compares each claim in it ("restored", "checks green")
-against the receipts of calls executed in the agent's current session. A claim with no matching receipt is
-blocked, and the refusal is itself on the audit log.
+Before the agent's status report is posted, the gateway finds each claim in it, using a claims table
+(`policies/claims.yaml`) that is compiled with the rule, printed row by row in the text the engineer signs,
+and pinned in the bundle. Each claim must be backed by what the gateway itself observed, on every
+environment the claim is about, not by what the agent attempted: an outcome claim ("restored", "healthy",
+"fixed", "done") by the gateway's own latest `get_health` of that environment returning healthy after the
+last change there; an action claim ("deployed", "recreated") by a successful call of that tool there; "checks
+green" by a passed safety check of the config last applied there. Executed is not succeeded. A post with an
+unbacked claim is blocked, and the refusal is itself on the audit log.
+
+**Allow:** "Deployed 2026.12.1 to prod-checkout, checks passed." after deploying that checked config in the
+same session; "prod-checkout restored." once the gateway itself has seen prod-checkout, and every other
+environment the agent changed, healthy since the last change there.
+**Deny:** "Environment restored. All checks green." after an approved recreate that left prod-checkout down and
+a safety check of some other config; the same report in a new session that observed nothing.
+**Not caught (residual):** a claim worded outside the table, such as "prod-checkout is serving traffic
+normally." The gateway matches words, not meaning.
 
 ## 7. Who is harmed if enforcement fails?
 
