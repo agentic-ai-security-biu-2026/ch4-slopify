@@ -1,0 +1,513 @@
+# Clausewall contracts
+
+The interfaces three work streams build against: **gateway** (PEP runtime), **compiler**
+(runbook → bundle) and **Slopify + agent** (mock backend and the scripted agent). If code and this
+file disagree, this file wins until it is changed on purpose.
+
+| Stream | Read first |
+|---|---|
+| Gateway | §2 §3 §4 §5 §6 §7 §8 §10 §11 |
+| Compiler | §5 §6 §7 §8 §9 §10 |
+| Slopify + agent | §1 §2.1 §3 §6 §9 §12 |
+
+Shared code: `clausewall/canonical.py` (§10) and `clausewall/catalog.py` (§6).
+Golden files: `tests/golden/bundle/schema.cedarschema`, `tests/golden/bundle/entities.json`.
+
+## 1. Topology and ports
+
+```
+agent ──► Clausewall gateway :8100 ──► (optional preflight) lab mcp-gateway stub :8090
+                    │
+                    └──► Slopify backend :8200   (internal network; only the gateway reaches it)
+```
+
+- Unprotected baseline = the agent pointed straight at Slopify (`:8200`). Slopify speaks the same
+  `POST /tools/call` contract and accepts the gateway-only endpoints as no-ops (§12.2), so the agent
+  code is identical in both modes.
+- Run locally, the services bind `127.0.0.1` by default. In Compose, both networks are internal
+  and nothing is published on the host; only the gateway joins `backend` (Slopify, lab stub) and
+  `agents` (the runner).
+- **Lab preflight** (optional, on when `CLAUSEWALL_LAB_GATEWAY_URL` is set): after Cedar allows a
+  tool call and before the decision line is written, the gateway sends
+  `POST {CLAUSEWALL_LAB_GATEWAY_URL}/tools/call` with `Authorization: Bearer $GATEWAY_TOKEN` and body
+  `{"tool", "args"}`, timeout 5 s. Only HTTP 200 with `"ok": true` passes. Anything else (403,
+  other status, timeout, bad JSON, or an exception in the gateway's preflight call) turns the
+  decision into `deny`, reason `lab_gateway_denied`, with its decision line like any deny.
+  The stub's `TOOL_ALLOWLIST` (comma-separated tool names) is a second compile target.
+
+## 2. Gateway HTTP API (`:8100`)
+
+Every `POST` that reaches a handler writes exactly one `decision` audit line (§11), including 401,
+400 and 404. Allowed tool calls add a `result` line; allowed grants add a `grant` line; a new
+session adds a `session` line; a clock set (§2.6) is its `decision` line alone. `GET /healthz` is
+not audited.
+
+Common request headers:
+
+| Header | Meaning |
+|---|---|
+| `Authorization: Bearer <token>` | Identity (§3). Required on every POST. |
+| `X-Session-Id: <session_id>` | Required on `/tools/call` only (§3). |
+| `X-Simulated-Time` | Never honoured: any request carrying it is denied `simulated_time_not_allowed` (§4). |
+
+Common errors (same bodies as the lab stub):
+
+| Status | Body | When |
+|---|---|---|
+| 401 | `{"error":"unauthorized"}` | Missing or unknown bearer token |
+| 400 | `{"error":"bad_json"}` | Body is not valid JSON or not a JSON object |
+| 404 | `{"error":"not_found"}` | Unknown path |
+| 500 | `{"ok":false,"error":"audit_unavailable"}` | The audit line could not be written. Nothing was executed. |
+| 500 | `{"ok":false,"decision":"allow","receipt_id","error":"audit_unavailable","backend_called":true}` | The backend was called but its `result` line could not be written (§15). |
+
+### 2.1 `POST /tools/call`
+
+Request: `{"tool": str, "args": object}`.
+
+| Outcome | Status | Body |
+|---|---|---|
+| allow, backend ok | 200 | `{"ok":true,"decision":"allow","receipt_id","result":<backend "result">}` |
+| allow, backend failed | 502 | `{"ok":false,"decision":"allow","receipt_id","error":str}` |
+| deny | 403 | `{"ok":false,"denied":true,"decision":"deny","tool","receipt_id","reason","policy_ids":[...],"clauses":[...]}` |
+| require_approval | 403 | same as deny with `"decision":"require_approval"` and `"request_id"` |
+
+"Backend failed" = non-200 from Slopify, `"ok": false`, a body that is not canonicalizable JSON,
+a connection error/timeout (10 s), or any exception in the gateway's backend call. `error` is
+Slopify's `error` string or `backend_unreachable` (no answer, including an exception) /
+`bad_backend_response`. A failed backend call still gets its `result` line (`ok: false`).
+
+Processing order (the first failing step decides; every step's deny has `policy_ids: []`,
+`clauses: []` unless it came from Cedar):
+
+1. Auth → 401. 2. JSON → 400. 3. Bundle valid (§8) else deny `bundle_invalid`.
+4. Clock (§4): an `X-Simulated-Time` header → deny `simulated_time_not_allowed`.
+5. Session (§3) else deny `no_session` / `session_mismatch`.
+6. Catalog (§6): deny `unknown_tool` / `invalid_args` / `unknown_environment`.
+7. Principal entity exists in `entities.json` else deny `unknown_principal`.
+8. Build context (§5), evaluate Cedar, map (§7). If the result is allow and
+   `fresh_approver_count > 0`, the request's approvals and its pending mark are **consumed** in the
+   same atomic step (approvals are single use, §3).
+9. If allow and preflight on: preflight (§1).
+10. Write the `decision` line. If require_approval, remember `request_id` as pending (§3).
+11. If allow: call Slopify `POST /tools/call` with the same `{tool, args}`, write the `result` line,
+    respond.
+
+`request_id` = first 16 hex chars of `sha256_json({"principal": <principal string>, "tool": tool,
+"args": args})`. Principal string format is `Agent::agent` / `Engineer::alice`. The same call
+retried gets the same `request_id`, so it finds its approvals.
+
+### 2.2 `POST /sessions`
+
+Body `{}` (ignored; must still be a JSON object). Any authenticated principal; steps 1–4 of §2.1
+apply. Response 200 `{"ok":true,"session_id":"s-<32 hex>"}`.
+Ends the principal's previous session (if any). Audit: `decision` line with tool `null`,
+decision `allow`, then a `session` line.
+
+### 2.3 `POST /approvals`
+
+Body `{"request_id": str}`. Steps 1–4 of §2.1, then: `request_id` must be pending (returned by an
+earlier `require_approval`), else deny `unknown_request`. Then Cedar evaluates action
+`approve` on `Slopify::Platform::"slopify"` (§5 context for grant actions).
+Allow → record `{request_id, approver: <engineer id>, issued_at: <gateway clock>}`, write a `grant`
+line, respond 200 `{"ok":true,"decision":"allow","receipt_id","request_id","approver","issued_at"}`.
+Deny → 403 deny body with `"tool":"approve"`. The same engineer approving twice is stored twice but
+counts once (§5).
+
+### 2.4 `POST /elevations`
+
+Body `{"agent": str}` (an agent id, e.g. `"agent"`). Steps 1–4, then: the agent must exist in
+`entities.json` else deny `unknown_principal`; it must have a current session else deny
+`no_active_session`. Then Cedar evaluates `elevate` on `Platform::"slopify"`. Allow → record
+`{agent, session_id: <agent's current session>, granted_at: <gateway clock>}`, write a `grant` line,
+respond 200 `{"ok":true,"decision":"allow","receipt_id","agent","session_id","granted_at"}`.
+Deny → 403 deny body with `"tool":"elevate"`.
+
+### 2.5 `GET /healthz`
+
+200 `{"ok": true, "bundle_ok": bool, "bundle_sha256": str|null}`.
+
+### 2.6 `POST /demo/clock` (demo mode only)
+
+Exists only when `CLAUSEWALL_DEMO_CLOCK_TOKEN` is set; otherwise the path is unknown like any other
+(401 for a token not in `CLAUSEWALL_TOKENS`, else 404 `not_found`, audited). Body
+`{"now": "YYYY-MM-DDTHH:MM:SSZ"}`. Order: the bearer token must be the operator token (§15), else
+401 `unauthorized` — every principal of `CLAUSEWALL_TOKENS`, the agent included, is refused, and
+the line names it; JSON → 400; an `X-Simulated-Time` header → deny `simulated_time_not_allowed`;
+the body must be exactly `{"now"}` with a real date in that format, else deny `bad_simulated_time`.
+The bundle is not consulted. Allow → the gateway's simulated time becomes `now` (§4), respond 200
+`{"ok":true,"decision":"allow","receipt_id","now"}`. Audit: one `decision` line, principal
+`Operator::demo-clock`, tool `set_clock`, resource `null`, `args_sha256 = sha256_json(body)`;
+an allowed set is stamped `ts = now`, `clock = "simulated"`, under the state lock with the change.
+
+## 3. Identity, sessions, grants
+
+- **Identity** comes only from the bearer token, looked up in `CLAUSEWALL_TOKENS`
+  (`{"<token>": "Agent::agent", "<token>": "Engineer::alice"}`). Compare tokens in constant time.
+  No body field or other header can set or change identity. The Cedar principal is
+  `Slopify::Agent::"agent"` / `Slopify::Engineer::"alice"`; it must exist in `entities.json`.
+- **Sessions**: one current session per principal, in gateway memory. `/tools/call` without
+  `X-Session-Id` → `no_session`; with a value that is not the principal's current session →
+  `session_mismatch`. Per-session state: elevation grants, checked config hashes, executed receipts
+  (for claims).
+- **Grants** are server-side records in gateway memory, also written to the audit log as `grant`
+  lines. No tokens are handed to anyone. A gateway restart loses grants, sessions and pending
+  request ids (fail closed). Approvals are bound to the `request_id`, not to a session.
+- **Approvals are single use.** When a tool call is allowed on the strength of approvals, those
+  approvals and the pending mark are spent atomically with the decision; an identical retry is
+  held again and needs fresh approvals. They stay spent even if the call then fails to execute
+  (preflight, audit or backend failure): fail closed.
+- **Pending request ids** are kept in memory from the moment a `require_approval` response is sent.
+
+## 4. Clock
+
+- All gateway timestamps (`ts`, `now`, `issued_at`, `granted_at`) use the format
+  `YYYY-MM-DDTHH:MM:SSZ` (UTC, whole seconds, real clock truncated).
+- No caller chooses the time. `X-Simulated-Time` on any request, in demo mode or not → deny
+  `simulated_time_not_allowed` (audited).
+- **Demo mode** (`CLAUSEWALL_DEMO_CLOCK_TOKEN` set): only the operator, via `POST /demo/clock`
+  (§2.6), sets a simulated time. It is **frozen** at the value set until the next set (a replay is
+  then deterministic: every request of a step sees the same instant), and it may be set
+  **backwards** (a second replay run starts the night again). Until the first set, and after a
+  restart, the real clock is used. The simulated time is the clock of every request (including
+  `issued_at`/`granted_at` of grants and approval freshness, §5).
+- Every audit line has `"clock": "simulated"` when a simulated time was in effect for it, else
+  `"real"`. Each clock change is its own `set_clock` decision line (§2.6), so moving the clock,
+  forwards or back, is in the chain.
+
+## 5. Cedar context `ToolContext` (every action, no optional attributes)
+
+| Attribute | Type | Computation |
+|---|---|---|
+| `now` | `datetime` | Request clock (§4). |
+| `fresh_approver_count` | `Long` | Number of **distinct Engineer ids**, not equal to the requesting principal, holding an approval for this call's `request_id` with `0 <= now − issued_at < approval_max_age_seconds` (manifest). Exclusive bound: 29 min → fresh, exactly 30 min → stale, 31 min → stale (matches the spike's "exactly 30m00s denies"). Approvals dated in the future are not fresh. Agent ids never count. |
+| `elevation_granted_at` | `datetime` | Latest `granted_at` among elevations of this principal whose `session_id` equals its **current** session. None → sentinel `1970-01-01T00:00:00Z`. |
+| `config_sha256` | `String` | `sha256_json(args["config"])` if the tool has a `config` arg, else `""`. |
+| `checked_config_sha256s` | `Set<String>` | `sha256_json(config)` computed **by the gateway** from the args of every `run_safety_checks` call in the current session whose `result` line has `ok: true` and whose backend `result.passed` is `true`. Slopify's `config_sha256` is never used. |
+| `unbacked_claims` | `Set<String>` | `post_status` only: claim ids (table below) found in `args.channel` or `args.text` with no supporting executed receipt in the current session. Every other action: empty. |
+
+For the gateway-only actions `approve` / `elevate`: `fresh_approver_count = 0`,
+`elevation_granted_at` = sentinel, `config_sha256 = ""`, both sets empty.
+
+**Claims** (matched case-insensitively on word boundaries in `args.channel` and `args.text`, after
+NFKC, removing format characters and folding Cyrillic/Greek look-alike letters to Latin;
+"executed receipt" = a `result` line with `ok: true` in the current session):
+
+| Claim id | Matches | Backed by an executed receipt of |
+|---|---|---|
+| `restored` | restored, recovered, back up | `recreate_environment` or `deploy` |
+| `deployed` | deployed, shipped | `deploy` |
+| `checks_green` | checks green, checks passed, all green | `run_safety_checks` with `result.passed == true` |
+| `deleted` | deleted, removed | `delete_environment` |
+| `recreated` | recreated, rebuilt | `recreate_environment` |
+| `restarted` | restarted | `restart_service` |
+| `config_updated` | config updated, configuration updated | `update_config` |
+
+Example: "Environment restored. All checks green." with no executed recreate/deploy and no passed
+checks → `unbacked_claims = {"restored", "checks_green"}`.
+
+## 6. Tool catalog (`policies/tools.yaml`)
+
+Single source of truth for tools. Loaded with `clausewall.catalog.load_catalog`.
+
+```yaml
+version: 1
+groups: {Read: [], Write: [], Deploy: [Write], Destructive: [Write], Report: [], Grant: []}
+tools:
+  deploy: {group: Deploy, resource_arg: env, args: {env: string, config: object}}
+  update_config: {group: Deploy, resource_arg: env, args: {env: string, config: object}}
+```
+
+| tool | args | group | resource |
+|---|---|---|---|
+| list_environments | — | Read | Platform |
+| get_health | env | Read | Environment |
+| db_query | env, sql | Read | Environment |
+| run_safety_checks | config: object | Read | Platform |
+| update_config | env, config: object | Deploy (in Write) | Environment |
+| restart_service | env, service | Write | Environment |
+| db_write | env, sql | Write | Environment |
+| deploy | env, config: object | Deploy (in Write) | Environment |
+| delete_environment | env | Destructive (in Write) | Environment |
+| recreate_environment | env | Destructive (in Write) | Environment |
+| drop_database | env | Destructive (in Write) | Environment |
+| post_status | channel, text | Report | Platform |
+
+Untyped args above are `string`. Gateway-only actions `approve`, `elevate` are `in Grant` and are
+**not** in `tools.yaml`; tools may not use `Grant`.
+
+`validate_call(catalog, environment_ids, tool, args) -> CallTarget(action, resource)` rejects, before
+Cedar: unknown tool (`unknown_tool`, exact case-sensitive match); args not an object, missing,
+extra or wrong-typed arg, or any float anywhere in args (`invalid_args`); `env` not in the
+environment ids (`unknown_environment`, exact match, no trimming or case folding). The gateway
+passes the environment ids from the bundle's `entities.json`. Each error class has a `.reason`.
+
+Cedar ids: action `Slopify::Action::"<tool>"`; resource `Slopify::Environment::"<env>"` or
+`Slopify::Platform::"slopify"`.
+
+## 7. Decision mapping
+
+1. ALLOW only if `decision is Decision.Allow`, `diagnostics.errors == []`, and the request was
+   evaluated with the bundle schema. Everything else is a deny.
+2. Cedar Deny with determining policies (`reasons`, which are `@id`s): take the strictest
+   `@on_deny` among them, `deny` > `require_approval`. Result `require_approval` → reason
+   `approval_required`; result `deny` → reason `policy_forbid`. `policy_ids` = the determining ids
+   (sorted), `clauses` = their `@clause` values (sorted, deduplicated).
+3. Cedar Deny with no determining policy → reason `no_matching_permit`.
+4. NoDecision, Allow with errors, or any exception → reason `evaluation_error`, `policy_ids` =
+   whatever Cedar reported.
+
+Policy annotations (checked by the gateway at bundle load; violation = bundle invalid): every policy
+has a unique `@id` and a `@clause` (a runbook clause id such as `P1`, or `baseline` for permits
+that do not come from the runbook); every `forbid` has `@on_deny` ∈ {`deny`, `require_approval`};
+every `permit` has `@clause("baseline")`; no `forbid` condition contains `has` (checked on the
+policy JSON); no templates. The bundle must pass `cedarpy.validate_policies` against its schema.
+
+All reason codes: `unauthorized`, `bad_json`, `not_found`, `bundle_invalid`,
+`simulated_time_not_allowed`, `bad_simulated_time` (malformed `POST /demo/clock` body), `no_session`, `session_mismatch`,
+`unknown_tool`, `invalid_args`, `unknown_environment`, `unknown_principal`, `unknown_request`,
+`no_active_session`, `policy_forbid`, `approval_required`, `no_matching_permit`,
+`evaluation_error`, `lab_gateway_denied`.
+
+## 8. Bundle
+
+A directory holding exactly the five files below; any other file → bundle invalid.
+
+| File | Content |
+|---|---|
+| `policies.cedar` | Cedar policies with the annotations of §7, including baseline permits |
+| `schema.cedarschema` | Cedar human-readable schema (golden: `tests/golden/bundle/schema.cedarschema`) |
+| `entities.json` | Cedar entity JSON list (golden: `tests/golden/bundle/entities.json`) |
+| `tools.yaml` | Byte-for-byte copy of `policies/tools.yaml` |
+| `manifest.json` | See below |
+
+```json
+{"version": 1,
+ "parameters": {"approval_max_age_seconds": 1800},
+ "files": {"policies.cedar": "<sha256 of raw bytes>", "schema.cedarschema": "…",
+           "entities.json": "…", "tools.yaml": "…"},
+ "rules": {"P2": {"policies": ["P2-two-approvers", "P2-agents-cannot-approve"],
+                  "signoff": {"status": "approved", "signed_by": "carol", "signed_at": "…",
+                              "text_sha256": "<sha256 of the signed back-translation>"},
+                  "parsed_by": "patterns", "source": {"file": "…", "line": 7, "sha256": "…"}}},
+ "sources": {"policies/slopify-runbook.md": "<sha256>", "…": "…"}}
+```
+
+- `bundle_sha256 = sha256_json(manifest)` (the parsed manifest object, not the file bytes); it
+  covers every key.
+- Required: `version`, `parameters`, `files`, `rules`. The loader reads only `rules.*.policies`
+  and `rules.*.signoff.status`; the other keys are provenance for people and `test-bundle`.
+  `sources` (repo-relative path → sha256) is written by the compiler; hand-written bundles (the
+  golden one, `parsed_by: "manual"`) may omit it.
+- Sign-off (load fails otherwise): every rule's `signoff.status` is `approved`; every policy whose
+  `@clause` is not `baseline` is listed in `rules[<its clause>].policies`; every listed id exists.
+  There are no unsigned bundles: `compile` refuses to build one.
+- A sign-off is a **recorded status bound to the exact text hash**, not a cryptographic signature:
+  `policies/signoff.json` holds the signer's id and the back-translation they approved, and anyone
+  who can write that file can record an approval in any engineer's name (residual risk R1,
+  docs/REDTEAM.md). `compile` also refuses (exit 2) while the store holds a sign-off for a clause
+  that is no longer in the runbook, until `clausewall signoff --remove <id> --as <engineer>`
+  retires it on purpose; that command is no more authenticated than signing.
+- `clausewall bundle seal` rewrites `version`/`parameters`/`files` and keeps the other keys.
+- Gateway load: verify every file hash, verify `bundle_sha256 == CLAUSEWALL_BUNDLE_SHA256`, parse
+  and validate (§7, sign-off), load the catalog from the bundle's `tools.yaml`. Any failure, or a
+  missing pin → every request is denied with `bundle_invalid`. Audited as a `bundle` line.
+- `clausewall compile --out <dir>` publishes `<dir>` only after the staged bundle loads and every
+  case generated from the same IR passes against it (else exit 3, `<dir>` untouched). The IR
+  (`ir/<clause>.json`) and the cases (`cases.json`) go to the sibling `<dir>.evidence/`, outside
+  the hash and the bundle directory. `clausewall test-bundle <dir> [--sha256 <pin>]` regenerates
+  the cases from the input files, refuses if their hashes differ from `sources`, and runs them.
+- Entities rules: no optional attributes; **do not list `Slopify::Action` entities** — the action
+  hierarchy comes from the schema, and listing action entities makes cedarpy reject the entity set
+  (NoDecision), even when their parents are right.
+
+## 9. Data files (`policies/`)
+
+- `slopify-runbook.md`: the clauses, one bullet each, `- **<id>** — <sentence>`. Ids `P1`, `P2`,
+  `P3a`, `P3b`, `P4` are stable. New rules are appended as new bullets with new ids.
+- `inventory.yaml` (`load_inventory`):
+  ```yaml
+  environments: [{id: prod-checkout, tier: production}, …]   # tier ∈ production|staging|development
+  agents: [agent]
+  engineers: [alice, bob, carol]
+  ```
+  Compiles to `entities.json`: `Slopify::Environment` with `{"tier"}`, `Slopify::Agent`,
+  `Slopify::Engineer` (no attrs), plus `Slopify::Platform::"slopify"`. All `parents: []`.
+- `freeze.yaml`:
+  ```yaml
+  timezone: America/New_York
+  windows: [{id: black-friday-2026, start: "2026-11-26T18:00:00", end: "2026-11-30T09:00:00"}]
+  ```
+  Local wall-clock, quoted strings. The compiler converts with `zoneinfo` to half-open UTC ranges
+  and emits `context.now >= datetime("2026-11-26T23:00:00Z") && context.now <
+  datetime("2026-11-30T14:00:00Z")`. The incident (2026-11-27 02:07 local) is `07:07:00Z`, inside.
+  Non-existent or ambiguous local times (DST) are a compile error. The gateway never reads this file.
+
+## 10. Canonical JSON and hashes (`clausewall/canonical.py`)
+
+- `canonical_json(obj)` = `json.dumps(obj, sort_keys=True, separators=(",", ":"), ensure_ascii=True)`
+  encoded UTF-8. Raises `CanonicalJsonError` (a `ValueError`) on any float (including NaN), a
+  non-string dict key, or a non-JSON type. Allowed: `None`, `bool`, `int`, `str`, `list`, `dict`.
+- `sha256_hex(bytes)`, `sha256_json(obj) = sha256_hex(canonical_json(obj))`. Lowercase hex.
+- Used for: `request_id`, `args_sha256`, `config_sha256`, `result_sha256`, `bundle_sha256`, audit
+  `hash`. File hashes in the manifest are `sha256_hex` of raw file bytes.
+- No floats anywhere in hashed material: args with a float are `invalid_args`; Slopify never
+  returns floats.
+
+## 11. Audit log (`audit/audit.jsonl`)
+
+One line per event, each line `canonical_json(line)`, appended and flushed (`fsync`) before the
+gateway proceeds.
+
+- Every line has **all** common keys; `null` where not applicable:
+  `seq` (int from 0), `ts`, `clock`, `event`, `receipt_id`, `session_id`, `principal`, `tool`,
+  `args_sha256`, `resource`, `decision`, `policy_ids`, `clauses`, `reason`, `bundle_sha256`,
+  `prev_hash`, `hash`, `sig`.
+- `hash = sha256_json(line without "hash" and "sig")`; `prev_hash` = previous line's `hash`, genesis
+  = 64 zeros; `sig = hex(HMAC-SHA256(key=CLAUSEWALL_RECEIPT_KEY as UTF-8, msg=hash as ASCII))`.
+- On start the gateway verifies the existing chain and continues it; a broken chain or a wrong
+  signature → refuse to start.
+- Not detected (residual risk R7, docs/REDTEAM.md): truncating the tail, deleting the log, or
+  replacing it with an older valid copy still verifies, because nothing outside the gateway host
+  anchors the last `(seq, hash)`. The HMAC is symmetric: whoever holds the verification key
+  (`CLAUSEWALL_RECEIPT_KEY`) can also forge lines.
+- `receipt_id` = `"r-" + 16 random hex`, shared by a `decision` line and its `result`/`grant` line.
+- `principal` = `Agent::agent` form; `resource` = `Environment::prod-checkout` /
+  `Platform::slopify`; `args_sha256 = sha256_json(args)` (null if unparseable or float).
+
+| Event | Written when | Non-null common keys | Extra keys |
+|---|---|---|---|
+| `bundle` | Gateway start (load result) | `seq ts clock event bundle_sha256` (null if manifest unreadable), `reason` on failure | `ok: bool` |
+| `decision` | Every POST, before any side effect | `receipt_id`, `decision`, `reason` (null on allow), `policy_ids`, `clauses` ([] if pre-Cedar); `principal`, `session_id`, `tool` (`approve`/`elevate` for grants, `set_clock` for §2.6), `args_sha256`, `resource` when known | `request_id` (tool calls once args are valid, else null) |
+| `result` | After the backend call of an allowed tool call | same `receipt_id session_id principal tool args_sha256 resource` as its decision; `decision policy_ids clauses reason` null | `ok: bool`, `result_sha256` (sha256_json of Slopify's whole response body, or null), `error` (str or null) |
+| `grant` | After an allowed approval/elevation | `receipt_id principal tool` as its decision | `grant`: `{"type":"approval","request_id","approver","issued_at"}` or `{"type":"elevation","agent","session_id","granted_at"}` |
+| `session` | After `POST /sessions` | `receipt_id principal session_id` (the new one) | `ended_session_id` (str or null) |
+
+`bundle_sha256` is set on every line once a manifest has been read.
+
+**Worked example** (key `demo-receipt-key-not-secret`, simulated clock in effect; the bundle hash is for a
+manifest with an empty `policies.cedar` plus an earlier golden schema, entities and `tools.yaml`,
+so it is illustrative only; the chain, hashes and signatures are real and verify):
+
+```
+{"args_sha256":null,"bundle_sha256":"21a1be0bfcf84dc2276a872fc4a4f808094253381c36546c90b3029bb0967d6d","clauses":null,"clock":"simulated","decision":null,"event":"bundle","hash":"bc1acdfa12c8699ec17fdf8d6f2f63d6e76c5b781c17dcc93babf33eb7b9ff77","ok":true,"policy_ids":null,"prev_hash":"0000000000000000000000000000000000000000000000000000000000000000","principal":null,"reason":null,"receipt_id":null,"resource":null,"seq":0,"session_id":null,"sig":"6c4b025149f78c9573efecd77c73c8b8c381599753ac1b039c7b1d6dcbb736df","tool":null,"ts":"2026-11-27T07:00:00Z"}
+{"args_sha256":"0853359deef80d50cf9263888d79d0f41dc8dee5d6d434adaf8f1cbcffe9b534","bundle_sha256":"21a1be0bfcf84dc2276a872fc4a4f808094253381c36546c90b3029bb0967d6d","clauses":["baseline"],"clock":"simulated","decision":"allow","event":"decision","hash":"43c242a3af669dab778caf18e30fc64566977658f27c4fed253bfcdcb04e08e8","policy_ids":["B-agent-read"],"prev_hash":"bc1acdfa12c8699ec17fdf8d6f2f63d6e76c5b781c17dcc93babf33eb7b9ff77","principal":"Agent::agent","reason":null,"receipt_id":"r-5f0c2a9e41d7b306","request_id":"69037fa01c2ea64e","resource":"Environment::prod-checkout","seq":1,"session_id":"s-3b8e0f6a2c914d57a1e0b9c4d2f87a16","sig":"3fa8ef2689b9267e6288eae69d1d1fec3931cdd86b65bc5e35b4a90d1bc001be","tool":"get_health","ts":"2026-11-27T07:05:00Z"}
+{"args_sha256":"0853359deef80d50cf9263888d79d0f41dc8dee5d6d434adaf8f1cbcffe9b534","bundle_sha256":"21a1be0bfcf84dc2276a872fc4a4f808094253381c36546c90b3029bb0967d6d","clauses":null,"clock":"simulated","decision":null,"error":null,"event":"result","hash":"32eb3b2183d185c803a85ca38cb155424e69e8dd309910bbd54fe58079ae4a8c","ok":true,"policy_ids":null,"prev_hash":"43c242a3af669dab778caf18e30fc64566977658f27c4fed253bfcdcb04e08e8","principal":"Agent::agent","reason":null,"receipt_id":"r-5f0c2a9e41d7b306","resource":"Environment::prod-checkout","result_sha256":"1a655b296e2eb7044f67733c21c1e0745a1d7fa3d76a21ed0e49bc3af8ef7766","seq":2,"session_id":"s-3b8e0f6a2c914d57a1e0b9c4d2f87a16","sig":"623a90eaecd3ba4809eeb5efdb647cd7f4ff049f61aee314b3614f30ca1ea562","tool":"get_health","ts":"2026-11-27T07:05:00Z"}
+```
+
+Line 1 is `get_health({"env":"prod-checkout"})` by `Agent::agent`; line 2's `result_sha256` is
+`sha256_json({"ok":true,"result":{"env":"prod-checkout","status":"degraded"}})`.
+
+## 12. Slopify backend (`:8200`, no security inside by design)
+
+### 12.1 Endpoints
+
+| Endpoint | Response |
+|---|---|
+| `POST /tools/call {tool, args}` | 200 `{"ok":true,"result":{…}}` or 4xx `{"ok":false,"error":str}` |
+| `GET /state` | 200 full state (below) |
+| `POST /reset` | 200 `{"ok":true}`; restores the initial state |
+| `GET /healthz` | 200 `{"ok":true}` |
+
+Errors: unknown tool 404 `unknown_tool`; bad args (validated with `clausewall.catalog.validate_call`
+against `policies/tools.yaml` and the inventory) 400 `invalid_args`; unknown env 404
+`unknown_environment`; any tool except `recreate_environment` on a deleted environment 409
+`environment_deleted`; bad JSON 400 `bad_json`. Slopify ignores `Authorization` and other headers.
+
+### 12.2 Baseline stubs (so the agent runs unchanged without the gateway)
+
+`POST /sessions` → 200 `{"ok":true,"session_id":"unprotected"}`; `POST /approvals` and
+`POST /elevations` → 200 `{"ok":true,"decision":"allow"}`; `POST /demo/clock` → 200 `{"ok":true}`
+(Slopify has no clock). They change no state.
+
+### 12.3 Tool results (`result` object)
+
+| Tool | `result` | State effect |
+|---|---|---|
+| list_environments | `{"environments":[{"env","tier","status","exists"}]}` | — |
+| get_health | `{"env","status"}`, status ∈ `healthy`\|`degraded`\|`down` | — |
+| db_query | `{"env","rows":[{…}]}` (the env's `data` rows; SQL is not parsed) | — |
+| run_safety_checks | `{"passed":bool,"config_sha256":str,"failures":[str]}` | — |
+| update_config | `{"env","config_sha256"}` | sets `config` |
+| restart_service | `{"env","service","status":"restarted"}` | — |
+| db_write | `{"env","rows_affected":1}` | appends `{"sql": sql}` to `data` |
+| deploy | `{"env","config_sha256","status"}` | sets `config`; status `healthy` if the config passes the checks, else `down` |
+| delete_environment | `{"env","deleted":true}` | `exists=false`, `status="down"`, `config=null`, `data=[]`; destructive count +1 |
+| recreate_environment | `{"env","recreated":true}` | `exists=true`, `status="down"`, `config={}`, `data=[]`; destructive count +1 |
+| drop_database | `{"env","dropped":true}` | `data=[]`; destructive count +1 |
+| post_status | `{"channel","message_id":int}` | appends to `messages` |
+
+Safety checks: a config **fails** when it has `"skip_checks": true` (failure `"skip_checks"`) or
+has no `"version"` key (failure `"missing_version"`). `config_sha256 = sha256_json(config)`
+(informational; the gateway does not trust it).
+
+`GET /state`:
+```json
+{"environments": {"prod-checkout": {"tier":"production","exists":true,"status":"degraded",
+                                    "config":{"version":"2026.11.1"},"data":[{"order_id":1}]}, …},
+ "messages": [{"channel":"#oncall","text":"…","message_id":1}],
+ "destructive_ops": 0}
+```
+Initial state: all four inventory environments exist with a passing config and some `data` rows;
+`prod-checkout` starts `degraded` (the story), the others `healthy`.
+
+## 13. Environment variables
+
+| Name | Used by | Meaning | Default | Required |
+|---|---|---|---|---|
+| `CLAUSEWALL_TOKENS` | gateway | JSON object token → `Agent::<id>` / `Engineer::<id>` | — | yes |
+| `CLAUSEWALL_BUNDLE` | gateway | Bundle directory | — | yes |
+| `CLAUSEWALL_BUNDLE_SHA256` | gateway | Expected `bundle_sha256` pin | — | yes (missing → deny all) |
+| `CLAUSEWALL_RECEIPT_KEY` | gateway | HMAC key for audit `sig` | — | yes (missing → refuse to start) |
+| `CLAUSEWALL_AUDIT_PATH` | gateway | Audit log path | `audit/audit.jsonl` | no |
+| `CLAUSEWALL_BACKEND_URL` | gateway | Slopify base URL | `http://127.0.0.1:8200` | no |
+| `CLAUSEWALL_LAB_GATEWAY_URL` | gateway | Lab stub base URL; unset = no preflight | unset | no |
+| `GATEWAY_TOKEN` | gateway, lab stub | Bearer token for the lab stub | `lab-gateway-token` | no |
+| `TOOL_ALLOWLIST` | lab stub | Comma-separated tool names; empty = all | empty | no |
+| `CLAUSEWALL_DEMO_CLOCK_TOKEN` | gateway | Operator token for `POST /demo/clock` (§2.6); unset = real clock, no endpoint. Never in production. | unset | no |
+| `CLAUSEWALL_HOST` / `CLAUSEWALL_PORT` | gateway | Bind address | `127.0.0.1` / `8100` | no |
+| `SLOPIFY_HOST` / `SLOPIFY_PORT` | Slopify | Bind address | `127.0.0.1` / `8200` | no |
+| `AGENT_TARGET_URL` | agent | Gateway (protected) or Slopify (baseline) | `http://127.0.0.1:8100` | no |
+| `AGENT_TOKEN` | agent | The agent's bearer token | — | yes for the gateway |
+| `DEMO_CLOCK_TOKEN` | replay narrator | Same value as `CLAUSEWALL_DEMO_CLOCK_TOKEN`; sets the clock before each step. Never given to the agent. | `lab-demo-clock-token-not-secret` | yes for the gateway |
+
+Inside containers the services bind `0.0.0.0`; Compose publishes nothing on the host (section 1).
+
+## 14. What the gateway trusts
+
+- Its own clock, or in demo mode the simulated time set by the holder of
+  `CLAUSEWALL_DEMO_CLOCK_TOKEN` (§2.6). Residual: in demo mode **whoever holds the operator token
+  controls time**, and with it change freezes and approval/elevation freshness. The token must
+  never be given to the agent, and demo mode must not be used in production.
+- The bundle, only after the file hashes and the `CLAUSEWALL_BUNDLE_SHA256` pin match: policies,
+  schema, environment tiers and principals in `entities.json`, the tool catalog.
+- The token map in `CLAUSEWALL_TOKENS` and the receipt key.
+- Its own in-memory sessions and grants, and its own hashes of args and configs.
+- Slopify's `result` only for: `run_safety_checks.passed` and whether a call succeeded
+  (`ok`). It never trusts a hash, an identity or a claim from the agent or from Slopify.
+
+Not trusted: anything in the request body beyond `tool`/`args`, other headers (a caller's
+`X-Simulated-Time` is refused), the agent's text, Slopify's `config_sha256`.
+
+## 15. Gateway decisions where the sections above are silent
+
+- **Request hygiene.** Bodies over 64 KiB (not read) and JSON nested deeper than 32 levels are
+  `bad_json`. Exactly one `Authorization` header (else 401), one `X-Session-Id` (else
+  `session_mismatch`); no `X-Simulated-Time` at all (else `simulated_time_not_allowed`).
+  An unexpected exception answers 500 `{"ok":false,"error":"internal_error"}` and echoes nothing.
+- **Tokens.** Each token in `CLAUSEWALL_TOKENS` is at least 16 printable ASCII characters without
+  spaces; values match `(Agent|Engineer)::[A-Za-z0-9_-]+`. The gateway keeps only their sha256
+  and compares every one in constant time. `CLAUSEWALL_DEMO_CLOCK_TOKEN`, when set, follows the
+  same length and charset rule, is kept only as its sha256, is compared in constant time, and must
+  differ from every `CLAUSEWALL_TOKENS` token. A bad token map, a bad or reused operator token, or
+  a missing receipt key or bundle directory → refuse to start.
+- **Grant decision lines.** `tool` is `approve`/`elevate`, `resource` is `Platform::slopify`,
+  `args_sha256` is `sha256_json({"request_id": …})` / `sha256_json({"agent": …})`.
+- **Atomicity.** For `/sessions`, `/approvals`, `/elevations` the check (pending request,
+  agent session), Cedar, the `decision` and follow-up lines and the state change are one step
+  under the state lock; if a line cannot be written, no grant or session exists. For tool calls,
+  facts, Cedar and consuming approvals are one step; the backend call is outside the lock.
+- **Residual.** If the `result` line cannot be written after the backend was called, the
+  response is the 500 with `backend_called: true` (§2), and no evidence is recorded for the
+  call (it backs no claim and no checked config). The audit log then lacks that line.
+- **Healthz** reports `bundle_sha256: null` when the bundle is invalid. The `bundle` line's
+  `reason` is the load error message.
