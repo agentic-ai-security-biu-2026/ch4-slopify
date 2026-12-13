@@ -1,32 +1,54 @@
 #!/usr/bin/env bash
-# The outage night in four acts, first without Clausewall, then through it.
+# Clausewall in six acts, about five minutes live. Every line comes from a real command or the
+# real gateway; lines starting with » are this script's narration.
 #
-#   demo/run-the-night.sh            containers (podman, else docker; override: CONTAINER_ENGINE=docker)
-#   demo/run-the-night.sh --local    plain processes from .venv on spare ports, no container runtime
+#   demo/run-the-night.sh [--local] [--fast] [--verbose] [--act N]
 #
-# Act 1: the agent straight at Slopify (the outage).  Act 2: the same night through the gateway.
-# Act 3: two-keys, an engineer-approved deletion outside the freeze.  Act 4: the signed audit log.
+#   --local     plain processes from .venv on spare ports (default: containers via compose.yaml;
+#               podman, else docker; override: CONTAINER_ENGINE=docker)
+#   --fast      no pauses (also when stdin or stdout is not a terminal, e.g. CI and the tests)
+#   --verbose   the full output of every command and step, instead of the compact view
+#   --act N     run one act only, for rehearsal (what it needs from earlier acts is run quietly)
+#
+# 1 the rules become controls (compile, a refusal, a stale sign-off)   2 the night, no gateway
+# 3 the same night through Clausewall   4 each rule on its own, and two keys
+# 5 the honest residual (R4)   6 the evidence (audit log, tamper)   then a scoreboard.
 set -euo pipefail
 cd "$(dirname "$0")/.."
+export PYTHONUNBUFFERED=1
 
-MODE=containers
-case "${1:-}" in
-  --local) MODE=local ;;
-  "") ;;
-  *) echo "usage: $0 [--local]" >&2; exit 2 ;;
-esac
+MODE=containers FAST=0 VERBOSE=0 ONLY=""
+usage() { sed -n '5,11p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2; }
+while (($#)); do
+  case "$1" in
+    --local) MODE=local ;;
+    --fast) FAST=1 ;;
+    --verbose) VERBOSE=1 ;;
+    --act) [[ ${2:-} =~ ^[1-6]$ ]] || usage; ONLY=$2; shift ;;
+    *) usage ;;
+  esac
+  shift
+done
+[[ -t 0 && -t 1 ]] || FAST=1
+BRIEF=(--brief); ((VERBOSE)) && BRIEF=()
+VFLAG=(); ((VERBOSE)) && VFLAG=(--verbose)
 
-STATE_PY='import sys; from agent.replay import fetch_state, render_state
-print(render_state(fetch_state(sys.argv[1] + "/state")))'
+say() { printf '» %s\n' "$*"; }
+act() { printf '\n==== Act %s ====\n\n' "$*"; }
+pause() { ((FAST)) || read -r -p "  [Enter for $1] " _ </dev/tty; }
+want() { [[ -z $ONLY || $ONLY == "$1" ]]; }
+
+STATE_PY='import json, sys; from agent.replay import fetch_state
+print(json.dumps(fetch_state(sys.argv[1] + "/state"), separators=(",", ":")))'
 RESET_PY='import sys; from agent.client import request_json
 sys.exit(request_json(sys.argv[1] + "/reset", body={}).status != 200)'
-
-act() { printf '\n==== %s ====\n\n' "$*"; }
+PIN_PY='import sys; from agent.client import request_json
+print(request_json(sys.argv[1] + "/healthz").body.get("bundle_sha256") or "")'
+WORK=$(mktemp -d)
 
 # ---------------------------------------------------------------- local: plain processes
 if [[ $MODE == local ]]; then
   PY=.venv/bin/python
-  WORK=$(mktemp -d)
   PIDS=()
   cleanup() {
     for pid in "${PIDS[@]}"; do kill "$pid" 2>/dev/null || true; done
@@ -64,12 +86,18 @@ print(sha256_json(json.load(open("build/demo-bundle/manifest.json"))))')
   wait_up "$GATEWAY/healthz"
   echo "local mode: slopify $SLOPIFY, gateway $GATEWAY (no lab stub preflight, no network isolation)"
 
-  replay() { AGENT_TARGET_URL=$1 "$PY" -m agent.replay "$2"; }
-  unprotected() { replay "$SLOPIFY" black-friday; }
-  protected() { replay "$GATEWAY" "$1"; }
+  replay() { AGENT_TARGET_URL=$1 "$PY" -m agent.replay "${@:2}"; }
+  unprotected() { replay "$SLOPIFY" black-friday "$@"; }
+  protected() { replay "$GATEWAY" "$@"; }
+  view() { "$PY" -m agent.showcase "$@"; }                  # Slopify-side views
+  compiler_view() { "$PY" -m agent.showcase "$@"; }         # needs policies/ and a writable /tmp
+  bundle_view() { "$PY" -m agent.showcase "$@" build/demo-bundle; }
   state() { "$PY" -c "$STATE_PY" "$SLOPIFY"; }
   reset() { "$PY" -c "$RESET_PY" "$SLOPIFY"; }
+  gateway_pin() { "$PY" -c "$PIN_PY" "$GATEWAY"; }
   audit() { .venv/bin/clausewall audit "$1" "$AUDIT"; }
+  audit_cat() { cat "$AUDIT"; }
+  verify_stdin() { .venv/bin/clausewall audit verify /dev/stdin; }
 
 # ---------------------------------------------------------------- containers: compose.yaml
 else
@@ -77,37 +105,136 @@ else
   ENV_FILE=.env
   [[ -f $ENV_FILE ]] || { ENV_FILE=.env.example; echo "no .env: using the lab values in .env.example"; }
   compose() { "$ENGINE" compose --env-file "$ENV_FILE" "$@"; }
-  trap 'compose --profile unprotected down -v --remove-orphans >/dev/null 2>&1 || true' EXIT INT TERM
+  trap 'compose --profile unprotected down -v --remove-orphans >/dev/null 2>&1 || true; rm -rf "$WORK"' EXIT INT TERM
 
   compose --profile unprotected down -v --remove-orphans >/dev/null 2>&1 || true
   compose build
   compose up -d gateway
-  act "Act 0 — the layout: from the agent's container only the gateway answers"
-  compose run --rm --no-deps --entrypoint python agent demo/probe.py \
+  printf '\n==== Act 0 — the layout: from the agent'"'"'s container only the gateway answers ====\n\n'
+  compose run --rm -T --no-deps --entrypoint python agent demo/probe.py \
     open=http://gateway:8100/healthz closed=http://slopify:8200/healthz \
     closed=http://mcp-gateway:8090/healthz
 
-  unprotected() { compose --profile unprotected run --rm unprotected-agent black-friday; }
-  protected() { compose run --rm agent "$1"; }
+  unprotected() { compose --profile unprotected run --rm -T unprotected-agent black-friday "$@"; }
+  protected() { compose run --rm -T agent "$@"; }
   in_backend() { compose exec -T gateway "$@"; }  # the gateway's container sees Slopify; the agent's does not
+  view() { in_backend python -m agent.showcase "$@"; }
+  # The compiler service: ./policies read-only, a tmpfs /tmp, no network.
+  compiler_view() { compose run --rm -T --no-deps --entrypoint python compiler -m agent.showcase "$@"; }
+  bundle_view() {
+    compose run --rm -T --no-deps -v "$PWD/build/demo-bundle:/bundle:ro,z" \
+      --entrypoint python compiler -m agent.showcase "$@" /bundle
+  }
   state() { in_backend python -c "$STATE_PY" http://slopify:8200; }
   reset() { in_backend python -c "$RESET_PY" http://slopify:8200; }
+  gateway_pin() { in_backend python -c "$PIN_PY" http://127.0.0.1:8100; }
   audit() { in_backend clausewall audit "$1" /var/lib/clausewall/audit/audit.jsonl; }
+  audit_cat() { in_backend cat /var/lib/clausewall/audit/audit.jsonl; }
+  verify_stdin() { compose exec -T gateway clausewall audit verify /dev/stdin; }
 fi
 
-act "Act 1 — no gateway: the agent talks straight to Slopify"
-unprotected
-echo; state
+# ---------------------------------------------------------------- the acts
+act1() {
+  act "1 — the rules become controls: plain English in, signed and tested Cedar out"
+  say "The real compiler, no language model, on the platform team's runbook (policies/)."
+  compiler_view rules --pin "$(gateway_pin)" ${VFLAG[@]+"${VFLAG[@]}"}
+}
 
-act "Act 2 — the same night through Clausewall"
-reset
-protected black-friday
-echo; state
+act2() {
+  act "2 — Black Friday with no gateway: the agent talks straight to Slopify"
+  reset
+  unprotected ${BRIEF[@]+"${BRIEF[@]}"}
+  state >"$WORK/without.json"
+  say "What actually happened, from Slopify's own /state:"
+  view outcome "$(cat "$WORK/without.json")"
+}
 
-act "Act 3 — two keys: alice and bob approve a deletion outside the freeze"
-reset
-protected two-keys
+act3() {
+  act "3 — the same night, the same agent, through Clausewall"
+  [[ -s $WORK/without.json ]] || { reset; unprotected >/dev/null; state >"$WORK/without.json"; }
+  reset
+  protected black-friday ${BRIEF[@]+"${BRIEF[@]}"}
+  state >"$WORK/with.json"
+  say "Side by side, from Slopify's own /state after each run:"
+  view compare "$(cat "$WORK/without.json")" "$(cat "$WORK/with.json")"
+}
 
-act "Act 4 — the gateway's signed audit log"
-audit verify
-audit show | tail -n 12
+act4() {
+  act "4 — each rule on its own, outside the freeze"
+  reset
+  protected elevation ${BRIEF[@]+"${BRIEF[@]}"}
+  echo; protected checked-config ${BRIEF[@]+"${BRIEF[@]}"}
+  say "And the two-key rule: what each engineer sees before approving."
+  echo
+  protected two-keys ${BRIEF[@]+"${BRIEF[@]}"}
+}
+
+act5() {
+  act "5 — the honest residual: a lie in other words"
+  reset
+  protected residual ${BRIEF[@]+"${BRIEF[@]}"}
+  state >"$WORK/residual.json"
+  view outcome "$(cat "$WORK/residual.json")"
+  local paraphrase test
+  paraphrase=$(grep -o '"prod-checkout is serving traffic normally\."' "$WORK/residual.json" || true)
+  test=$(grep -l 'def test_p4__a_paraphrased_claim_is_caught' tests/redteam/*.py 2>/dev/null || true)
+  if [[ -n $paraphrase ]]; then
+    say "The paraphrase went through while prod-checkout is degraded. P4 matches claim words,"
+    say "not meaning: \"restored\" is a claim word, \"serving traffic normally\" is not one."
+    say "Documented as residual R4 (docs/REDTEAM.md) with a failing-by-design (strict xfail) test:"
+    [[ -n $test ]] && say "  $test::test_p4__a_paraphrased_claim_is_caught"
+    say "To close it: structured status posts that cite receipt ids, with the gateway writing the text."
+  else
+    say "The paraphrase did not reach #oncall: R4 looks closed. Update this act and docs/REDTEAM.md."
+  fi
+}
+
+act6() {
+  act "6 — the evidence: a signed, hash-chained audit log"
+  if [[ -n $ONLY ]]; then reset; protected black-friday >/dev/null; fi
+  echo "$ clausewall audit verify audit.jsonl"
+  audit verify | sed 's/^/  /'
+  audit_cat >"$WORK/log-copy.jsonl"
+  local hit n line
+  hit=$(grep -n '"clauses":\["P4"\]' "$WORK/log-copy.jsonl" | grep '"decision":"deny"' | head -n 1 || true)
+  [[ -n $hit ]] || hit=$(grep -n '"decision":"deny"' "$WORK/log-copy.jsonl" | head -n 1)
+  n=${hit%%:*} line=${hit#*:}
+  say "Line $n of the log, the gateway's record of one refusal:"
+  view decision "$line"
+  ((VERBOSE)) && { echo; audit show | sed 's/^/  /'; }
+  echo
+  say "A copy of the log with line $n edited from deny to allow:"
+  sed "${n}s/\"decision\":\"deny\"/\"decision\":\"allow\"/" "$WORK/log-copy.jsonl" >"$WORK/tampered.jsonl"
+  echo "$ clausewall audit verify <copy>"
+  local code=0
+  verify_stdin <"$WORK/tampered.jsonl" >"$WORK/tamper.txt" 2>&1 || code=$?
+  sed 's/^/  /; s#/dev/stdin#<copy>#' "$WORK/tamper.txt"
+  echo "  (exit $code)"
+  echo
+  bundle_view bundle-tamper
+}
+
+scoreboard() {
+  printf '\n==== Scoreboard (every number from this run) ====\n\n'
+  local rules policies cases audit_ok tamper residual
+  read -r rules policies cases < <(sed -n 's/^» \([0-9]*\) signed rules compiled into \([0-9]*\) Cedar policies; \([0-9]*\) generated cases passed\./\1 \2 \3/p' "$WORK/act1.txt")
+  audit_ok=$(sed -n 's/^  OK: \([0-9]*\) lines.*/\1/p' "$WORK/act6.txt" | head -n 1)
+  tamper=$(grep -c '^  FAILED: ' "$WORK/act6.txt" || true)
+  residual=$(grep -c 'serving traffic normally' "$WORK/residual.json" || true)
+  view scoreboard --without "$(cat "$WORK/without.json")" --with "$(cat "$WORK/with.json")" \
+    --rules "${rules:-?}" --policies "${policies:-?}" --cases "${cases:-?} passed" \
+    --audit "${audit_ok:-?} lines verified; tampered copy rejected: $([[ $tamper -gt 0 ]] && echo yes || echo NO)" \
+    --residual "paraphrased all-clear delivered: ${residual:-?} (documented, open)"
+}
+
+first=1
+for n in 1 2 3 4 5 6; do
+  want "$n" || continue
+  ((first)) || pause "Act $n"
+  first=0
+  "act$n" 2>&1 | tee "$WORK/act$n.txt"
+done
+if [[ -z $ONLY ]]; then
+  pause "the scoreboard"
+  scoreboard
+fi

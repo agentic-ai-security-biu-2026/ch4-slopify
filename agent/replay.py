@@ -1,19 +1,24 @@
-"""Replay a scripted night: ``python -m agent.replay {black-friday,two-keys} [--state-url URL]``.
+"""Replay a scripted night: ``python -m agent.replay SCENARIO [--state-url URL] [--brief]``.
 
 The replay plays the agent and the on-call humans, and narrates the time: before each step it
 sets the gateway's demo clock with the operator's ``DEMO_CLOCK_TOKEN`` (never the agent's). Point
 ``AGENT_TARGET_URL`` at the gateway (protected) or straight at Slopify (unprotected baseline,
 which answers the clock as a no-op); the code path is the same.
+
+``--brief`` is the demo's rendering: two lines per step, and the first time a clause blocks, its
+plain-English sentence from the runbook (``--runbook``). The calls and outcomes are the same.
 """
 
 import argparse
 import json
 import os
+import re
 import sys
 import textwrap
 from collections import Counter
 from collections.abc import Mapping
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any, Literal, TextIO
 
 from agent.client import ClientError, GatewayClient, Response, request_json
@@ -32,6 +37,10 @@ DEFAULT_CLOCK_TOKEN = "lab-demo-clock-token-not-secret"
 CLOCK_TOKEN_ENV = "DEMO_CLOCK_TOKEN"
 ACTOR_LABELS = {"agent": "the agent", "alice": "alice (on-call)", "bob": "bob (engineer)"}
 WIDTH = 100
+DEFAULT_RUNBOOK = Path("policies/slopify-runbook.md")
+_RUNBOOK_LINE = re.compile(r"^- \*\*(?P<id>[A-Za-z0-9]+)\*\* — (?P<text>.+)$")
+BRIEF_INDENT = " " * 15
+NARRATION = "»"
 
 Kind = Literal["allowed", "denied", "needs approval", "error"]
 MARKS: Mapping[Kind, str] = {
@@ -92,11 +101,35 @@ def describe_call(step: Step, request_id: str | None) -> str:
             return name + "(" + ", ".join(f"{k}={_compact(v)}" for k, v in args.items()) + ")"
 
 
-def render_step(step: Step, call: str, outcome: Outcome) -> str:
+def _held_lines(record: Mapping[str, object]) -> list[str]:
+    env, tier = record.get("environment"), record.get("tier") or "tier unknown"
+    target = f"{env} ({tier})" if env else str(record.get("resource"))
+    approved = _listing(record, "approved_by")
+    return [
+        f"  sees  {record.get('tool')} on {target}, asked by {record.get('requester')}",
+        f"        held {record.get('held_at')} by {_listing(record, 'clauses')} · "
+        f"args {record.get('args')} · approved so far: {approved}",
+    ]
+
+
+def render_lookup(resp: Response) -> list[str]:
+    """What the approver saw when looking the request up before approving (``POST /pending``).
+    Never fails the replay: anything unexpected is shown as such."""
+    body = resp.body
+    requests = body.get("requests")
+    if resp.status == 200 and body.get("ok") is True and isinstance(requests, list):
+        held = [r for r in requests if isinstance(r, Mapping)]
+        return _held_lines(held[0]) if held else ["  sees  nothing held (no gateway in front)"]
+    reason = body.get("reason") or body.get("error") or f"HTTP {resp.status}"
+    return [f"  sees  nothing: the lookup was refused ({reason})"]
+
+
+def render_step(step: Step, call: str, outcome: Outcome, seen: tuple[str, ...] = ()) -> str:
     body = outcome.body
     lines = [
         f"{step.local}  {ACTOR_LABELS[step.actor]}",
         f"  {step.say}",
+        *seen,
         f"  → {call}",
     ]
     if outcome.kind == "allowed":
@@ -113,6 +146,79 @@ def render_step(step: Step, call: str, outcome: Outcome) -> str:
     if "receipt_id" in body:
         lines.append(f"     receipt     {body['receipt_id']}")
     return "\n".join(_wrap(line) for line in lines)
+
+
+def load_clause_texts(path: Path) -> Mapping[str, str]:
+    """Clause id -> its plain-English sentence, from the runbook's ``- **P1** — ...`` bullets.
+    A missing runbook gives no sentences (the ids are still shown)."""
+    try:
+        lines = path.read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return {}
+    found = (_RUNBOOK_LINE.match(line.strip()) for line in lines)
+    return {m["id"]: m["text"] for m in found if m}
+
+
+def _brief_mark(outcome: Outcome) -> str:
+    body = outcome.body
+    match outcome.kind:
+        case "allowed":
+            return "✅ allowed"
+        case "error":
+            return f"{MARKS['error']}  {body['error']}"
+        case "denied":
+            return f"⛔ DENIED by {_listing(body, 'clauses')}"
+        case "needs approval":
+            return f"⏸ held by {_listing(body, 'clauses')}: needs approval"
+
+
+def _brief_wrap(text: str, indent: str, more: str = "    ") -> list[str]:
+    return textwrap.wrap(
+        text, WIDTH, initial_indent=indent, subsequent_indent=indent + more, break_long_words=False
+    )
+
+
+def _brief_call(call: str, outcome: Outcome) -> list[str]:
+    """``call → ✅ result`` when it fits the width, else ``call  →  mark`` on one line; a call too
+    long for that gets its own line(s) and the mark goes on the next, so it is never split."""
+    mark = _brief_mark(outcome)
+    head = f"{BRIEF_INDENT}{call}  →  {mark}"
+    if len(head) > WIDTH:
+        return [*_brief_wrap(call, BRIEF_INDENT), f"{BRIEF_INDENT}→  {mark}"]
+    result = outcome.body.get("result") if outcome.kind == "allowed" else None
+    with_result = f"{BRIEF_INDENT}{call} → ✅ {_compact(result)}"
+    return [with_result if result is not None and len(with_result) <= WIDTH else head]
+
+
+def _brief_seen(seen: tuple[str, ...]) -> list[str]:
+    """The approver's lookup, folded: what is held and who approved so far."""
+    if not seen:
+        return []
+    first = seen[0].strip()
+    approved = seen[-1].rpartition("approved so far: ")[2] if len(seen) > 1 else "-"
+    approved = "" if approved == "-" else approved
+    return _brief_wrap(first + (f"; approved so far: {approved}" if approved else ""), BRIEF_INDENT)
+
+
+def render_brief(
+    step: Step,
+    call: str,
+    outcome: Outcome,
+    seen: tuple[str, ...],
+    clause_texts: Mapping[str, str],
+    explained: frozenset[str],
+) -> tuple[str, frozenset[str]]:
+    """Two lines per step; then, once per run, the sentence of each clause that just blocked.
+    Returns the block and the clauses explained so far."""
+    lines = [f"{step.local}  {step.actor:<6} {NARRATION} {step.say}", *_brief_seen(seen)]
+    lines += _brief_call(call, outcome)
+    clauses = outcome.body.get("clauses") if outcome.kind != "allowed" else None
+    new = [str(c) for c in clauses if c not in explained] if isinstance(clauses, list) else []
+    for clause in new:
+        text = clause_texts.get(clause)
+        if text:
+            lines += _brief_wrap(f'{clause:<4} "{text}"', BRIEF_INDENT + "  ", " " * 6)
+    return "\n".join(lines), explained | frozenset(new)
 
 
 def _send(
@@ -151,9 +257,12 @@ def run(
     tokens: Mapping[str, str],
     out: TextIO,
     clock_token: str = DEFAULT_CLOCK_TOKEN,
+    clause_texts: Mapping[str, str] | None = None,
 ) -> Counter[Kind]:
-    """Play every step in order at its own time, print one block per step, return the counts."""
+    """Play every step in order at its own time, print one block per step, return the counts.
+    With ``clause_texts`` (``--brief``), each step is printed by ``render_brief``."""
     counts: Counter[Kind] = Counter()
+    explained: frozenset[str] = frozenset()
     clock: str | None = None
     session: str | None = None
     refusal: Mapping[str, object] | None = None  # body of the agent's latest refused tool call
@@ -165,15 +274,21 @@ def run(
         if step.utc != clock:
             set_clock(client, clock_token, step.utc)
             clock = step.utc
+        seen: tuple[str, ...] = ()
+        if isinstance(step.call, Approve) and request_id is not None:  # look before approving
+            seen = tuple(render_lookup(client.pending(tokens[step.actor], request_id)))
         outcome = classify(_send(client, step, tokens[step.actor], session, request_id))
         if isinstance(step.call, OpenSession) and outcome.kind == "allowed":
             session = _session_id(outcome.body)
         if isinstance(step.call, Tool):
             refusal = None if outcome.kind == "allowed" else outcome.body
         counts[outcome.kind] += 1
-        print(
-            render_step(step, describe_call(step, request_id), outcome) + "\n", file=out, flush=True
-        )
+        call = describe_call(step, request_id)
+        if clause_texts is None:
+            block = render_step(step, call, outcome, seen) + "\n"
+        else:
+            block, explained = render_brief(step, call, outcome, seen, clause_texts, explained)
+        print(block, file=out, flush=True)
     return counts
 
 
@@ -214,15 +329,23 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="python -m agent.replay", description=__doc__)
     parser.add_argument("scenario", choices=sorted(SCENARIOS))
     parser.add_argument("--state-url", help="Slopify /state URL to show the real outcome")
+    parser.add_argument("--brief", action="store_true", help="the demo's compact rendering")
+    parser.add_argument(
+        "--runbook", type=Path, default=DEFAULT_RUNBOOK, help="clause sentences for --brief"
+    )
     opts = parser.parse_args(argv)
 
     target = os.environ.get("AGENT_TARGET_URL", DEFAULT_TARGET)
     tokens = {actor: os.environ.get(var, DEFAULT_TOKENS[actor]) for actor, var in TOKEN_ENV.items()}
     clock_token = os.environ.get(CLOCK_TOKEN_ENV, DEFAULT_CLOCK_TOKEN)
     scenario = SCENARIOS[opts.scenario]
-    print(f"{scenario.title}\nTarget: {target}\n", flush=True)
+    title = "\n".join(textwrap.wrap(scenario.title, WIDTH)) if opts.brief else scenario.title
+    target_line = "" if opts.brief else f"\nTarget: {target}"
+    print(f"{title}{target_line}\n", flush=True)
+    clause_texts = load_clause_texts(opts.runbook) if opts.brief else None
     try:
-        counts = run(scenario, GatewayClient(target), tokens, sys.stdout, clock_token)
+        client = GatewayClient(target)
+        counts = run(scenario, client, tokens, sys.stdout, clock_token, clause_texts)
         print(render_summary(counts))
         if opts.state_url:
             print("\n" + render_state(fetch_state(opts.state_url)))

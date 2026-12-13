@@ -79,3 +79,7 @@ class GatewayClient:
 
     def elevate(self, token: str, agent: str) -> Response:
         return self._post("/elevations", {"agent": agent}, token, None)
+
+    def pending(self, token: str, request_id: str) -> Response:
+        """``POST /pending``: what the gateway holds under ``request_id`` (engineers only)."""
+        return self._post("/pending", {"request_id": request_id}, token, None)

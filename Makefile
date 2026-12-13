@@ -3,7 +3,7 @@ BIN := $(VENV)/bin
 PYTHON ?= python3
 
 .DEFAULT_GOAL := help
-.PHONY: help setup test lint fmt bundle demo demo-local clean
+.PHONY: help setup test lint fmt bundle demo demo-local demo-fast clean
 
 help: ## List targets
 	@grep -E '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  %-11s %s\n", $$1, $$2}'
@@ -18,9 +18,10 @@ setup: ## Create .venv and install the project with dev extras
 test: ## Run the test suite
 	$(BIN)/pytest
 
-lint: ## Check lint and formatting
+lint: ## Check lint, formatting and types (mypy --strict)
 	$(BIN)/ruff check .
 	$(BIN)/ruff format --check .
+	$(BIN)/mypy
 
 fmt: ## Apply lint fixes and formatting
 	$(BIN)/ruff check --fix .
@@ -34,12 +35,15 @@ bundle: ## Compile the runbook, test the bundle, print its pin and TOOL_ALLOWLIS
 	echo "CLAUSEWALL_BUNDLE_SHA256=$$pin"; \
 	echo "TOOL_ALLOWLIST=$$($(BIN)/clausewall bundle allowlist build/demo-bundle --sha256 $$pin)"
 
-demo: ## The night in containers (podman, else docker; CONTAINER_ENGINE overrides)
-	demo/run-the-night.sh
+demo: ## The six-act demo in containers (podman, else docker; CONTAINER_ENGINE overrides)
+	demo/run-the-night.sh $(ARGS)
 
-demo-local: ## The night as plain processes from .venv, no container runtime
-	demo/run-the-night.sh --local
+demo-local: ## The six-act demo as plain processes from .venv; ARGS="--act 5" for one act
+	demo/run-the-night.sh --local $(ARGS)
+
+demo-fast: ## demo-local with no pauses, as the tests run it (seconds)
+	demo/run-the-night.sh --local --fast $(ARGS)
 
 clean: ## Remove the venv, build output and caches
-	rm -rf $(VENV) dist *.egg-info .pytest_cache .ruff_cache .coverage htmlcov
+	rm -rf $(VENV) dist *.egg-info .pytest_cache .ruff_cache .mypy_cache .coverage htmlcov
 	find . -name __pycache__ -type d -prune -exec rm -rf {} +

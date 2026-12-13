@@ -5,7 +5,8 @@ from pathlib import Path
 
 import pytest
 
-from agent.replay import DEFAULT_CLOCK_TOKEN, DEFAULT_TOKENS, main
+from agent.client import GatewayClient
+from agent.replay import DEFAULT_CLOCK_TOKEN, DEFAULT_TOKENS, main, render_lookup
 from clausewall.catalog import load_catalog, load_inventory
 from slopify.server import Store, make_server
 from slopify.state import initial_state
@@ -59,6 +60,16 @@ class FakeGateway(BaseHTTPRequestHandler):
             return self._send(200, {"ok": True, "session_id": self.session})
         if self.path == "/elevations":
             return self._send(200, {"ok": True, "decision": "allow", "receipt_id": "r-elev"})
+        if self.path == "/pending":
+            if who == "agent":
+                return self._refuse("deny", "list_pending", [])
+            approved = sorted(self.approvers.get(body["request_id"], set()))
+            record = {"request_id": body["request_id"], "requester": "Agent::agent",
+                      "tool": "delete_environment", "resource": "Environment::prod-checkout",
+                      "environment": "prod-checkout", "tier": "production",
+                      "args": '{"env":"prod-checkout"}', "held_at": now, "clauses": ["P2"],
+                      "approved_by": approved}  # fmt: skip
+            return self._send(200, {"ok": True, "decision": "allow", "requests": [record]})
         if self.path == "/approvals":
             if who == "agent":
                 return self._refuse("deny", "approve", ["P2-agents-cannot-approve"])
@@ -161,6 +172,27 @@ def test_two_keys_needs_two_distinct_engineers(monkeypatch, capsys, gateway) -> 
     assert "Summary: 6 allowed · 1 denied · 3 needs approval" in out
     assert 'POST /approvals  request_id="req-1"' in out
     assert "policy_ids  P2-agents-cannot-approve" in out
+    # before each approval the narrator shows what the approver saw: the real call
+    sees = [line for line in out.splitlines() if line.startswith("  sees  ")]
+    assert sees == [
+        "  sees  delete_environment on prod-checkout (production), asked by Agent::agent",
+        "  sees  delete_environment on prod-checkout (production), asked by Agent::agent",
+        "  sees  nothing: the lookup was refused (policy_forbid)",  # the agent cannot look
+        "  sees  delete_environment on prod-checkout (production), asked by Agent::agent",
+    ]
+    assert "approved so far: alice" in out
+
+
+def test_looking_up_against_bare_slopify_shows_nothing_held(serve) -> None:
+    """The baseline stub answers the lookup too, so the same runner works unprotected."""
+    store = Store(
+        load_catalog(POLICIES / "tools.yaml"),
+        initial_state(load_inventory(POLICIES / "inventory.yaml")),
+    )
+    client = GatewayClient(serve(make_server("127.0.0.1", 0, store)))
+    assert render_lookup(client.pending("any-token", "req-1")) == [
+        "  sees  nothing held (no gateway in front)"
+    ]
 
 
 def test_unreachable_target_exits_nonzero(monkeypatch, capsys) -> None:
