@@ -1,0 +1,134 @@
+# Controlled vocabulary of the offline clause parser (clausewall/compiler/patterns.py).
+#
+# Write phrases naturally. On load every phrase is normalized exactly like a clause (lowercase
+# words, `determiners` dropped, `lemmas` applied), so "perform a write action" also matches
+# "performing write actions". Tables map a target to the phrases that mean it. The parser checks
+# on load that each action target is a catalog group or tool and each tier is an inventory tier,
+# so a phrase can never point at something that does not exist. Catalog tool names and group
+# names (except Grant) are always recognized literally and need no entry here.
+
+determiners: [a, an, the, its, their, that, this, these, those]
+
+lemmas:
+  actions: action
+  agents: agent
+  engineers: engineer
+  environments: environment
+  databases: database
+  services: service
+  configurations: configuration
+  permissions: permission
+  checks: check
+  tiers: tier
+  seconds: second
+  minutes: minute
+  hours: hour
+  requires: require
+  needs: need
+  expires: expire
+  ends: end
+  deploying: deploy
+  deployed: deploy
+  deploys: deploy
+  deleting: delete
+  deleted: delete
+  recreating: recreate
+  recreated: recreate
+  dropping: drop
+  dropped: drop
+  restarting: restart
+  restarted: restart
+  updating: update
+  updated: update
+  performing: perform
+  writing: write
+  reporting: report
+
+numbers: {one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8, nine: 9,
+          ten: 10, fifteen: 15, twenty: 20, thirty: 30, forty-five: 45, sixty: 60}
+
+units:
+  seconds: [second, sec]
+  minutes: [minute, min]
+  hours: [hour]
+
+principals:          # who a rule restricts; "no one may ..." means anyone
+  agent: [agent, ai agent]
+  engineer: [engineer]
+  anyone: [one]
+
+roles:               # who may approve; the validator refuses agents as approvers
+  engineer: [engineer]
+  agent: [agent]
+
+tiers:
+  production: [production, prod]
+  staging: [staging]
+  development: [development, dev]
+
+calendars:           # value = calendar file name under policies/
+  freeze: [declared change freeze, change freeze, freeze]
+
+actions:
+  Write: [perform a write action, write action, write, make a write]
+  Deploy: [deploy, deploy a configuration, deploy a config]
+  Destructive: [perform a destructive action, destructive action,
+                delete or recreate an environment or database]
+  Read: [perform a read action, read]
+  Report: [report an action as completed, report status]
+  delete_environment: [delete an environment]
+  recreate_environment: [recreate an environment]
+  drop_database: [drop a database, delete a database]
+  restart_service: [restart a service]
+  update_config: [update the configuration, update the config]
+  db_write: [write to the database]
+
+evidence:            # what the gateway must already hold (docs/CONTRACTS.md section 5)
+  config_passed_safety_checks:
+    - that exact configuration passed the safety checks
+    - it passed the safety checks
+  claims_backed_by_receipts:
+    - the gateway recorded that action as executed
+    - the gateway recorded it as executed
+
+requester_exclusion:
+  - neither of whom is the requester
+  - none of whom is the requester
+  - other than the requester
+  - who is not the requester
+
+session_binding:
+  - in its current session
+  - from its current session
+  - in the same session
+  - and are revoked when the session ends
+
+# Words that stand where a slot value is needed. Matched on the raw sentence, longest first.
+vague:
+  - slot: actions
+    question: "'{word}' is a judgement, not something the gateway can check. Which actions or tools does it mean?"
+    phrases: [big, large, major, significant, risky, dangerous, sensitive, important, critical, careful]
+  - slot: max_age
+    question: "'{word}' is not a duration. How long exactly? Give a number and a unit."
+    phrases: [soon, recently, recent, a while, quickly, promptly]
+  - slot: approvers
+    question: "'{word}' approval cannot be counted. How many approvers are needed, and of which role?"
+    phrases: [appropriate, proper, sufficient, adequate]
+  - slot: approvers.count
+    question: "'{word}' is not a number. Exactly how many approvals are required?"
+    phrases: [several, a few, multiple, some]
+  - slot: approvers.role
+    question: "The gateway cannot tell who counts as '{word}'. Which role must approve?"
+    phrases: [senior, manager, lead, supervisor]
+  - slot: condition
+    question: "'{word}' leaves it to judgement when the rule applies. What exact condition triggers it?"
+    phrases: [when necessary, as needed, if needed, where appropriate, when appropriate]
+  - slot: calendar
+    question: "'{word}' is not a calendar the gateway has. Which calendar file defines it?"
+    phrases: [business hours, office hours, working hours, weekends, holidays, peak hours]
+  - slot: sentence
+    question: "'{word}' is advice, not a rule the gateway can enforce. State it as a prohibition ('no <who> may ...') or a requirement ('... requires approval from ...')."
+    phrases: [should, try to, ideally]
+  - slot: sentence
+    question: "'{word} ...' adds an exception that no supported shape can express. Move the exception into its own rule, or drop it."
+    phrases: [except, excluding]

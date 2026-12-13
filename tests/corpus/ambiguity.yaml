@@ -1,0 +1,55 @@
+# Ambiguity corpus for the offline clause parser (clausewall/compiler/patterns.py).
+# One realistic ops rule per entry. Add entries freely; tests/unit/compiler/test_corpus.py runs all.
+#   expect: compile  -> also give `kind` (window | approval | elevation | evidence)
+#   expect: refuse   -> also give `slots`: each must be the slot of at least one question
+- text: During a declared change freeze, no agent may deploy to staging.
+  expect: compile
+  kind: window
+- text: No agent may restart services on production or staging during the change freeze.
+  expect: compile
+  kind: window
+- text: Dropping a production database requires approval from three different engineers, none of whom is the requester, given within the last 10 minutes.
+  expect: compile
+  kind: approval
+- text: An agent may update the config on staging only with an elevation granted to it less than 5 minutes ago in its current session.
+  expect: compile
+  kind: elevation
+- text: No configuration may be deployed to staging unless it passed the safety checks.
+  expect: compile
+  kind: evidence
+- text: Elevated permissions granted to an agent expire after 15 minutes and are revoked when the session ends.
+  expect: refuse
+  slots: [actions, resource]
+- text: Big changes need approval.
+  expect: refuse
+  slots: [actions, resource, approvers, max_age]
+- text: Agents should be careful with customer data.
+  expect: refuse
+  slots: [sentence, actions]
+- text: Risky deploys to production require appropriate approval.
+  expect: refuse
+  slots: [actions, approvers]
+- text: Production deploys need sign-off from a senior engineer.
+  expect: refuse
+  slots: [approvers.role]
+- text: No agent may write to production during business hours.
+  expect: refuse
+  slots: [calendar]
+- text: Deleting a production environment requires approval from two engineers, neither of whom is the requester, given within the last 30 minutes.
+  expect: refuse
+  slots: [approvers.distinct]
+- text: Destructive actions on production require approval from two different engineers within the last 30 minutes.
+  expect: refuse
+  slots: [approvers.exclude_requester]
+- text: No agent may deploy to production during a change freeze, except for hotfixes.
+  expect: refuse
+  slots: [sentence]
+- text: No agent may delete environments on production unless the gateway recorded that action as executed.
+  expect: refuse
+  slots: [actions]
+- text: An agent may perform a write action on production only with an elevation granted to it recently.
+  expect: refuse
+  slots: [max_age, session_bound]
+- text: No agent may drop databases on production.
+  expect: refuse
+  slots: [sentence]

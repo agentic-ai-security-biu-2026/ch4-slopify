@@ -1,0 +1,161 @@
+"""`clausewall compile`, `signoff` and `test-bundle`, registered on the main parser's subcommands.
+
+Exit codes of `compile`: 0 bundle written, 1 a clause is refused or the input is unusable,
+2 a rule is not signed off over its current back-translation, or a signed clause is no longer in
+the runbook (until `signoff --remove` retires it), 3 a generated case failed against
+the staged bundle (nothing is written). `test-bundle`: 0 every case passed, 1 the bundle or its
+inputs are unusable, 3 a case failed.
+"""
+
+import argparse
+from datetime import UTC, datetime
+from pathlib import Path
+
+from clausewall.bundle import BundleError
+from clausewall.canonical import utc_text
+from clausewall.compiler.build import (
+    BuildResult,
+    RuleResult,
+    check_bundle,
+    compile_runbook,
+    evidence_dir,
+    remove_signoff,
+    sign_clause,
+)
+from clausewall.compiler.cases import render_results
+from clausewall.compiler.clauses import ClauseError
+from clausewall.compiler.ir import Signoff
+
+DEFAULT_RUNBOOK = Path("policies/slopify-runbook.md")
+DEFAULT_POLICIES = Path("policies")
+DEFAULT_OUT = Path("build/demo-bundle")
+_INPUT_ERRORS = (ClauseError, BundleError, OSError, ValueError)
+CASES_FAILED = 3
+
+
+def _indent(text: str) -> str:
+    return "\n".join(f"    {line}" for line in text.rstrip("\n").splitlines())
+
+
+def _status(rule: RuleResult) -> str:
+    signoff = rule.rule.signoff
+    if rule.problem is not None or not isinstance(signoff, Signoff):
+        return f"NOT SIGNED ({rule.problem})"
+    return f"approved by {signoff.signed_by} at {signoff.signed_at}"
+
+
+def _report(result: BuildResult) -> list[str]:
+    refused = {refusal.clause_id: refusal for refusal in result.refusals}
+    rules = {r.rule.clause_id: r for r in result.rules}
+    lines: list[str] = []
+    for clause in result.clauses:
+        lines.append(f"{clause.id} ({clause.file}:{clause.line}): {clause.text}")
+        if clause.id in refused:
+            lines.append(_indent(refused[clause.id].render()))
+        else:
+            rule = rules[clause.id]
+            lines += [_indent(rule.text), f"    sign-off: {_status(rule)}"]
+        lines.append("")
+    return lines
+
+
+def _summary(result: BuildResult, out: Path) -> tuple[list[str], int]:
+    if result.refusals or result.problems:
+        refused = ", ".join(r.clause_id for r in result.refusals) or "none"
+        lines = [f"NOT BUILT: refused clauses: {refused}"]
+        lines += [f"  conflict [{p.slot}] {p.message}" for p in result.problems]
+        return lines, 1
+    if result.unsigned or result.orphaned:
+        unsigned = ", ".join(f"{r.rule.clause_id} ({r.problem})" for r in result.unsigned)
+        hint = "run `clausewall signoff <clause> --as <engineer>` for each"
+        lines = [f"NOT BUILT: not signed off: {unsigned}; {hint}"] if unsigned else []
+        if result.orphaned:
+            gone = ", ".join(result.orphaned)
+            lines.append(
+                f"NOT BUILT: signed clauses no longer in the runbook: {gone}; if the rule is "
+                "meant to go, run `clausewall signoff --remove <clause> --as <engineer>` for each"
+            )
+        return lines, 2
+    cases = render_results(result.cases).splitlines()
+    if result.bundle_sha256 is None:
+        return [*cases, "NOT BUILT: the bundle fails its generated cases (above)"], CASES_FAILED
+    written = f"bundle written: {out}, sha256 {result.bundle_sha256}"
+    return [f"cases: {cases[-1]}", f"IR and cases: {evidence_dir(out)}", written], 0
+
+
+def _compile(args: argparse.Namespace) -> int:
+    try:
+        result = compile_runbook(Path.cwd(), args.runbook, args.policies_dir, args.out)
+    except _INPUT_ERRORS as exc:
+        print(f"NOT BUILT: {exc}")
+        return 1
+    summary, code = _summary(result, args.out)
+    print("\n".join([*_report(result), *summary]))
+    return code
+
+
+def _remove(args: argparse.Namespace) -> int:
+    try:
+        remove_signoff(Path.cwd(), args.runbook, args.policies_dir, args.clause_id, args.signer)
+    except _INPUT_ERRORS as exc:
+        print(f"NOT REMOVED: {exc}")
+        return 1
+    print(f"Removed the sign-off of {args.clause_id}, retired by {args.signer}.")
+    return 0
+
+
+def _signoff(args: argparse.Namespace) -> int:
+    if args.remove:
+        return _remove(args)
+    signed_at = utc_text(datetime.now(UTC))
+    try:
+        clause, text = sign_clause(
+            Path.cwd(), args.runbook, args.policies_dir, args.clause_id, args.signer, signed_at
+        )
+    except _INPUT_ERRORS as exc:
+        print(f"NOT SIGNED: {exc}")
+        return 1
+    print(f"Original ({clause.file}:{clause.line}):\n    {clause.text}")
+    print(f"Back-translation:\n{_indent(text)}")
+    print(f"Signed by {args.signer} at {signed_at} (exactly the text above).")
+    return 0
+
+
+def _test_bundle(args: argparse.Namespace) -> int:
+    try:
+        results = check_bundle(
+            Path.cwd(), args.runbook, args.policies_dir, args.directory, args.sha256
+        )
+    except _INPUT_ERRORS as exc:
+        print(f"NOT TESTED: {exc}")
+        return 1
+    print(render_results(results), end="")
+    return 0 if all(result.passed for result in results) else CASES_FAILED
+
+
+def _inputs(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("--runbook", type=Path, default=DEFAULT_RUNBOOK)
+    parser.add_argument("--policies-dir", type=Path, default=DEFAULT_POLICIES)
+
+
+def add_compiler_commands(commands: argparse._SubParsersAction) -> None:
+    """Add the compiler commands; handlers are `set_defaults(run=...)` returning an exit code."""
+    build = commands.add_parser("compile", help="compile the runbook into a sealed, tested bundle")
+    _inputs(build)
+    build.add_argument("--out", type=Path, default=DEFAULT_OUT)
+    build.set_defaults(run=_compile)
+    sign = commands.add_parser("signoff", help="sign a clause's current back-translation")
+    sign.add_argument("clause_id")
+    sign.add_argument("--as", dest="signer", required=True, help="engineer id in the inventory")
+    sign.add_argument(
+        "--remove", action="store_true", help="retire the sign-off of a clause deleted on purpose"
+    )
+    _inputs(sign)
+    sign.set_defaults(run=_signoff)
+    test = commands.add_parser(
+        "test-bundle", help="run the cases regenerated from the bundle's pinned sources"
+    )
+    test.add_argument("directory", type=Path)
+    test.add_argument("--sha256", help="expected bundle_sha256 pin (default: the manifest's own)")
+    _inputs(test)
+    test.set_defaults(run=_test_bundle)

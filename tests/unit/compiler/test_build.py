@@ -1,0 +1,283 @@
+"""The build pipeline: refusals, sign-off and the generated cases gate the bundle; output is
+reproducible and verified."""
+
+import importlib.util
+import json
+import shutil
+from pathlib import Path
+
+import pytest
+
+from clausewall.bundle import BUNDLE_FILES, MANIFEST, Bundle, load_bundle
+from clausewall.canonical import sha256_json
+from clausewall.compiler import build as build_module
+from clausewall.compiler.backtranslate import STALE
+from clausewall.compiler.build import (
+    BuildError,
+    BuildResult,
+    check_baseline,
+    compile_runbook,
+    evidence_dir,
+    remove_signoff,
+    sign_clause,
+)
+
+ROOT = Path(__file__).resolve().parents[3]
+DEMO = ROOT / "build" / "demo-bundle"
+RUNBOOK = "policies/slopify-runbook.md"
+GOLDEN_TABLE = ROOT / "tests" / "unit" / "gateway" / "test_golden_policies.py"
+
+
+def _golden_table():
+    """The gateway's golden decision table, loaded by path (tests are not a package)."""
+    spec = importlib.util.spec_from_file_location("golden_decision_table", GOLDEN_TABLE)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+TABLE = _golden_table()
+
+
+def build(root: Path, out: str = "out") -> BuildResult:
+    return compile_runbook(root, root / RUNBOOK, root / "policies", root / out)
+
+
+@pytest.fixture
+def repo(tmp_path: Path) -> Path:
+    """A copy of the repo's policies/ (with the committed sign-offs) under a temporary root."""
+    shutil.copytree(ROOT / "policies", tmp_path / "policies")
+    return tmp_path
+
+
+def edit(path: Path, old: str, new: str) -> None:
+    text = path.read_text(encoding="utf-8")
+    assert old in text
+    path.write_text(text.replace(old, new, 1), encoding="utf-8")
+
+
+def files(directory: Path) -> dict[str, bytes]:
+    return {
+        path.relative_to(directory).as_posix(): path.read_bytes()
+        for path in sorted(directory.rglob("*"))
+        if path.is_file()
+    }
+
+
+@pytest.fixture(scope="module")
+def compiled(tmp_path_factory: pytest.TempPathFactory) -> Bundle:
+    root = tmp_path_factory.mktemp("compiled")
+    shutil.copytree(ROOT / "policies", root / "policies")
+    return load_bundle(root / "out", build(root).bundle_sha256)
+
+
+# ---- the compiled bundle behaves like the golden one ----
+
+
+@pytest.mark.parametrize("case", TABLE.CASES, ids=lambda case: case.name)
+def test_compiled_bundle_decides_every_golden_case(compiled: Bundle, case: object) -> None:
+    TABLE.test_golden_case(compiled, case)
+
+
+def test_compiled_bundle_denies_the_incident(compiled: Bundle) -> None:
+    TABLE.test_incident_is_denied_by_every_violated_clause(compiled)
+
+
+# ---- reproducibility ----
+
+
+def test_two_builds_are_byte_identical(repo: Path) -> None:
+    first, second = build(repo, "a"), build(repo, "b")
+
+    assert first.bundle_sha256 == second.bundle_sha256 is not None
+    assert files(repo / "a") == files(repo / "b")
+    assert files(evidence_dir(repo / "a")) == files(evidence_dir(repo / "b"))
+    assert set(files(repo / "a")) == {*BUNDLE_FILES, MANIFEST}
+    assert set(files(evidence_dir(repo / "a"))) == {
+        "cases.json",
+        *(f"ir/{clause}.json" for clause in ("P1", "P2", "P3a", "P3b", "P4")),
+    }
+
+
+def test_committed_demo_bundle_equals_a_fresh_build(repo: Path) -> None:
+    result = build(repo)
+
+    assert files(DEMO) == files(repo / "out"), "rebuild: clausewall compile"
+    assert files(evidence_dir(DEMO)) == files(evidence_dir(repo / "out"))
+    assert load_bundle(DEMO, result.bundle_sha256).sha256 == result.bundle_sha256
+
+
+def test_manifest_pins_sources_and_rules(repo: Path) -> None:
+    result = build(repo)
+    manifest = json.loads((repo / "out" / MANIFEST).read_text(encoding="utf-8"))
+
+    assert sha256_json(manifest) == result.bundle_sha256
+    assert manifest["parameters"] == {"approval_max_age_seconds": 1800}
+    assert sorted(manifest["sources"]) == [
+        "clausewall/compiler/lexicon.yaml",
+        "policies/baseline.cedar",
+        "policies/freeze.yaml",
+        "policies/inventory.yaml",
+        RUNBOOK,
+        "policies/tools.yaml",
+    ]
+    p2 = manifest["rules"]["P2"]
+    assert p2["policies"] == ["P2-two-approvers", "P2-agents-cannot-approve"]
+    assert p2["source"]["line"] == 7 and p2["parsed_by"] == "patterns"
+    assert p2["signoff"]["status"] == "approved" and p2["signoff"]["signed_by"] == "carol"
+
+
+def test_without_approval_rules_the_max_age_is_the_smallest_positive(repo: Path) -> None:
+    runbook = repo / RUNBOOK
+    lines = runbook.read_text(encoding="utf-8").splitlines(keepends=True)
+    runbook.write_text("".join(x for x in lines if not x.startswith("- **P2**")), encoding="utf-8")
+    assert build(repo).orphaned == ("P2",)  # a signed rule never disappears silently
+    remove_signoff(repo, runbook, repo / "policies", "P2", "alice")
+    for clause in ("P3a", "P3b", "P4"):  # moved up a line: their sign-offs went stale
+        sign_clause(repo, runbook, repo / "policies", clause, "alice", "2026-12-13T10:00:00Z")
+
+    result = build(repo)
+
+    manifest = json.loads((repo / "out" / MANIFEST).read_text(encoding="utf-8"))
+    assert result.bundle_sha256 and manifest["parameters"] == {"approval_max_age_seconds": 1}
+
+
+# ---- refusals and sign-off gate the bundle ----
+
+
+def test_every_refused_clause_is_reported_and_nothing_is_written(repo: Path) -> None:
+    edit(repo / RUNBOOK, "two different engineers", "some engineers")
+    edit(repo / RUNBOOK, "less than 15 minutes ago", "recently")
+
+    result = build(repo)
+
+    assert [r.clause_id for r in result.refusals] == ["P2", "P3a"]
+    assert result.bundle_sha256 is None and not (repo / "out").exists()
+
+
+def test_unsigned_rule_blocks_the_build(repo: Path) -> None:
+    store = repo / "policies" / "signoff.json"
+    signoffs = json.loads(store.read_text(encoding="utf-8"))
+    del signoffs["P4"]
+    store.write_text(json.dumps(signoffs), encoding="utf-8")
+
+    result = build(repo)
+
+    assert [(r.rule.clause_id, r.problem) for r in result.unsigned] == [("P4", "pending")]
+    assert result.bundle_sha256 is None and not (repo / "out").exists()
+
+
+@pytest.mark.parametrize(
+    ("clause", "engineer", "message"),
+    [
+        ("P2", "alice", "still in"),
+        ("P9", "alice", "no sign-off"),
+        ("P2", "agent", "not an engineer"),
+    ],
+)
+def test_remove_signoff_refuses_a_live_clause_an_unknown_one_or_a_non_engineer(
+    repo: Path, clause: str, engineer: str, message: str
+) -> None:
+    store = (repo / "policies" / "signoff.json").read_bytes()
+    with pytest.raises(BuildError, match=message):
+        remove_signoff(repo, repo / RUNBOOK, repo / "policies", clause, engineer)
+    assert (repo / "policies" / "signoff.json").read_bytes() == store
+
+
+def test_signer_outside_the_inventory_does_not_count(repo: Path) -> None:
+    edit(repo / "policies" / "signoff.json", '"signed_by": "carol"', '"signed_by": "agent"')
+
+    result = build(repo)
+
+    assert "not an engineer" in str(result.unsigned[0].problem)
+    assert result.bundle_sha256 is None
+
+
+STALE_EDITS = {
+    "runbook sentence": (RUNBOOK, "During a declared change freeze", "During the change freeze"),
+    "catalog: tool added to a group": (
+        "policies/tools.yaml",
+        "  post_status:",
+        "  flush_cache:\n    group: Write\n    resource_arg: env\n    args: {env: string}\n"
+        "  post_status:",
+    ),
+    "inventory": (
+        "policies/inventory.yaml",
+        "  - id: dev-sandbox",
+        "  - id: prod-search\n    tier: production\n  - id: dev-sandbox",
+    ),
+    "calendar": (
+        "policies/freeze.yaml",
+        "windows:",
+        'windows:\n  - id: new-year-2027\n    start: "2026-12-31T18:00:00"\n'
+        '    end: "2027-01-01T09:00:00"',
+    ),
+}
+
+
+@pytest.mark.parametrize("change", STALE_EDITS)
+def test_a_data_change_makes_the_signoff_stale(repo: Path, change: str) -> None:
+    path, old, new = STALE_EDITS[change]
+    edit(repo / path, old, new)
+
+    result = build(repo)
+
+    assert result.bundle_sha256 is None
+    assert STALE in {r.problem for r in result.unsigned}
+
+
+# ---- the generated cases are the last gate ----
+
+
+def test_a_weakened_policy_fails_the_cases_and_leaves_out_untouched(
+    repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    assert build(repo).bundle_sha256  # a previous good bundle and its evidence
+    before = files(repo / "out"), files(evidence_dir(repo / "out"))
+    emit = build_module.emit_policies
+
+    def weakened(*args: object) -> str:  # the emitter forgets the second approver
+        return emit(*args).replace(
+            "context.fresh_approver_count >= 2", "context.fresh_approver_count >= 1"
+        )
+
+    monkeypatch.setattr(build_module, "emit_policies", weakened)
+
+    result = build(repo)
+
+    failed = [r.case.name for r in result.cases if not r.passed]
+    assert result.bundle_sha256 is None and failed
+    assert all(name.startswith("P2") for name in failed)
+    assert (files(repo / "out"), files(evidence_dir(repo / "out"))) == before
+    assert sorted(path.name for path in repo.iterdir()) == ["out", "out.evidence", "policies"]
+
+
+# ---- baseline ----
+
+BASELINE_OK = '@id("B-x")\n@clause("baseline")\npermit (principal, action, resource);\n'
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        BASELINE_OK.replace("permit", "forbid"),
+        BASELINE_OK.replace('"baseline"', '"P1"'),
+        BASELINE_OK.replace("B-x", "x"),
+        BASELINE_OK + BASELINE_OK,
+        BASELINE_OK.replace("@id", "@name"),
+        "permit (principal, action, resource",
+        "",
+    ],
+    ids=["forbid", "clause", "id-prefix", "duplicate", "no-id", "syntax", "empty"],
+)
+def test_baseline_rejects_anything_but_annotated_permits(text: str) -> None:
+    with pytest.raises(BuildError):
+        check_baseline(text)
+
+
+def test_bad_baseline_file_blocks_the_build(repo: Path) -> None:
+    edit(repo / "policies" / "baseline.cedar", '@id("B-agent-read")', '@id("agent-read")')
+
+    with pytest.raises(BuildError):
+        build(repo)
+    assert not (repo / "out").exists()

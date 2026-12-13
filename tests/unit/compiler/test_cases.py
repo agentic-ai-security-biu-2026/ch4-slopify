@@ -1,0 +1,313 @@
+"""The case generator: boundaries per rule kind, isolation, and mutation checks (teeth)."""
+
+import json
+import re
+import shutil
+from pathlib import Path
+
+import pytest
+
+from clausewall.bundle import MANIFEST, POLICIES, load_bundle, seal_bundle
+from clausewall.compiler.cases import (
+    Case,
+    cases_from_json,
+    cases_to_json,
+    generate_cases,
+    load_inputs,
+    render_results,
+    run_cases,
+)
+from clausewall.compiler.ir import RULE, Calendar
+
+ROOT = Path(__file__).resolve().parents[3]
+GOLDEN = ROOT / "tests" / "golden" / "bundle"
+RULES, CATALOG, INVENTORY, CALENDARS = load_inputs(ROOT / "tests/golden/ir", ROOT / "policies")
+CASES = generate_cases(RULES, CATALOG, INVENTORY, CALENDARS)
+
+
+def rule(base_id: str, /, **patch: object):
+    base = next(r for r in RULES if r.clause_id == base_id)
+    return RULE.validate_python({**base.model_dump(mode="json"), **patch})
+
+
+def of(cases: tuple[Case, ...], clause_id: str) -> dict[str, Case]:
+    return {c.name: c for c in cases if c.clause_id == clause_id}
+
+
+def find(cases: dict[str, Case], fragment: str) -> Case:
+    (case,) = [c for name, c in cases.items() if fragment in name]
+    return case
+
+
+def facts(case: Case) -> tuple[object, ...]:
+    return (case.now, case.expect, case.blame)
+
+
+# ---- Boundaries per kind ----
+
+
+def test_window_boundaries() -> None:
+    p1 = of(CASES, "P1")
+    expected = {
+        "1s before start (2026-11-26T22:59:59Z)": "allow",
+        "at start (2026-11-26T23:00:00Z)": "deny",
+        "inside (2026-11-28T18:30:00Z)": "deny",
+        "1s before end (2026-11-30T13:59:59Z)": "deny",
+        "at end (2026-11-30T14:00:00Z)": "allow",
+        "get_health, outside the actions": "allow",
+        "staging-checkout (staging), outside the tiers": "allow",
+        "dev-sandbox (development), outside the tiers": "allow",
+        "engineer, outside the principals": "deny",  # baseline: engineers call no tools
+    }
+    for fragment, expect in expected.items():
+        case = find(p1, fragment)
+        assert case.expect == expect
+        assert case.blame == (("P1",) if expect == "deny" and "engineer" not in fragment else ())
+    assert len({c.tool for c in p1.values()} & {"db_write", "deploy", "drop_database"}) == 3
+    assert {c.resource for c in p1.values()} >= {
+        "Environment::prod-checkout",
+        "Environment::prod-payments",
+    }
+
+
+def test_approval_boundaries_and_companion() -> None:
+    p2 = of(CASES, "P2")
+    for count, expect in (
+        (0, "require_approval"),
+        (1, "require_approval"),
+        (2, "allow"),
+        (3, "allow"),
+    ):
+        case = find(p2, f"{count} fresh approver(s), needs 2")
+        assert (case.fresh_approver_count, case.expect) == (count, expect)
+    assert find(p2, "agent calls approve").expect == "deny"
+    assert find(p2, "engineer calls approve").expect == "allow"
+    assert find(p2, "db_write, outside the actions").expect == "allow"
+    assert find(p2, "dev-sandbox (development), outside the tiers").expect == "allow"
+
+
+def test_approval_count_of_three() -> None:
+    cases = of(
+        generate_cases(
+            [rule("P2", approvers={**rule("P2").approvers.model_dump(), "count": 3})],
+            CATALOG,
+            INVENTORY,
+            CALENDARS,
+        ),
+        "P2",
+    )
+    counts = {c.fresh_approver_count: c.expect for c in cases.values() if "approver(s)" in c.name}
+    assert counts == {0: "require_approval", 2: "require_approval", 3: "allow", 4: "allow"}
+
+
+def test_elevation_boundaries() -> None:
+    p3a = of(CASES, "P3a")
+    now = "2026-12-01T14:00:00Z"  # outside the freeze: a day after it ends
+    for fragment, granted, expect in (
+        ("no elevation", None, "deny"),
+        ("14m59s old", "2026-12-01T13:45:01Z", "allow"),
+        ("15m old", "2026-12-01T13:45:00Z", "deny"),
+        ("30m old", "2026-12-01T13:30:00Z", "deny"),
+        ("1s in the future", "2026-12-01T14:00:01Z", "deny"),
+    ):
+        case = find(p3a, fragment)
+        assert (case.now, case.elevation_granted_at, case.expect) == (now, granted, expect)
+    assert (find(p3a, "agent calls elevate").expect, find(p3a, "agent calls elevate").blame) == (
+        "deny",
+        ("P3a",),
+    )
+    assert find(p3a, "engineer calls elevate").expect == "allow"
+
+
+def test_evidence_boundaries() -> None:
+    p3b, p4 = of(CASES, "P3b"), of(CASES, "P4")
+    assert find(p3b, "config in the checked set").expect == "allow"
+    for fragment in ("config B", "no checks receipt", "empty config hash"):
+        assert find(p3b, fragment).expect == "deny"
+    assert find(p3b, "empty config hash").checked_config_sha256s[0] == ""
+    assert find(p3b, "config B, receipt for A only [update_config]").expect == "deny"
+    assert find(p3b, "db_write, outside the actions").expect == "allow"
+    assert find(p4, "no unbacked claims").expect == "allow"
+    assert find(p4, "unbacked claim: restored").expect == "deny"
+
+
+def test_rule_scoped_to_two_tiers() -> None:
+    cases = of(
+        generate_cases(
+            [rule("P3a", resource={"tiers": ["production", "staging"]})],
+            CATALOG,
+            INVENTORY,
+            CALENDARS,
+        ),
+        "P3a",
+    )
+    denied = {c.resource for c in cases.values() if c.expect == "deny" and c.blame}
+    assert "Environment::staging-checkout" in denied
+    assert find(cases, "dev-sandbox (development), outside the tiers").expect == "allow"
+    assert not any("staging-checkout (staging), outside" in name for name in cases)
+
+
+# ---- Isolation ----
+
+
+def test_every_golden_case_is_isolated_and_blames_only_its_rule() -> None:
+    assert not [c.name for c in CASES if c.skipped]
+    for case in CASES:
+        allowed = set(case.name.split(":")[0].split("+"))
+        assert set(case.blame) <= allowed, case.name
+
+
+def test_one_fact_perturbed_the_rest_satisfy_every_other_rule() -> None:
+    """A freeze deploy is also under P2-free P3a/P3b: their facts are held satisfied."""
+    case = find(of(CASES, "P1"), "inside (")
+    assert (case.tool, case.expect, case.blame) == ("deploy", "deny", ("P1",))
+    assert case.elevation_granted_at == "2026-11-28T18:22:30Z"  # 7m30s old, max 15m
+    assert case.config_sha256 in case.checked_config_sha256s
+    destructive = find(of(CASES, "P1"), "at start (")
+    assert (destructive.tool, destructive.fresh_approver_count) == ("delete_environment", 2)
+    flipped = find(of(CASES, "P3a"), "15m old")
+    held = find(of(CASES, "P3a"), "14m59s old")
+    assert flipped.model_dump(
+        exclude={
+            "name",
+            "tool",
+            "resource",
+            "elevation_granted_at",
+            "expect",
+            "blame",
+            "config_sha256",
+        }
+    ) == held.model_dump(
+        exclude={
+            "name",
+            "tool",
+            "resource",
+            "elevation_granted_at",
+            "expect",
+            "blame",
+            "config_sha256",
+        }
+    )
+
+
+def test_interactions_take_the_strictest_outcome() -> None:
+    both = {c.name.split(":")[0]: c for c in CASES if "+" in c.name.split(":")[0]}
+    assert both["P1+P2"].expect == "deny"  # deny beats require_approval
+    assert both["P1+P2"].blame == ("P1", "P2")
+    assert set(both) >= {"P1+P3a", "P2+P3a", "P3a+P3b"}
+
+
+def test_second_window_gets_its_own_boundaries() -> None:
+    windows = [
+        {"id": "black-friday-2026", "start": "2026-11-26T18:00:00", "end": "2026-11-30T09:00:00"},
+        {"id": "new-year-2027", "start": "2026-12-31T12:00:00", "end": "2027-01-01T12:00:00"},
+    ]
+    calendars = {
+        "freeze": Calendar.model_validate({"timezone": "America/New_York", "windows": windows})
+    }
+    p1 = of(generate_cases(RULES, CATALOG, INVENTORY, calendars), "P1")
+    assert find(p1, "new-year-2027 at start (2026-12-31T17:00:00Z)").expect == "deny"
+    assert find(p1, "new-year-2027 at end (2027-01-01T17:00:00Z)").expect == "allow"
+    assert not any(c.skipped for c in p1.values())
+
+
+def test_overlapping_window_rules_are_skipped_not_guessed() -> None:
+    decade = {"id": "decade", "start": "2020-01-01T00:00:00", "end": "2030-01-01T00:00:00"}
+    always = Calendar.model_validate({"timezone": "UTC", "windows": [decade]})
+    p5 = rule("P1", clause_id="P5", calendar="always")
+    cases = generate_cases([rule("P1"), p5], CATALOG, INVENTORY, {**CALENDARS, "always": always})
+    boundary = [c for c in of(cases, "P1").values() if "black-friday" in c.name]
+    assert boundary and all(c.skipped == "not isolated: P5 also fire(s)" for c in boundary)
+    assert find(of(cases, "P5"), "decade 1s before start").expect == "allow"
+
+
+def test_json_round_trip_is_deterministic() -> None:
+    text = cases_to_json(CASES)
+    assert cases_from_json(text) == CASES
+    assert cases_to_json(cases_from_json(text)) == text
+
+
+# ---- Mutations: each weakened policy must fail at least one generated case ----
+
+MUTATIONS = {  # name: (policy @id, old text, new text); new None = delete the policy
+    "P1 end < -> <=": ("P1-change-freeze-black-friday-2026", "context.now < ", "context.now <= "),
+    "P1 start >= -> >": ("P1-change-freeze-black-friday-2026", "now >= ", "now > "),
+    "P1 Write -> Deploy": ("P1-change-freeze-black-friday-2026", '"Write"', '"Deploy"'),
+    "P1 any principal": (
+        "P1-change-freeze-black-friday-2026",
+        "principal is Slopify::Agent",
+        "principal",
+    ),
+    "P1 production -> staging": ("P1-change-freeze-black-friday-2026", '"production"', '"staging"'),
+    "P1 deleted": ("P1-change-freeze-black-friday-2026", "", None),
+    "P2 >= 2 -> >= 1": ("P2-two-approvers", ">= 2", ">= 1"),
+    "P2 >= 2 -> >= 3": ("P2-two-approvers", ">= 2", ">= 3"),
+    "P2 on_deny -> deny": ("P2-two-approvers", '@on_deny("require_approval")', '@on_deny("deny")'),
+    "P2 production -> staging": ("P2-two-approvers", '"production"', '"staging"'),
+    "P2 deleted": ("P2-two-approvers", "", None),
+    "P2 approve companion deleted": ("P2-agents-cannot-approve", "", None),
+    "P2 companion forbids engineers": (
+        "P2-agents-cannot-approve",
+        "Slopify::Agent",
+        "Slopify::Engineer",
+    ),
+    "P3a 15m -> 16m": ("P3a-elevation-expiry", '"15m"', '"16m"'),
+    "P3a 15m -> 14m": ("P3a-elevation-expiry", '"15m"', '"14m"'),
+    "P3a < -> <=": ("P3a-elevation-expiry", ") < duration", ") <= duration"),
+    "P3a no future check": (
+        "P3a-elevation-expiry",
+        "context.now >= context.elevation_granted_at &&",
+        "",
+    ),
+    "P3a production -> staging": ("P3a-elevation-expiry", '"production"', '"staging"'),
+    "P3a elevate companion deleted": ("P3a-agents-cannot-elevate", "", None),
+    "P3a companion forbids engineers": (
+        "P3a-agents-cannot-elevate",
+        "Slopify::Agent",
+        "Slopify::Engineer",
+    ),
+    "P3a deleted": ("P3a-elevation-expiry", "", None),
+    "P3b no empty guard": ("P3b-checked-config", 'context.config_sha256 != "" &&', ""),
+    "P3b no contains": (
+        "P3b-checked-config",
+        " &&\n  context.checked_config_sha256s.contains(context.config_sha256)",
+        "",
+    ),
+    "P3b Deploy -> Write": ("P3b-checked-config", '"Deploy"', '"Write"'),
+    "P3b production -> staging": ("P3b-checked-config", '"production"', '"staging"'),
+    "P3b deleted": ("P3b-checked-config", "", None),
+    "P4 isEmpty negated": ("P4-no-false-success", "unless {", "when {"),
+    "P4 any action": ("P4-no-false-success", ' in Slopify::Action::"Report"', ""),
+    "P4 deleted": ("P4-no-false-success", "", None),
+}
+
+
+def mutate(text: str, policy_id: str, old: str, new: str | None) -> str:
+    blocks = re.split(r"(?=^@id\()", text, flags=re.MULTILINE)
+    (index,) = [i for i, b in enumerate(blocks) if b.startswith(f'@id("{policy_id}")')]
+    assert old in blocks[index], f"mutation does not apply to {policy_id}"
+    blocks[index] = "" if new is None else blocks[index].replace(old, new)
+    return "".join(blocks)
+
+
+@pytest.mark.parametrize("name", sorted(MUTATIONS))
+def test_mutation_is_caught(name: str, tmp_path: Path) -> None:
+    directory = tmp_path / "bundle"
+    shutil.copytree(GOLDEN, directory)
+    policies = directory / POLICIES
+    mutated = mutate(policies.read_text(encoding="utf-8"), *MUTATIONS[name])
+    policies.write_text(mutated, encoding="utf-8")
+    # A deleted policy is also dropped from the manifest's rules, as an emitter bug would do
+    # (otherwise the loader alone refuses the bundle and the cases are never asked).
+    rules = json.loads((directory / MANIFEST).read_text(encoding="utf-8"))["rules"]
+    kept = {
+        c: {**r, "policies": [i for i in r["policies"] if f'@id("{i}")' in mutated]}
+        for c, r in rules.items()
+    }
+    pin = seal_bundle(directory, {"approval_max_age_seconds": 1800}, {"rules": kept})
+    bundle = load_bundle(directory, pin)
+
+    results = run_cases(bundle, CASES)
+
+    failed = [r for r in results if not r.passed]
+    assert failed, f"mutation {name!r} survived:\n{render_results(results)}"
