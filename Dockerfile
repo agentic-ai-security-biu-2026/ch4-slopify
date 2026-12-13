@@ -3,8 +3,10 @@ FROM docker.io/library/python:3.13.18-slim@sha256:168d3a5d10f2152f8e8d77b6843ac8
 
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 PIP_NO_CACHE_DIR=1 PIP_DISABLE_PIP_VERSION_CHECK=1
 
-# Runtime dependencies at the versions the test suite runs against; no dev extras.
-RUN pip install cedarpy==4.12.2 pydantic==2.14.4 PyYAML==6.0.4 jsonschema==4.26.0
+# Runtime dependencies: exactly the pins in pyproject.toml, their one source of truth; no dev extras.
+COPY pyproject.toml /tmp/deps/pyproject.toml
+RUN python -c 'import tomllib; print("\n".join(tomllib.load(open("/tmp/deps/pyproject.toml", "rb"))["project"]["dependencies"]))' > /tmp/deps/requirements.txt \
+    && pip install -r /tmp/deps/requirements.txt && rm -r /tmp/deps
 
 WORKDIR /app
 COPY pyproject.toml README.md LICENSE ./

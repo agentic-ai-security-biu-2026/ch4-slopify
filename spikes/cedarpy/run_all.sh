@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# Kept research spike (cedarpy behaviour, answered before the build): not part of the product.
 # Usage: PY=/path/to/venv/bin/python ./run_all.sh   (venv: pip install -r requirements.txt)
 set -u
 cd "$(dirname "$0")"
