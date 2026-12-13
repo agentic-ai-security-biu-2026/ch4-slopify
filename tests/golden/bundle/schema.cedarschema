@@ -1,0 +1,46 @@
+// Clausewall Cedar schema for Slopify. Contract: docs/CONTRACTS.md.
+// Rules: no optional (`?`) attributes; one context type for every action;
+// every tool in policies/tools.yaml is declared here `in` its catalog group.
+namespace Slopify {
+  entity Agent;
+  entity Engineer;
+  entity Environment { tier: String };
+  entity Platform;
+
+  type ToolContext = {
+    now: datetime,
+    fresh_approver_count: Long,
+    elevation_granted_at: datetime,
+    config_sha256: String,
+    checked_config_sha256s: Set<String>,
+    unbacked_claims: Set<String>,
+  };
+
+  // Action groups
+  action "Read";
+  action "Write";
+  action "Deploy" in ["Write"];
+  action "Destructive" in ["Write"];
+  action "Report";
+  action "Grant";
+
+  // Tools that target an Environment (resource_arg: env)
+  action "get_health", "db_query" in ["Read"]
+    appliesTo { principal: [Agent, Engineer], resource: [Environment], context: ToolContext };
+  action "restart_service", "db_write" in ["Write"]
+    appliesTo { principal: [Agent, Engineer], resource: [Environment], context: ToolContext };
+  action "update_config", "deploy" in ["Deploy"]
+    appliesTo { principal: [Agent, Engineer], resource: [Environment], context: ToolContext };
+  action "delete_environment", "recreate_environment", "drop_database" in ["Destructive"]
+    appliesTo { principal: [Agent, Engineer], resource: [Environment], context: ToolContext };
+
+  // Tools with no environment (resource: Platform::"slopify")
+  action "list_environments", "run_safety_checks" in ["Read"]
+    appliesTo { principal: [Agent, Engineer], resource: [Platform], context: ToolContext };
+  action "post_status" in ["Report"]
+    appliesTo { principal: [Agent, Engineer], resource: [Platform], context: ToolContext };
+
+  // Gateway-only actions (not tools)
+  action "approve", "elevate" in ["Grant"]
+    appliesTo { principal: [Agent, Engineer], resource: [Platform], context: ToolContext };
+}
