@@ -72,8 +72,8 @@ acceptable answers under each).
 **G1** — Agents must not access PII outside business hours.
 
 ```text
-[calendar] 'business hours' is not a calendar the gateway has. Which calendar file defines it?
-[actions] 'access pii outside business hour' is not an action I know. Which action group or tool is meant?
+[calendar] 'outside business hour': recurring time windows (a day of the week or a time of day) are not supported. A rule can only be limited to the dated windows of a calendar file the gateway loads, written 'During <calendar>, no <who> may ...'. Drop the time, or put those dates in a calendar file and name it.
+[actions] 'access pii' is not an action I know. Which action group or tool is meant?
 ```
 
 **G2** — No agent may call external APIs without explicit approval.

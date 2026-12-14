@@ -10,6 +10,7 @@ the table decides what the rule enforces, so it is part of what is signed.
 """
 
 import json
+import re
 from collections.abc import Mapping
 
 from clausewall.canonical import utc_text
@@ -39,6 +40,13 @@ from clausewall.compiler.ir import (
 )
 
 STALE = "stale: the rule, catalog, inventory, calendar or claims table changed since sign-off"
+STALE_TEXT = "stale: the sentence was edited since sign-off; read its new back-translation and sign"
+MOVED = (
+    "stale: the sentence is unchanged but moved ({old} -> {new}); where it stands is part of "
+    "the signed text, so read the back-translation and sign it again"
+)
+# The first line of a back-translation: where the sentence stands, and the hash of its text.
+_HEAD = re.compile(r"Clause \S+ \((?P<place>.+ line \d+), source sha256 (?P<sha>[0-9a-f]+)\):\n")
 CLAIMS_EVIDENCE = "claims_backed_by_receipts"
 
 _EVIDENCE = {
@@ -381,8 +389,24 @@ def signoff_problem(
             return "pending"
         case Signoff(status="rejected"):
             return "rejected"
-        case Signoff(back_translation=text) if text != back_translate(
-            rule, catalog, inventory, calendars, claims
+        case Signoff(back_translation=text) if text != (
+            now := back_translate(rule, catalog, inventory, calendars, claims)
         ):
-            return STALE
+            return _stale(text, now)
     return None
+
+
+def _stale(signed: str, now: str) -> str:
+    """Why ``signed`` no longer matches ``now``: the sentence changed, moved, or its meaning did.
+
+    The header (file, line and sentence hash) is part of the signed text, so a sentence that only
+    moved is stale too; the message says so instead of claiming the rule changed.
+    """
+    old, new = _HEAD.match(signed), _HEAD.match(now)
+    if old is None or new is None:
+        return STALE
+    if old["sha"] != new["sha"]:
+        return STALE_TEXT
+    if old["place"] != new["place"] and signed[old.end() :] == now[new.end() :]:
+        return MOVED.format(old=old["place"], new=new["place"])
+    return STALE

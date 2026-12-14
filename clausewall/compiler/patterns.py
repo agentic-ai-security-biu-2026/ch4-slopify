@@ -11,6 +11,11 @@ A clause is normalized (lowercase words and commas, determiners dropped, lemmas 
     evidence     "no <who> may <action> [on <tiers>] unless <evidence>"
     prohibition  "no <who> may <action> on <tiers>" with no marker at all; also
                  "<who> must not <action> ...", "<action> ... is forbidden [for <who>]"
+
+The negation of a prohibition may be written "no <who> may|shall" or "<who> may|must|shall
+not|never" (and "cannot"); each form gives the same IR. A second negation ("may never not") is
+refused, never read as a double negative. A recurring time window ("on Fridays", "after 6pm") is
+refused with its own question (``recurring.py``): only calendar windows are supported.
     expiry       "elevations ... expire after <age>": always refused, it never says what is guarded
 
 Each shape cuts the sentence into slot phrases (``phrases.py``), and each phrase must be consumed
@@ -37,6 +42,8 @@ from clausewall.compiler.lexicon import (
     normalize,
 )
 from clausewall.compiler.phrases import SlotReader, Slots
+from clausewall.compiler.recurring import question as recurring_question
+from clausewall.compiler.recurring import recurring_windows
 from clausewall.compiler.validate import validate_rule
 
 __all__ = [
@@ -62,12 +69,13 @@ _MARKERS = {
     "expiry": r" expire after ",
 }
 _CORES = (  # (pattern, is a prohibition); the first match wins
-    (re.compile(r"no (?P<who>.+?) may (?P<act>.+)"), True),
-    (re.compile(r"(?P<who>.+?) (?:may|must|shall) not (?P<act>.+)"), True),
+    (re.compile(r"no (?P<who>.+?) (?:may|shall) (?P<act>.+)"), True),
+    (re.compile(r"(?P<who>.+?) (?:may|must|shall) (?:not|never) (?P<act>.+)"), True),
     (re.compile(r"(?P<who>.+?) cannot (?P<act>.+)"), True),
     (re.compile(r"(?P<who>.+?) may (?P<act>.+)"), False),
 )
-_PASSIVE = re.compile(r"no (?P<obj>.+?) may be (?P<verb>\S+)(?P<rest>.*)")
+_PASSIVE = re.compile(r"no (?P<obj>.+?) (?:may|shall) be (?P<verb>\S+)(?P<rest>.*)")
+_NEGATORS = frozenset({"not", "never", "no"})  # a second one after the core's own negation
 _FORBIDDEN = re.compile(
     r"(?P<act>.+?) (?:is|are) (?:forbidden|prohibited|not allowed|not permitted)"
     r"(?: for (?P<who>.+))?"
@@ -235,7 +243,15 @@ class _Parser:
         return None
 
     def _core_slots(self, core: Core) -> Slots:
-        _, who, act = core
+        negative, who, act = core
+        first = act.split(" ", 1)[0]
+        if negative and first in _NEGATORS:
+            self.q.ask(
+                "sentence",
+                f"'{first}' negates the rule a second time ('may never not ...'), and a double "
+                "negative is never guessed at. State it once: 'no <who> may <action> ...'.",
+            )
+            act = act.partition(" ")[2]  # read the rest, so the other questions are about it
         principal: Slots = {"principal": "anyone"}
         if who:
             principal = self.slots.lookup("principal", "principals", who, "a principal")
@@ -304,13 +320,18 @@ def parse_clause(
     if hidden:  # the tokenizer would drop them silently (full-width "or staging")
         questions.ask(
             "sentence",
-            f"The letters {''.join(hidden)!r} are not plain ASCII, and the parser would skip "
-            "them without a word. Write the clause in plain ASCII letters and digits.",
+            "The compiler reads English only, by design, so that no clause is ever half-read. "
+            f"The letters {''.join(hidden)!r} are not plain ASCII letters, so this clause is "
+            "refused rather than read in part; nothing is transliterated. Write it in English, "
+            "in plain ASCII letters and digits.",
         )
+    windows, text = recurring_windows(lexicon.norm(clause.text))
+    if windows:  # asked before the vague table, so its 'calendar' question is this one
+        questions.ask("calendar", recurring_question(windows))
     for slot, question in vague_hits(clause.text, lexicon.vague):
         questions.ask(slot, question)
     parser = _Parser(lexicon, catalog, questions)
-    kind, slots = parser.parse(lexicon.norm(clause.text), clause.text)
+    kind, slots = parser.parse(text, clause.text)
     for slot in REQUIRED.get(kind or "", ()):
         if slot not in slots:
             questions.ask(slot)

@@ -233,6 +233,8 @@ def overlap_problems(
     meant; the build stops until one is reworded. Warning: any other overlap. A prohibition that
     covers part of an approval rule, or a deny rule it makes redundant, is ordinary layering
     (forbid this one tool outright, gate the rest of the group), but the author should see it.
+    Also a warning: a rule wholly inside another rule of the same kind and condition (a freeze
+    rule on db_write beside a freeze rule on all of Write), which changes no decision.
     """
     rules = list(rules)
     cells = {rule.clause_id: scope_cells(rule, catalog, inventory) for rule in rules}
@@ -268,4 +270,50 @@ def overlap_problems(
                     f"{other.clause_id}, {effect}",
                 )
             )
-    return blocking, warnings
+    return blocking, [*warnings, *_subsumed(rules, cells)]
+
+
+def _condition(rule: AnyRule) -> tuple[object, ...] | None:
+    """What lifts or bounds a rule; two rules with equal keys act alike on a call they share.
+
+    ``None`` for a prohibition: nothing lifts it, and its overlaps are reported above.
+    """
+    match rule:
+        case WindowRule():
+            return ("window", rule.calendar)
+        case ApprovalRule():
+            return ("approval", rule.approvers, rule.max_age.seconds)
+        case ElevationRule():
+            return ("elevation", rule.max_age.seconds, rule.session_bound)
+        case EvidenceRule():
+            return ("evidence", rule.evidence)
+        case ProhibitionRule():
+            return None
+
+
+def _subsumed(rules: list[AnyRule], cells: Mapping[str, frozenset[Cell]]) -> list[Problem]:
+    """A warning for each rule whose every call another rule of the same kind and condition
+    already governs: it changes no decision, so its author may have meant something else.
+    Of two rules with exactly the same scope, only the later one is reported."""
+    warnings: list[Problem] = []
+    for i, rule in enumerate(rules):
+        key, mine = _condition(rule), cells[rule.clause_id]
+        if key is None or not mine:
+            continue
+        for j, wider in enumerate(rules):
+            theirs = cells[wider.clause_id]
+            if i == j or _condition(wider) != key or not mine <= theirs:
+                continue
+            if mine == theirs and i < j:
+                continue  # reported once, on the later rule
+            warnings.append(
+                Problem(
+                    code="overlapping_rule",
+                    slot="actions",
+                    message=f"{rule.clause_id} is redundant: {wider.clause_id} already governs "
+                    f"every call it covers (tools: {_cells_text(mine)}) the same way, so "
+                    f"{rule.clause_id} changes no decision; narrow it or drop it",
+                )
+            )
+            break  # one wider rule is enough to say so
+    return warnings

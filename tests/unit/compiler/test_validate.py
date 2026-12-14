@@ -126,3 +126,47 @@ def test_disjoint_rules_do_not_overlap() -> None:
     narrow = ban(actions=["restart_service"], resource={"tiers": ["staging"]})
     assert overlap_problems([*rules, narrow], CATALOG, INVENTORY) == ([], [])
     assert overlap_problems(rules, CATALOG, INVENTORY) == ([], [])
+
+
+# ---- a rule wholly inside another rule of the same kind and condition ----
+
+
+def window(**patch: object):
+    return RULE.validate_python({**golden("P1"), "clause_id": "P9", **patch})
+
+
+def test_a_freeze_rule_inside_a_broader_freeze_rule_warns() -> None:
+    p1 = RULE.validate_python(golden("P1"))
+    narrow = window(actions=["db_write"])
+    blocking, warnings = overlap_problems([p1, narrow], CATALOG, INVENTORY)
+    assert blocking == []
+    assert [(p.code, p.slot) for p in warnings] == [("overlapping_rule", "actions")]
+    assert warnings[0].message.startswith("P9 is redundant: P1 already governs every call")
+    assert "(tools: db_write)" in warnings[0].message
+
+
+def test_the_same_scope_twice_is_reported_once_on_the_later_rule() -> None:
+    p1 = RULE.validate_python(golden("P1"))
+    _, warnings = overlap_problems([p1, window()], CATALOG, INVENTORY)
+    assert [w.message.split(":")[0] for w in warnings] == ["P9 is redundant"]
+
+
+@pytest.mark.parametrize(
+    "patch",
+    [
+        {"actions": ["db_write"], "resource": {"tiers": ["production", "staging"]}},  # wider
+        {"actions": ["db_write"], "principal": "anyone"},  # engineers too
+    ],
+)
+def test_a_rule_reaching_outside_the_broader_one_does_not_warn(patch: dict) -> None:
+    p1 = RULE.validate_python(golden("P1"))
+    assert overlap_problems([p1, window(**patch)], CATALOG, INVENTORY) == ([], [])
+
+
+def test_a_different_condition_is_not_redundant() -> None:
+    p3a = RULE.validate_python(golden("P3a"))
+    shorter = RULE.validate_python(
+        {**golden("P3a"), "clause_id": "P9", "actions": ["db_write"],
+         "max_age": {"value": 5, "unit": "minutes"}}
+    )  # fmt: skip
+    assert overlap_problems([p3a, shorter], CATALOG, INVENTORY) == ([], [])

@@ -124,7 +124,7 @@ def test_elevation_and_evidence_variations() -> None:
          "'senior'"),
         ("Deploys to production require approval from a manager.", "approvers.role", "'manager'"),
         ("No agent may deploy to production during business hours.", "calendar",
-         "'business hours'"),
+         "'during business hour'"),
         ("Agents may restart services on production when necessary.", "condition",
          "'when necessary'"),
         ("Approvals for production deploys must be recent.", "max_age", "'recent'"),

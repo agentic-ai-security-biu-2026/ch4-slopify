@@ -11,7 +11,7 @@ import pytest
 from clausewall.bundle import BUNDLE_FILES, CLAIMS, MANIFEST, Bundle, load_bundle
 from clausewall.canonical import sha256_json
 from clausewall.compiler import build as build_module
-from clausewall.compiler.backtranslate import STALE
+from clausewall.compiler.backtranslate import MOVED, STALE, STALE_TEXT
 from clausewall.compiler.build import (
     BuildError,
     BuildResult,
@@ -196,7 +196,6 @@ def test_signer_outside_the_inventory_does_not_count(repo: Path) -> None:
 
 
 STALE_EDITS = {
-    "runbook sentence": (RUNBOOK, "During a declared change freeze", "During the change freeze"),
     "catalog: tool added to a group": (
         "policies/tools.yaml",
         "  post_status:",
@@ -233,6 +232,29 @@ def test_a_data_change_makes_the_signoff_stale(repo: Path, change: str) -> None:
 
     assert result.bundle_sha256 is None
     assert STALE in {r.problem for r in result.unsigned}
+
+
+def test_an_edited_sentence_is_stale_as_edited(repo: Path) -> None:
+    edit(repo / RUNBOOK, "During a declared change freeze", "During the change freeze")
+
+    result = build(repo)
+
+    assert [(r.rule.clause_id, r.problem) for r in result.unsigned] == [("P1", STALE_TEXT)]
+
+
+def test_a_rule_inserted_above_marks_the_rules_below_as_moved_not_changed(repo: Path) -> None:
+    new = "- **P0** — No agent may drop a database on development.\n"
+    edit(repo / RUNBOOK, "- **P1** —", f"{new}- **P1** —")
+
+    result = build(repo)
+
+    problems = {r.rule.clause_id: r.problem for r in result.unsigned}
+    assert problems.pop("P0") == "pending"
+    assert problems == {
+        cid: MOVED.format(old=f"{RUNBOOK} line {line}", new=f"{RUNBOOK} line {line + 1}")
+        for cid, line in (("P1", 6), ("P2", 7), ("P3a", 8), ("P3b", 9), ("P4", 10))
+    }
+    assert "unchanged but moved (policies/slopify-runbook.md line 6 -> " in problems["P1"]
 
 
 # ---- the claims table: an input of P4, copied into the bundle ----
