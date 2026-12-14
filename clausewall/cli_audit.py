@@ -1,10 +1,11 @@
-"""`clausewall audit verify|show`: check or print an audit log; the key comes from the env."""
+"""`clausewall audit verify|show|check`: verify, print or re-check an audit log (key: env)."""
 
 import argparse
 import os
 import sys
 from pathlib import Path
 
+from clausewall.auditcheck import AuditCheckInputError, check_log, render
 from clausewall.gateway.audit import AuditError, AuditLine, ChainScan, scan_log
 
 RECEIPT_KEY_ENV = "CLAUSEWALL_RECEIPT_KEY"
@@ -88,6 +89,26 @@ def _audit_show(args: argparse.Namespace) -> int:
     return 0
 
 
+DEFAULT_BUNDLE = Path("build/demo-bundle")
+
+
+def _audit_check(args: argparse.Namespace) -> int:
+    """0: no violations; 1: violations; 2: unreadable log, bundle, evidence or missing key."""
+    key = os.environ.get(RECEIPT_KEY_ENV, "")
+    if not key:
+        print(f"{RECEIPT_KEY_ENV} is not set", file=sys.stderr)
+        return 2
+    bundle: Path = args.bundle
+    evidence: Path = args.evidence or bundle.with_name(bundle.name + ".evidence")
+    try:
+        report = check_log(args.path, key.encode("utf-8"), bundle, evidence)
+    except AuditCheckInputError as exc:
+        print(f"cannot check: {exc}", file=sys.stderr)
+        return 2
+    print(render(report, args.path))
+    return 0 if report.ok else 1
+
+
 def add_audit_commands(commands: "argparse._SubParsersAction[argparse.ArgumentParser]") -> None:
     audit = commands.add_parser("audit", help="verify or show an audit log (key from env)")
     actions = audit.add_subparsers(dest="audit_command", metavar="ACTION", required=True)
@@ -98,3 +119,12 @@ def add_audit_commands(commands: "argparse._SubParsersAction[argparse.ArgumentPa
     show.add_argument("path", type=Path)
     show.add_argument("--receipt", help="only the lines of this receipt_id")
     show.set_defaults(run=_audit_show)
+    check = actions.add_parser(
+        "check", help="re-derive every rule for every executed call, from the log alone"
+    )
+    check.add_argument("path", type=Path)
+    check.add_argument("--bundle", type=Path, default=DEFAULT_BUNDLE, help="bundle directory")
+    check.add_argument(
+        "--evidence", type=Path, help="compiled IR directory (default: <bundle>.evidence)"
+    )
+    check.set_defaults(run=_audit_check)

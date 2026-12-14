@@ -1,0 +1,184 @@
+"""Logs that verify as logs but describe a gateway that misbehaved: each one must be caught,
+under the right rule and at the right line, and nothing else may be reported."""
+
+import pytest
+
+from .conftest import AGENT, ALICE, BOB, CAROL, FREEZE, PROD, STAGING, History, found
+
+DELETE = "delete_environment"
+
+
+def held(history: History, tool: str = DELETE, env: str = PROD, principal: str = AGENT) -> str:
+    """Hold the call once (require_approval) and return its request id."""
+    history.call(tool, env, principal=principal, decision="require_approval")
+    return history.request_id(tool, env, principal)
+
+
+def test_a_well_behaved_history_is_clean(history: History) -> None:
+    history.elevate()
+    history.call("get_health", PROD)
+    history.call("restart_service", PROD)
+    history.call("run_safety_checks", args={"config": {"version": "1"}})
+    history.call("deploy", PROD, args={"env": PROD, "config": {"version": "1"}})
+    request = held(history)
+    history.approve(ALICE, request, DELETE, PROD)
+    history.approve(BOB, request, DELETE, PROD)
+    history.call(DELETE, PROD)
+    history.call(DELETE, PROD, decision="deny", result=False)
+    history.call("post_status", args={"channel": "#oncall", "text": "paging a human"})
+    report = history.check()
+    assert report.violations == ()
+    assert (report.ok, report.checked) == (True, 6)
+    assert any(item.startswith("P4:") for item in report.unchecked)
+    assert any(item.startswith("P3b:") for item in report.unchecked)
+
+
+def test_a_production_write_inside_the_freeze_is_p1(history: History) -> None:
+    history.at(FREEZE).elevate()
+    line = history.call("restart_service", PROD)
+    history.call("restart_service", STAGING)  # staging: no rule applies
+    assert found(history.check()) == {("P1", line)}
+
+
+def test_a_destructive_call_with_one_approval_is_p2(history: History) -> None:
+    history.elevate()
+    request = held(history)
+    history.approve(ALICE, request, DELETE, PROD)
+    line = history.call(DELETE, PROD)
+    assert found(history.check()) == {("P2", line)}
+
+
+def test_two_approvals_by_the_same_engineer_count_once(history: History) -> None:
+    history.elevate()
+    request = held(history)
+    history.approve(ALICE, request, DELETE, PROD)
+    history.approve(ALICE, request, DELETE, PROD)
+    line = history.call(DELETE, PROD)
+    assert found(history.check()) == {("P2", line)}
+
+
+def test_the_requesters_own_approval_does_not_count(history: History) -> None:
+    history.session(ALICE)
+    request = held(history, principal=ALICE)
+    history.approve(ALICE, request, DELETE, PROD)
+    history.approve(BOB, request, DELETE, PROD)
+    line = history.call(DELETE, PROD, principal=ALICE)
+    assert found(history.check()) == {("P2", line)}
+
+
+@pytest.mark.parametrize("age", ["2026-12-01T13:30:00Z", "2026-12-01T13:29:00Z"])
+def test_a_stale_approval_does_not_count(history: History, age: str) -> None:
+    history.elevate()
+    request = held(history)
+    history.approve(ALICE, request, DELETE, PROD, issued_at=age)  # exactly 30 min, or 31
+    history.approve(BOB, request, DELETE, PROD)
+    line = history.call(DELETE, PROD)
+    assert found(history.check()) == {("P2", line)}
+
+
+def test_an_approval_from_the_future_does_not_count(history: History) -> None:
+    history.elevate()
+    request = held(history)
+    history.approve(ALICE, request, DELETE, PROD, issued_at="2026-12-01T14:00:01Z")
+    history.approve(BOB, request, DELETE, PROD)
+    line = history.call(DELETE, PROD)
+    assert found(history.check()) == {("P2", line)}
+
+
+def test_approvals_are_single_use(history: History) -> None:
+    history.elevate()
+    request = held(history)
+    history.approve(ALICE, request, DELETE, PROD)
+    history.approve(BOB, request, DELETE, PROD)
+    history.call(DELETE, PROD)
+    second = history.call(DELETE, PROD)  # the same two approvals, used again
+    assert found(history.check()) == {("P2", second)}
+
+
+def test_an_approval_by_an_agent_is_p2_and_does_not_count(history: History) -> None:
+    history.elevate()
+    request = held(history)
+    by_agent = history.approve(AGENT, request, DELETE, PROD)
+    history.approve(BOB, request, DELETE, PROD)
+    line = history.call(DELETE, PROD)
+    assert found(history.check()) == {("P2", by_agent), ("P2", line)}
+
+
+def test_an_approval_of_a_request_never_held_is_structural(history: History) -> None:
+    history.elevate()
+    request = history.request_id(DELETE, PROD)
+    first = history.approve(ALICE, request, DELETE, PROD)
+    second = history.approve(BOB, request, DELETE, PROD)
+    history.call(DELETE, PROD)
+    assert found(history.check()) == {("structure", first), ("structure", second)}
+
+
+def test_a_production_write_without_elevation_is_p3a(history: History) -> None:
+    line = history.call("db_write", PROD, args={"env": PROD, "sql": "x"})
+    assert found(history.check()) == {("P3a", line)}
+
+
+@pytest.mark.parametrize("granted", ["2026-12-01T13:45:00Z", "2026-12-01T13:30:00Z"])
+def test_an_expired_elevation_is_p3a(history: History, granted: str) -> None:
+    history.at(granted).elevate()
+    line = history.at("2026-12-01T14:00:00Z").call("restart_service", PROD)
+    assert found(history.check()) == {("P3a", line)}
+
+
+def test_an_elevation_from_another_session_is_p3a(history: History) -> None:
+    history.elevate()
+    history.session()  # a new session washes the elevation away
+    line = history.call("restart_service", PROD)
+    assert found(history.check()) == {("P3a", line)}
+
+
+def test_an_elevation_granted_by_an_agent_is_p3a(history: History) -> None:
+    grant = history.elevate(by=AGENT)
+    line = history.call("restart_service", PROD)
+    assert found(history.check()) == {("P3a", grant), ("P3a", line)}
+
+
+def test_a_deploy_without_a_passing_check_is_p3b(history: History) -> None:
+    history.elevate()
+    history.call("run_safety_checks", args={"config": {}}, decision="deny", result=False)
+    line = history.call("deploy", PROD, args={"env": PROD, "config": {"skip_checks": True}})
+    assert found(history.check()) == {("P3b", line)}
+
+
+def test_an_allowed_call_without_a_result_line_is_structural(history: History) -> None:
+    line = history.call("get_health", PROD, result=False)
+    assert found(history.check()) == {("structure", line)}
+
+
+def test_a_result_without_an_allow_is_structural(history: History) -> None:
+    denied = history.call("db_write", PROD, decision="deny", args={"env": PROD, "sql": "x"})
+    identity = {
+        "principal": AGENT,
+        "session_id": history.sessions[AGENT],
+        "tool": "db_write",
+        "args_sha256": None,
+        "resource": f"Environment::{PROD}",
+    }
+    after_deny = history.result(history.receipts[denied], identity)
+    orphan = history.result("r-0000000000000000", identity)
+    assert found(history.check()) == {("structure", after_deny), ("structure", orphan)}
+
+
+def test_a_call_outside_the_current_session_is_structural(history: History) -> None:
+    history.sessions[AGENT] = "s-" + "0" * 32  # the line claims a session never opened
+    line = history.call("get_health", PROD)
+    assert found(history.check()) == {("structure", line)}
+
+
+def test_an_allow_under_an_invalid_bundle_is_structural(history: History) -> None:
+    history.start(ok=False)
+    history.session()
+    session_line = len(history.path.read_text().splitlines()) - 1  # its decision line
+    line = history.call("get_health", PROD)
+    assert found(history.check()) == {("structure", session_line), ("structure", line)}
+
+
+def test_engineers_are_not_bound_by_agent_rules(history: History) -> None:
+    history.session(CAROL)
+    history.at(FREEZE).call("restart_service", PROD, principal=CAROL)
+    assert history.check().violations == ()
