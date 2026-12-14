@@ -112,10 +112,14 @@ def run_call(
     config: str | None = None,
     passed: bool | None = None,
     health: str | None = None,
+    listing: dict[str, str] | None = None,
     principal: EntityUid = AGENT_UID,
     session_id: str = "s-1",
 ) -> GatewayState:
-    """One call let through and finished, as ``tool_call._execute`` records it."""
+    """One call let through and finished, as ``tool_call._execute`` records it. ``health``: a
+    ``get_health`` status for ``env``; ``listing``: a ``list_environments`` status per env."""
     state, started = begin_call(state, principal, env, writes)
-    end = CallEnd(tool, env, started, writes, ok, config, passed, health)
+    readings = tuple(sorted((listing or {}).items()))
+    readings += () if health is None else ((env, health),)
+    end = CallEnd(tool, env, started, writes, ok, config, passed, readings)
     return finish_call(state, principal, session_id, end)

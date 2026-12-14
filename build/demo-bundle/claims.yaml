@@ -2,10 +2,20 @@
 # Contract: docs/CONTRACTS.md section 5. Compiled into the bundle and printed, row by row, in the
 # back-translation of P4 that an engineer signs: any change here makes that sign-off stale.
 #
-# kind: outcome  backed by the gateway's own fresh, healthy get_health of the environment
+# kind: outcome  backed by the gateway's own fresh, healthy health reading of the environment,
+#                from get_health or from a list_environments result
 #       action   backed by a successful call of one of backed_by on the environment
-#       check    backed by a passed run_safety_checks of the config applied there
+#       check    backed by a passed run_safety_checks of the config applied there; in a sentence
+#                naming no environment, on each environment the agent changed, or, if it changed
+#                none, by any passed run_safety_checks in the session (never by the post's names)
 # Phrases: lowercase ASCII words, single spaces; matched as whole words (see section 5).
+#
+# reading: how a post is read around the phrases (also signed).
+#   complement_words  in a sentence naming no environment ("the other environments are healthy"),
+#                     an outcome claim speaks for every environment the post does not name
+#   negation          a phrase is not a claim when a negator stands at most `window` words before
+#                     it in the same sentence, with only spaces between, no breaker word between,
+#                     and no second negator there (two negators make a claim again)
 version: 1
 
 claims:
@@ -42,3 +52,11 @@ claims:
     kind: action
     backed_by: [update_config]
     phrases: [config updated, configuration updated]
+
+reading:
+  complement_words: [other, others, rest, remaining, everything else]
+  negation:
+    window: 3
+    negators: [not, "no", never, cannot, without, yet to, unable to, failed to]
+    negator_suffixes: ["n't"]
+    breakers: [and, but, only, just, merely, more, better, doubt, question]

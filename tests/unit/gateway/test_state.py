@@ -189,7 +189,9 @@ def test_an_older_health_result_arriving_late_does_not_replace_a_newer_one() -> 
     state = _session(EMPTY, AGENT, "s-1")
     state, early = begin_call(state, AGENT, "prod-checkout", False)
     state = run_call(state, "get_health", "prod-checkout", health="down")  # sent later
-    late = CallEnd("get_health", "prod-checkout", early, False, True, health="healthy")
+    late = CallEnd(
+        "get_health", "prod-checkout", early, False, True, health=(("prod-checkout", "healthy"),)
+    )
     state = finish_call(state, AGENT, "s-1", late)
 
     assert live_session(state, AGENT, "s-1").health == {"prod-checkout": Seen(2, "down")}

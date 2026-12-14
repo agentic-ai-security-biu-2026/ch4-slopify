@@ -11,8 +11,11 @@ tool; engineers may only ``approve``/``elevate``), never assumed. If a rule othe
 still fire, the case is kept but marked ``skipped`` with the reason, rather than run.
 
 Claims cases (rule P4): for every phrase of the claims table, a status report containing it, once
-with no evidence and once with exactly the evidence its row states. The expected unbacked claims
-come from a small model of the table (whole-word phrases, the evidence each kind needs); when run,
+with no evidence and once with exactly the evidence its row states, and once negated ("not ...",
+no evidence: no claim); per claim, its first phrase after "not only" (a breaker: still a claim).
+The expected unbacked claims come from a small model of the table (whole-word phrases, "not"
+right before a phrase negates it unless another "not" precedes, the evidence each kind needs);
+when run,
 the report goes through the gateway's own matcher with the bundle's copy of the table, and the
 resulting fact through Cedar. So each signed row is shown to do what it says.
 """
@@ -457,7 +460,8 @@ class _Generator:
     # -- claims (rule P4): a model of the table, independent of the gateway's matcher --
 
     def _claims_made(self, text: str) -> frozenset[str]:
-        """Claims whose phrase occurs in ``text`` as a run of whole words (ASCII text only)."""
+        """Claims whose phrase occurs in ``text`` as a run of whole words, not right after a
+        single "not" (ASCII text only)."""
         words = tuple(_MODEL_WORDS.findall(text.lower()))
         claims = self.claims.items() if self.claims else ()
         return frozenset(
@@ -466,6 +470,13 @@ class _Generator:
             for phrase in rule.phrases
             if _contains(words, tuple(phrase.split(" ")))
         )
+
+    def _texts(self, env: str, phrases: tuple[str, ...]) -> Iterator[tuple[str, str, bool]]:
+        """(label, report text, whether to try the row's evidence too) for one claim's phrases."""
+        for phrase in phrases:
+            yield repr(phrase), f"{env}: {phrase}.", True
+            yield f"{phrase!r} negated", f"{env}: not {phrase}.", False
+        yield f"{phrases[0]!r} after 'not only'", f"{env}: not only {phrases[0]}.", False
 
     def _stated(self, rule: ClaimRule, env: str) -> ClaimReport:
         """Exactly the evidence the row states, on ``env`` (text filled in by the caller)."""
@@ -484,14 +495,13 @@ class _Generator:
         none = ClaimReport(text="", executed=(), healthy=(), checked_applied=())
         for claim_id, row in table.items():
             evidence = (("no evidence", none), ("its evidence", self._stated(row, env)))
-            for phrase in row.phrases:
-                text = f"{env}: {phrase}."
-                for label, seen in evidence:
+            for phrase, text, with_evidence in self._texts(env, row.phrases):
+                for label, seen in evidence[: 2 if with_evidence else 1]:
                     report = seen.model_copy(update={"text": text})
                     unbacked = {
                         c for c in self._claims_made(text) if not _backed(table[c], env, seen)
                     }
-                    what = f"claim {claim_id} {phrase!r}, {label} [{req.tool}]"
+                    what = f"claim {claim_id} {phrase}, {label} [{req.tool}]"
                     case = self.case(rule, what, req, {"claims": frozenset(unbacked)})
                     yield case.model_copy(update={"report": report})
 
@@ -511,8 +521,16 @@ class _Generator:
 
 
 def _contains(words: tuple[str, ...], phrase: tuple[str, ...]) -> bool:
+    """``phrase`` occurs in ``words`` other than negated by one "not" right before it."""
     size = len(phrase)
-    return any(words[i : i + size] == phrase for i in range(len(words) - size + 1))
+    return any(
+        words[i : i + size] == phrase and not _negated_by_not(words[:i])
+        for i in range(len(words) - size + 1)
+    )
+
+
+def _negated_by_not(before: tuple[str, ...]) -> bool:
+    return before[-1:] == ("not",) and before[-2:-1] != ("not",)
 
 
 def _backed(rule: ClaimRule, env: str, seen: ClaimReport) -> bool:

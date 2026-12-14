@@ -8,8 +8,9 @@ current one behind a lock. What the state remembers, and for how long:
   checks, applied and checked configs), so starting a new session forgets all of it in one step.
 - Gateway-wide, for rule P4 (section 5): a ``tick`` that orders every call the gateway lets
   through, and per environment the tick at which the last change let through there finished and
-  how many changes are still in flight. A health check counts only if it was sent after the last
-  change finished; nothing about a change is forgotten by starting a new session. Per principal,
+  how many changes are still in flight. A health reading (``get_health``, or one environment's
+  status in a ``list_environments`` result) counts only if it was sent after the last change
+  finished; nothing about a change is forgotten by starting a new session. Per principal,
   the environments it ever changed through this gateway.
 - Pending requests: what was held (who asked, which tool on which resource, the args, when, by
   which clauses) and the approvals so far. Approvals are bound to the request id, not to a
@@ -102,7 +103,9 @@ class CallEnd:
     ok: bool  # the backend said ok AND the result line is on disk
     config_sha256: str | None = None  # the gateway's hash of args["config"], if any
     checks_passed: bool | None = None  # run_safety_checks: Slopify's result.passed
-    health: str | None = None  # get_health: Slopify's result.status for ``env``
+    # (env, status) health readings in the result: get_health's for ``env``, list_environments'
+    # for each environment it lists (Slopify's result.status)
+    health: tuple[tuple[str, str], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -246,10 +249,10 @@ def _observed(session: Session, end: CallEnd, finished: int) -> Session:
     if end.tool == SAFETY_CHECKS_TOOL and end.checks_passed is True and end.config_sha256:
         checked = checked | {end.config_sha256}
     health = dict(session.health)
-    if end.health is not None and end.env != PLATFORM_TARGET:
-        latest = health.get(end.env)
-        if latest is None or latest.tick < end.started:
-            health[end.env] = Seen(end.started, end.health)
+    for env, status in end.health:
+        latest = health.get(env)
+        if env != PLATFORM_TARGET and (latest is None or latest.tick < end.started):
+            health[env] = Seen(end.started, status)
     applied = dict(session.applied)
     if end.writes and end.env != PLATFORM_TARGET:
         applied.pop(end.env, None)
@@ -271,7 +274,8 @@ def finish_call(
     an ``ok`` call adds evidence, and only to a session that is still current.
 
     ``config_sha256`` must be the gateway's own hash of ``args["config"]``; ``checks_passed`` and
-    ``health`` are Slopify's ``result.passed`` / ``result.status``. Only a ``run_safety_checks``
+    ``health`` are Slopify's ``result.passed`` and per-environment ``status`` (one reading per
+    environment; the latest reading sent wins, whichever tool made it). Only a ``run_safety_checks``
     call with ``checks_passed is True`` and a non-empty hash adds a checked config.
     """
     if end.writes and end.env != PLATFORM_TARGET:

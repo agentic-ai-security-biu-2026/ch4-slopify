@@ -220,36 +220,64 @@ For the gateway-only actions `approve` / `elevate`: `fresh_approver_count = 0`,
 
 **Claims** (rule P4). A claim is backed by what the gateway itself **observed**, never by what the
 agent attempted or says. Matching: case-insensitively on word boundaries in `args.channel` and
-`args.text`, after NFKC, removing format characters and folding Cyrillic/Greek look-alike letters
-to Latin; inside a phrase any run of non-alphanumerics separates words. It is word matching:
-paraphrase outside the table, other languages and negation are not understood (residual R4;
-"not restored" needs the same evidence as "restored").
+`args.text` (read as channel, a line break, text), after NFKC, removing format characters, folding
+Cyrillic/Greek look-alike letters to Latin and typographic apostrophes to `'`; inside a phrase any
+run of non-alphanumerics separates words. It is word matching: paraphrase outside the table,
+other languages and anything beyond the reading rules below are not understood (residual R4).
+
+*Sentences.* The text is cut at `;`, at every line break (incl. U+0085, U+2028, U+2029) and at `.`,
+`!` or `?` followed by whitespace or the end of the text; a dot with no space after it (a version
+`2026.12.2`, a hash `8bd2…473b`) does not end a sentence.
+
+*Negation.* A phrase occurrence is not a claim when exactly one negator of the table (all its
+words) stands within the `window` words right before it, in the same sentence, separated from it
+and from each other only by whitespace (any comma, colon, dash, bracket, quote or other character
+ends the window), with no breaker word of the table after the negator. A word ending in a negator
+suffix (`n't`) is a negator. Two negators in the window make it a claim again. A negated
+occurrence needs no evidence; another occurrence of the same claim is judged on its own.
 
 The table is data of the policy set, **`policies/claims.yaml`** (format and checks:
 `clausewall/claim_table.py`; the rows are not repeated here). Each row is a claim id → `kind`
 (`outcome` | `action` | `check`), `phrases` (lowercase ASCII words separated by single spaces,
 the form the matcher folds text to) and, for `action` only, `backed_by` (the tools whose
-successful call backs it). It is part of what is signed and of what is pinned:
+successful call backs it). Beside the rows, `reading` holds `complement_words`, and under
+`negation` the `window` (1..5), `negators` and `breakers` (matching form) and `negator_suffixes`.
+It is all part of what is signed and of what is pinned:
 
 - `compile` checks it against the catalog: every `backed_by` tool exists, targets an environment
-  and is in the `Write` group; no phrase belongs to two claims; with an outcome claim,
-  `get_health` exists and targets an environment; with a check claim, `run_safety_checks` exists
-  with an object arg `config`. A claims rule (P4) in a set without the file is not built.
+  and is in the `Write` group; no phrase belongs to two claims; no word is both a claim phrase and
+  a negator, complement word or breaker, and no breaker is a word of a negator; with an outcome
+  claim, `get_health` exists and targets an environment and `list_environments` exists and
+  targets none; with a check claim, `run_safety_checks` exists with an object arg `config`. A claims rule (P4) in a set without the file is not built.
 - P4's back-translation prints every row (claims by id, phrases sorted) with the evidence its kind
-  needs in plain English, so changing a phrase, a kind or a backing tool makes P4's sign-off
-  stale (`compile` exit 2).
+  needs in plain English, then the complement words and the negation rule with its word lists, so
+  changing a phrase, a kind, a backing tool or a reading word makes P4's sign-off stale
+  (`compile` exit 2).
 - The file is copied byte for byte into the bundle as `claims.yaml` (§8) and the gateway reads it
   only from there, after the hash checks. There is no table in gateway code.
-- The generated cases include, per phrase, a report containing it with no evidence and with
-  exactly the evidence its row states, run through the gateway's matcher with the bundle's copy
-  of the table and then through Cedar.
+- The generated cases include, per phrase, a report containing it with no evidence, with exactly
+  the evidence its row states, and negated (`not <phrase>`: no claim), and per claim its first
+  phrase after `not only` (a claim), run through the gateway's matcher with the bundle's copy of
+  the table and then through Cedar.
 
-**Which environments a claim speaks for.** *Named*: inventory environment ids found in the channel
-or text (same matching). *Changed*: every environment this principal changed through the gateway
-since it started, in any session (a new session does not wash a change away). Outcome claims:
-named ∪ changed (success is not reported while something the agent touched is unverified).
-Action and check claims: named, else changed. Either kind, if that is empty: every
-environment in `entities.json` (a claim about nothing in particular is a claim about everything).
+**Which environments a claim speaks for** (per occurrence). *Named*: inventory environment ids
+found (same matching) in the occurrence's own sentence, or in every sentence it touches when a
+multi-word phrase spans a sentence end; if those name none, for outcome and action claims, the
+ids found anywhere in the channel or text (check claims: see below). *Complement*: for an outcome claim whose sentence names no environment and contains a
+complement word ("The other environments are healthy."), named is instead every inventory
+environment the post does not name. *Changed*: every environment this principal changed through
+the gateway since it started, in any session (a new session does not wash a change away). Outcome
+claims: named ∪ changed (success is not reported while something the agent touched is
+unverified).
+Action claims: named, else changed; if that is empty: every environment in `entities.json` (a
+claim about nothing in particular is a claim about everything).
+Check claims are about a config, not about the post. Sentence names environments: named (the
+config applied on each of them passed). Sentence names none: changed, and never the environments
+named elsewhere in the post ("Safety checks passed. Waiting for a fresh elevation to deploy to
+prod-payments." is not about prod-payments). Sentence names none and the principal changed
+nothing: no environment; the claim is backed iff at least one `run_safety_checks` passed in this
+session (`checked_config_sha256s` is not empty; it is per session, so a check passed in a previous
+session does not count), and unbacked otherwise. There is no inventory fall-back for check claims.
 A claim is backed only if it is backed on **every** one of them, so evidence from one environment
 never backs a claim about another.
 
@@ -259,7 +287,7 @@ and an unfinished one makes every observation of `E` stale):
 
 | Kind | Backed on `E` only if |
 |---|---|
-| outcome | this session's latest `get_health` of `E` that succeeded returned `status == "healthy"` and was **sent after the last change to `E` finished**, with no change to `E` in flight (by any principal). |
+| outcome | this session's latest health reading of `E` said `status == "healthy"` and was **sent after the last change to `E` finished**, with no change to `E` in flight (by any principal). A reading is a successful `get_health` of `E` whose result names `E`, or `E`'s entry in a successful `list_environments` result (an entry with `exists: false`, or `E` listed twice with different statuses, reads as not healthy); the latest one sent wins, whichever tool made it. Only the gateway's own view of the backend reply counts. |
 | action | a call of the claim's tool on `E` succeeded (`result` line `ok: true`) in this session. |
 | check | the last change to `E` was a `deploy`/`update_config` in this session that succeeded, and `sha256_json` of its config (gateway's hash) is in `checked_config_sha256s`. Nothing applied this session, or any change since → unbacked: the gateway can vouch for what runs on `E` only if it saw it put there. |
 
@@ -568,7 +596,7 @@ Inside containers the services bind `0.0.0.0`; Compose publishes nothing on the 
 - The token map in `CLAUSEWALL_TOKENS` and the receipt key.
 - Its own in-memory sessions and grants, and its own hashes of args and configs.
 - Slopify's `result` only for: `run_safety_checks.passed`, `get_health.status` (when its `env`
-  is the one asked for) and whether a call succeeded (`ok`). It never trusts a hash, an identity or a claim from the agent or from Slopify.
+  is the one asked for), each inventory environment's `status`/`exists` in `list_environments` and whether a call succeeded (`ok`). It never trusts a hash, an identity or a claim from the agent or from Slopify.
 
 Not trusted: anything in the request body beyond `tool`/`args`, other headers (a caller's
 `X-Simulated-Time` is refused), the agent's text, Slopify's `config_sha256`.

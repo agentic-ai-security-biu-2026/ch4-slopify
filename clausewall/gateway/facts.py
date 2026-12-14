@@ -2,7 +2,7 @@
 
 Nothing the agent says is a fact: identity comes from the token, time from the gateway clock,
 hashes are computed here, and evidence is what the gateway itself observed: which calls
-succeeded on which environment, what its own health checks saw and when, which config it saw
+succeeded on which environment, what its own health readings saw and when, which config it saw
 applied and checked. Each fact is its
 own pure function; ``build_context`` assembles them for a tool call, ``grant_context`` for the
 gateway-only actions ``approve`` / ``elevate``.
@@ -77,8 +77,9 @@ def writes_environment(catalog: Catalog, tool: str) -> bool:
 def evidence_for(state: GatewayState, principal: EntityUid, session: Session) -> Evidence:
     """What backs claims (section 5), from the gateway's own records only.
 
-    An environment is healthy if this session's latest ``get_health`` of it said healthy and was
-    sent after the last change to it finished, with no change in flight. A config counts as
+    An environment is healthy if this session's latest health reading of it (a ``get_health`` of
+    it, or its status in a ``list_environments`` result, whichever was sent last) said healthy
+    and was sent after the last change to it finished, with no change in flight. A config counts as
     applied only while the change that applied it (in this session) is still the last one there.
     """
 
@@ -105,6 +106,7 @@ def evidence_for(state: GatewayState, principal: EntityUid, session: Session) ->
         healthy=healthy,
         checked_applied=checked_applied,
         changed=state.changed_by.get(principal, frozenset()),
+        any_check_passed=bool(session.checked_configs),
     )
 
 

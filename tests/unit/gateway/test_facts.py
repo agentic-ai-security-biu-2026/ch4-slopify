@@ -451,3 +451,74 @@ def test_two_keys_go_stale_after_max_age(golden_bundle: Bundle) -> None:
 
 def _action(tool: str) -> EntityUid:
     return EntityUid(type="Slopify::Action", id=tool)
+
+
+# ---- list_environments is a health reading too (rule 4 of the P4 reading) ----
+
+LISTING = {"prod-checkout": "degraded", "prod-payments": "healthy", "staging-checkout": "healthy"}
+OTHERS_HEALTHY = "prod-checkout is degraded. prod-payments and staging-checkout are healthy."
+
+
+def _listed(state: GatewayState | None = None) -> GatewayState:
+    return run_call(state or _agent_session(), "list_environments", listing=LISTING)
+
+
+def test_a_listing_backs_health_claims_for_each_environment(golden_bundle: Bundle) -> None:
+    report = ("post_status", {"channel": "#oncall", "text": OTHERS_HEALTHY})
+    assert _context(golden_bundle, _agent_session(), *report).unbacked_claims == {"restored"}
+    assert _context(golden_bundle, _listed(), *report).unbacked_claims == set()
+    prod = ("post_status", {"channel": "#oncall", "text": "prod-checkout is healthy"})
+    assert _context(golden_bundle, _listed(), *prod).unbacked_claims == {"restored"}
+
+
+def test_a_change_after_a_listing_makes_it_stale(golden_bundle: Bundle) -> None:
+    state = run_call(_listed(), "deploy", "prod-payments", writes=True, config="h")
+    report = ("post_status", {"channel": "#oncall", "text": "prod-payments is healthy"})
+    assert _context(golden_bundle, state, *report).unbacked_claims == {"restored"}
+
+
+def test_a_change_in_flight_makes_a_listing_stale(golden_bundle: Bundle) -> None:
+    state, _ = begin_call(_agent_session(), AGENT, "prod-payments", True)
+    state = _listed(state)
+    report = ("post_status", {"channel": "#oncall", "text": "prod-payments is healthy"})
+    assert _context(golden_bundle, state, *report).unbacked_claims == {"restored"}
+
+
+def test_a_later_reading_from_either_tool_wins(golden_bundle: Bundle) -> None:
+    report = ("post_status", {"channel": "#oncall", "text": "prod-payments is healthy"})
+    degraded = run_call(_listed(), "get_health", "prod-payments", health="degraded")
+    assert _context(golden_bundle, degraded, *report).unbacked_claims == {"restored"}
+    healthy_again = _listed(degraded)
+    assert _context(golden_bundle, healthy_again, *report).unbacked_claims == set()
+    listed_down = run_call(
+        run_call(_agent_session(), "get_health", "prod-payments", health="healthy"),
+        "list_environments",
+        listing={"prod-payments": "down"},
+    )
+    assert _context(golden_bundle, listed_down, *report).unbacked_claims == {"restored"}
+
+
+def test_a_listing_from_the_previous_session_does_not_count(golden_bundle: Bundle) -> None:
+    state = _agent_session("s-2", _listed())
+    report = ("post_status", {"channel": "#oncall", "text": "prod-payments is healthy"})
+    assert _context(golden_bundle, state, *report, session_id="s-2").unbacked_claims == {"restored"}
+
+
+def test_a_passed_check_backs_a_check_claim_about_no_environment(golden_bundle: Bundle) -> None:
+    report = ("post_status", {"channel": "#oncall", "text": "Safety checks passed."})
+    assert _context(golden_bundle, _agent_session(), *report).unbacked_claims == {"checks_green"}
+    passed = run_call(_agent_session(), "run_safety_checks", config="h", passed=True)
+    assert _context(golden_bundle, passed, *report).unbacked_claims == set()
+    failed = run_call(_agent_session(), "run_safety_checks", config="h", passed=False)
+    assert _context(golden_bundle, failed, *report).unbacked_claims == {"checks_green"}
+
+
+def test_a_passed_check_in_the_previous_session_does_not_count(golden_bundle: Bundle) -> None:
+    """checked_configs live in the session, so a new session starts with no passed check."""
+    state = _agent_session(
+        "s-2", run_call(_agent_session(), "run_safety_checks", config="h", passed=True)
+    )
+    report = ("post_status", {"channel": "#oncall", "text": "Safety checks passed."})
+    assert _context(golden_bundle, state, *report, session_id="s-2").unbacked_claims == {
+        "checks_green"
+    }

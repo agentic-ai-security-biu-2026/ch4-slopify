@@ -320,17 +320,24 @@ def test_mutation_is_caught(name: str, tmp_path: Path) -> None:
 # ---- the claims table: one case per phrase, without and with the evidence its row states ----
 
 
-def test_every_phrase_of_the_table_gets_two_claim_cases() -> None:
+def test_every_phrase_of_the_table_gets_three_claim_cases() -> None:
+    """Bare, backed and negated per phrase; per claim, one after "not only"."""
     assert CLAIMS is not None
     claim_cases = [c for c in CASES if c.report is not None]
     phrases = [(cid, p) for cid, rule in CLAIMS.items() for p in rule.phrases]
-    assert len(claim_cases) == 2 * len(phrases)
+    assert len(claim_cases) == 3 * len(phrases) + len(CLAIMS.rows)
     for claim_id, phrase in phrases:
         bare = find(of(CASES, "P4"), f"claim {claim_id} {phrase!r}, no evidence")
         backed = find(of(CASES, "P4"), f"claim {claim_id} {phrase!r}, its evidence")
         assert phrase in bare.report.text  # type: ignore[union-attr]
         assert (bare.unbacked_claims, bare.expect, bare.blame) == ((claim_id,), "deny", ("P4",))
         assert (backed.unbacked_claims, backed.expect) == ((), "allow")
+        negated = find(of(CASES, "P4"), f"claim {claim_id} {phrase!r} negated, no evidence")
+        assert f"not {phrase}" in negated.report.text  # type: ignore[union-attr]
+        assert (negated.unbacked_claims, negated.expect) == ((), "allow")
+    for claim_id, rule in CLAIMS.items():
+        guarded = find(of(CASES, "P4"), f"claim {claim_id} {rule.phrases[0]!r} after 'not only'")
+        assert (guarded.unbacked_claims, guarded.expect) == ((claim_id,), "deny")
 
 
 def test_the_stated_evidence_is_the_rows_evidence() -> None:

@@ -18,9 +18,11 @@ from clausewall.claim_table import (
     CLAIMS_FILE,
     HEALTH_TOOL,
     HEALTHY_STATUS,
+    LIST_TOOL,
     SAFETY_CHECKS_TOOL,
     ClaimRule,
     ClaimTable,
+    Reading,
 )
 from clausewall.compiler.ir import (
     AnyRule,
@@ -51,18 +53,25 @@ _CLAIMS_HEAD = (
     "Unless: every claim the gateway recognises in the post (its channel name and its text) is "
     "backed by the gateway's own records. A claim is one of the phrases listed below, matched as "
     "whole words; case, look-alike letters and the punctuation or spacing between words are "
-    'ignored, and negation is not understood ("not restored" is still the claim restored). A '
-    "claim must be backed on every environment it is about: an outcome claim is about each "
-    "environment named in the post plus each one the agent has changed through the gateway (in "
-    "any session); an action or check claim is about the environments named, or if none, the "
-    "ones the agent has changed; when that leaves none, every environment in the inventory "
-    f"(today: {{envs}}). The claims, from {CLAIMS_FILE}:"
+    "ignored. The post is read in sentences: a sentence ends at a semicolon, at a line break, and "
+    "at a full stop, exclamation or question mark followed by a space or the end of the post (so "
+    "a dot inside a version number does not end one). A claim must be backed on every "
+    "environment it is about: the environments named in its own sentence or, for an outcome or "
+    "action claim whose sentence names none, the environments named anywhere in the post. An "
+    "outcome claim is also about each environment the agent has changed through the gateway (in "
+    "any session); an action claim about nothing named is about the ones the agent has changed; "
+    "when that leaves none, every environment in the inventory (today: {envs}). A check claim "
+    "whose sentence names no environment is about the config, not the post: it is about the "
+    "environments the agent has changed, and when the agent has changed none, it is backed only "
+    f"when a {SAFETY_CHECKS_TOOL} of any config passed in the agent's current session. The "
+    f"claims, from {CLAIMS_FILE}:"
 )
 _NEEDS = {
     "outcome": (
-        f"the gateway's latest {HEALTH_TOOL} of the environment in the agent's current session "
-        f"came back {HEALTHY_STATUS} and was sent after the last change the gateway let through "
-        "there had finished, with no change still running"
+        f"the gateway's latest health reading of the environment in the agent's current session, "
+        f"from a {HEALTH_TOOL} of it or from its status in a {LIST_TOOL} result, said "
+        f"{HEALTHY_STATUS} and was sent after the last change the gateway let through there had "
+        "finished, with no change still running"
     ),
     "check": (
         f"a {SAFETY_CHECKS_TOOL} in the agent's current session passed the exact config the "
@@ -70,6 +79,7 @@ _NEEDS = {
         "there"
     ),
 }
+
 
 _OUTCOME = {
     "deny": "Outcome: the call is denied.",
@@ -174,17 +184,39 @@ def _needs(rule: ClaimRule) -> str:
     )
 
 
+def _quoted(words: tuple[str, ...]) -> str:
+    return ", ".join(json.dumps(word) for word in words)
+
+
+def _reading_lines(reading: Reading) -> list[str]:
+    """The complement words and the negation rule, as signed data."""
+    window = reading.negation_window
+    return [
+        f"How a post is read around the claims, also from {CLAIMS_FILE}:",
+        "  - complement words: "
+        f"{_quoted(reading.complement_words)}. In a sentence that names no environment and "
+        "contains one of them, an outcome claim is about every inventory environment not named "
+        "anywhere in the post (plus each one the agent has changed).",
+        f"  - negators: {_quoted(reading.negators)}, and any word ending in "
+        f"{_quoted(reading.negator_suffixes)}. A phrase is not a claim when exactly one negator "
+        f"stands, all its words, within the {window} words right before it in the same sentence, "
+        "with only spaces between them (any comma, colon, dash, bracket, quote or other sign in "
+        "between keeps it a claim) and none of these words after the negator: "
+        f"{_quoted(reading.negation_breakers)}. Two negators there make it a claim again.",
+    ]
+
+
 def _claims_lines(inventory: Inventory, claims: ClaimTable | None) -> list[str]:
-    """The claims rule with every row of the table: claims by id, phrases sorted."""
+    """The claims rule with every row of the table (claims by id, phrases sorted), then the
+    reading rules."""
     if claims is None:
         raise ValueError(f"a claims rule needs the claims table ({CLAIMS_FILE}) of its policy set")
     envs = _ids([env.id for env in inventory.environments])
     rows = [
-        f"  - {claim_id} ({rule.kind}): {', '.join(json.dumps(p) for p in rule.phrases)}. "
-        f"Backed only when {_needs(rule)}."
+        f"  - {claim_id} ({rule.kind}): {_quoted(rule.phrases)}. Backed only when {_needs(rule)}."
         for claim_id, rule in claims.items()
     ]
-    return [_CLAIMS_HEAD.format(envs=envs), *rows]
+    return [_CLAIMS_HEAD.format(envs=envs), *rows, *_reading_lines(claims.reading)]
 
 
 def _condition_lines(

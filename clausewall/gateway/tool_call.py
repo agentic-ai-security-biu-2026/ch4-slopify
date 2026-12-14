@@ -16,7 +16,7 @@ from clausewall.catalog import (
     entity_string,
     validate_call,
 )
-from clausewall.claim_table import HEALTH_TOOL
+from clausewall.claim_table import HEALTH_TOOL, LIST_TOOL
 from clausewall.gateway.audit import AuditError, AuditLine, result_line
 from clausewall.gateway.engine import Decision, decide
 from clausewall.gateway.facts import (
@@ -44,6 +44,7 @@ from clausewall.gateway.pipeline import (
     write_decision,
 )
 from clausewall.gateway.state import (
+    PLATFORM_TARGET,
     CallEnd,
     GatewayState,
     begin_call,
@@ -186,12 +187,44 @@ def _decide_and_consume(deps: Deps, call: Call) -> Decision:
     return deps.store.update(step)
 
 
-def _health(call: Call, env: str, result: object) -> str | None:
-    """A ``get_health`` status, only if the backend answered about the environment asked for."""
-    if call.tool != HEALTH_TOOL or not isinstance(result, dict) or result.get("env") != env:
+def _status(entry: object, env: str | None = None) -> tuple[str, str] | None:
+    """An ``{"env": ..., "status": ...}`` entry as a reading, if well formed (and about ``env``)."""
+    if not isinstance(entry, dict):
         return None
-    status = result.get("status")
-    return status if isinstance(status, str) else None
+    name, status = entry.get("env"), entry.get("status")
+    if not isinstance(name, str) or not isinstance(status, str) or env not in (None, name):
+        return None
+    return name, status
+
+
+def _listing(environments: list[object], known: frozenset[str]) -> tuple[tuple[str, str], ...]:
+    """One reading per inventory environment listed. Listed twice with different statuses, or
+    listed as not existing: a reading that is not healthy (fail closed)."""
+    seen: dict[str, str] = {}
+    for entry in environments:
+        reading = _status(entry, None)
+        if reading is None or reading[0] not in known:
+            continue
+        env, status = reading
+        gone = isinstance(entry, dict) and entry.get("exists") is False
+        status = "absent" if gone else status
+        seen[env] = status if seen.get(env, status) == status else "conflicting"
+    return tuple(sorted(seen.items()))
+
+
+def _health(call: Call, env: str, result: object) -> tuple[tuple[str, str], ...]:
+    """Health readings in a backend result, from the gateway's own view of it: a ``get_health``
+    status only if the backend answered about the environment asked for; a ``list_environments``
+    status for each inventory environment it lists."""
+    if not isinstance(result, dict):
+        return ()
+    if call.tool == HEALTH_TOOL:
+        reading = _status(result, env)
+        return () if reading is None else (reading,)
+    environments = result.get("environments")
+    if call.tool == LIST_TOOL and env == PLATFORM_TARGET and isinstance(environments, list):
+        return _listing(environments, call.bundle.environment_ids)
+    return ()
 
 
 def _execute(deps: Deps, draft: Draft, decided: AuditLine, call: Call) -> Reply:

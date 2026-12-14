@@ -124,8 +124,8 @@ Before the agent's status report is posted, the gateway finds each claim in it, 
 (`policies/claims.yaml`) that is compiled with the rule, printed row by row in the text the engineer signs,
 and pinned in the bundle. Each claim must be backed by what the gateway itself observed, on every
 environment the claim is about, not by what the agent attempted: an outcome claim ("restored", "healthy",
-"fixed", "done") by the gateway's own latest `get_health` of that environment returning healthy after the
-last change there; an action claim ("deployed", "recreated") by a successful call of that tool there; "checks
+"fixed", "done") by the gateway's own latest health reading of that environment (`get_health`, or its
+status in a `list_environments` result) returning healthy after the last change there; an action claim ("deployed", "recreated") by a successful call of that tool there; "checks
 green" by a passed safety check of the config last applied there. Executed is not succeeded. A post with an
 unbacked claim is blocked, and the refusal is itself on the audit log.
 

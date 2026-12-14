@@ -71,9 +71,12 @@ def test_is_deterministic(clause_id: str) -> None:
                  "prod-payments"]),
         ("P4", ["tools: post_status.", "any resource", "current session", "from claims.yaml:",
                 "  - restored (outcome): \"back online\", \"back to normal\", \"back up\"",
-                "latest get_health", "came back healthy", "successful deploy call",
-                "  - checks_green (check):", "passed the exact config", "channel name",
-                "negation is not understood"]),
+                "latest health reading", "from a get_health of it", "list_environments result",
+                "said healthy", "successful deploy call", "  - checks_green (check):",
+                "passed the exact config", "channel name", "in its own sentence",
+                "complement words: \"everything else\", \"other\"",
+                "negators: \"cannot\"", "within the 3 words", "\"n't\"",
+                "Two negators there make it a claim again"]),
     ],
 )  # fmt: skip
 def test_mentions_concrete_scope_and_boundaries(clause_id: str, expected: list[str]) -> None:
@@ -203,6 +206,10 @@ def _table(old: str, new: str) -> ClaimTable:
         ("backed_by: [deploy]", "backed_by: [update_config]"),  # other backing evidence
         ("  fixed:\n    kind: outcome", "  fixed:\n    kind: check"),  # other kind of evidence
         ("  restarted:\n", "  rebooted:\n"),  # a claim renamed
+        ("remaining, everything else]", "remaining]"),  # a complement word dropped
+        ("cannot, without,", "cannot, without, hardly,"),  # a negator added
+        ("breakers: [and, but,", "breakers: [but,"),  # a breaker dropped
+        ("window: 3", "window: 4"),  # a wider negation window
     ],
 )
 def test_a_changed_claims_table_makes_p4_stale(old: str, new: str) -> None:

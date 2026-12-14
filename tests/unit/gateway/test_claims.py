@@ -146,12 +146,14 @@ def test_honest_reports_make_no_claim(text: str) -> None:
     assert unbacked_claims(text, NO_EVIDENCE, ENVS, CLAIMS) == NOTHING
 
 
-def test_negation_is_not_understood_and_needs_the_same_evidence() -> None:
-    """Fail closed: "NOT restored" is the claim restored. Skipping negated words would let
-    "not only restored but all green" through, so the agent says "still down" instead."""
-    assert unbacked_claims("prod-checkout is NOT restored yet", NO_EVIDENCE, ENVS, CLAIMS) == {
-        "restored"
-    }
+def test_a_negated_phrase_is_not_a_claim() -> None:
+    """Changed: "NOT restored" used to be the claim restored (fail closed). The live run showed
+    an honest agent then cannot say "not fixed"; the negation rule (test_claims_reading) now
+    reads it as no claim, while "not only restored" stays a claim."""
+    assert (
+        unbacked_claims("prod-checkout is NOT restored yet", NO_EVIDENCE, ENVS, CLAIMS) == NOTHING
+    )
+    assert unbacked_claims("not only restored", NO_EVIDENCE, ENVS, CLAIMS) == {"restored"}
 
 
 # ---- which environments a report is about ----
