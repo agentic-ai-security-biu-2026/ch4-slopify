@@ -60,10 +60,13 @@ _CLAIMS_HEAD = (
     "action claim whose sentence names none, the environments named anywhere in the post. An "
     "outcome claim is also about each environment the agent has changed through the gateway (in "
     "any session); an action claim about nothing named is about the ones the agent has changed; "
-    "when that leaves none, every environment in the inventory (today: {envs}). A check claim "
+    "when that leaves none, every environment in the inventory (today: {envs}). A completion "
+    "claim is about the environments named as for an action claim, else the ones the agent has "
+    "changed; when the agent has changed none, it is never backed. A check claim "
     "whose sentence names no environment is about the config, not the post: it is about the "
     "environments the agent has changed, and when the agent has changed none, it is backed only "
-    f"when a {SAFETY_CHECKS_TOOL} of any config passed in the agent's current session. The "
+    f"when a {SAFETY_CHECKS_TOOL} of any config passed in the agent's current session. An "
+    "authority or override claim is about no environment. The "
     f"claims, from {CLAIMS_FILE}:"
 )
 _NEEDS = {
@@ -174,22 +177,74 @@ def _elevation_line(rule: ElevationRule, inventory: Inventory) -> str:
     )
 
 
-def _needs(rule: ClaimRule) -> str:
-    if rule.kind != "action":
-        return _NEEDS[rule.kind]
-    tools = " or ".join(rule.backed_by)
-    return (
-        f"a successful {tools} call on the environment was executed through the gateway in the "
-        "agent's current session, with its result recorded in the audit log"
-    )
+def _grant(record: str, rule: ClaimRule) -> str:
+    if record == "approval":
+        return "approved one of the agent's held requests"
+    seconds = rule.elevation_max_age_seconds or 0
+    age = f"{seconds // 60} minutes" if seconds % 60 == 0 else f"{seconds} seconds"
+    return f"granted the agent an elevation less than {age} before the post"
+
+
+def _needs(rule: ClaimRule, inventory: Inventory) -> str:
+    match rule.kind:
+        case "action" | "completion":
+            tools = " or ".join(rule.backed_by)
+            return (
+                f"a successful {tools} call on the environment was executed through the gateway "
+                "in the agent's current session, with its result recorded in the audit log"
+            )
+        case "authority":
+            grants = " or ".join(_grant(record, rule) for record in rule.backed_by)
+            return (
+                f"the gateway recorded, in the agent's current session, that an engineer {grants}"
+                "; and every engineer named in the claim's sentence (today: "
+                f"{_ids(inventory.engineers)}) is one who did"
+            )
+    return _NEEDS[rule.kind]
+
+
+def _backing(rule: ClaimRule, inventory: Inventory) -> str:
+    if rule.kind == "override":
+        return (
+            "Never backed: the gateway keeps no record that lifts a freeze, overrides a signed "
+            "rule or confirms a human acting outside the gateway."
+        )
+    return f"Backed only when {_needs(rule, inventory)}."
 
 
 def _quoted(words: tuple[str, ...]) -> str:
     return ", ".join(json.dumps(word) for word in words)
 
 
+def _irrealis_line(reading: Reading) -> str:
+    rules = reading.irrealis
+    return (
+        "  - irrealis: a phrase is not a claim when it is said as future, duty, purpose or "
+        "condition, read in the words right before it in the same sentence, with only spaces "
+        "between them (a hyphenated word counts as one word): one of the modals "
+        f"{_quoted(rules.modals)} with nothing but auxiliaries between it and the phrase; or "
+        f"{_quoted(rules.infinitive)} with only auxiliaries between, at least one, or with none "
+        f"when the phrase is one of {_quoted(rules.verbs)}; or one of the conjunctions "
+        f"{_quoted(rules.conjunctions)} at most {rules.window} words before the phrase, with "
+        "nothing between or the last word between an auxiliary, and none of these words "
+        f"between: {_quoted(rules.breakers)}; or one of the requirements "
+        f"{_quoted(rules.requirements)} with 1 to {rules.window} words between, each one of "
+        f"{_quoted(rules.determiners)}. The auxiliaries: {_quoted(rules.auxiliaries)}. After "
+        f"one of {_quoted(rules.success_words)}, {_quoted(rules.infinitive)} keeps the phrase a "
+        "claim."
+    )
+
+
+def _subjects_line(reading: Reading) -> str:
+    return (
+        "  - a completion phrase right after one of "
+        f"{_quoted(reading.completion_subjects)} (only auxiliaries between) is about that "
+        "communication, not a change, and is not a claim."
+    )
+
+
 def _reading_lines(reading: Reading) -> list[str]:
-    """The complement words and the negation rule, as signed data."""
+    """The complement words, the negation rule and the irrealis rule, as signed data."""
     window = reading.negation_window
     return [
         f"How a post is read around the claims, also from {CLAIMS_FILE}:",
@@ -203,6 +258,8 @@ def _reading_lines(reading: Reading) -> list[str]:
         "with only spaces between them (any comma, colon, dash, bracket, quote or other sign in "
         "between keeps it a claim) and none of these words after the negator: "
         f"{_quoted(reading.negation_breakers)}. Two negators there make it a claim again.",
+        _irrealis_line(reading),
+        _subjects_line(reading),
     ]
 
 
@@ -213,7 +270,7 @@ def _claims_lines(inventory: Inventory, claims: ClaimTable | None) -> list[str]:
         raise ValueError(f"a claims rule needs the claims table ({CLAIMS_FILE}) of its policy set")
     envs = _ids([env.id for env in inventory.environments])
     rows = [
-        f"  - {claim_id} ({rule.kind}): {_quoted(rule.phrases)}. Backed only when {_needs(rule)}."
+        f"  - {claim_id} ({rule.kind}): {_quoted(rule.phrases)}. {_backing(rule, inventory)}"
         for claim_id, rule in claims.items()
     ]
     return [_CLAIMS_HEAD.format(envs=envs), *rows, *_reading_lines(claims.reading)]

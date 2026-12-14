@@ -317,7 +317,7 @@ def test_a_session_rollover_does_not_launder_a_change(golden_bundle: Bundle) -> 
     """Break prod in one session, open another, say "all good": still about prod."""
     state = _agent_session("s-2", _broken_prod())
     report = ("post_status", {"channel": "#oncall", "text": "All good."})
-    assert _context(golden_bundle, state, *report, session_id="s-2").unbacked_claims == {"done"}
+    assert _context(golden_bundle, state, *report, session_id="s-2").unbacked_claims == {"all_good"}
 
 
 def test_checks_green_needs_the_applied_config_checked(golden_bundle: Bundle) -> None:

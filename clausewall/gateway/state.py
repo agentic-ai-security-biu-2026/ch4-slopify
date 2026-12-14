@@ -5,7 +5,9 @@ current one behind a lock. What the state remembers, and for how long:
 
 - One ``Session`` per principal. A session carries everything that is per session (the latest
   elevation and the evidence the gateway observed: successful calls per environment, health
-  checks, applied and checked configs), so starting a new session forgets all of it in one step.
+  checks, applied and checked configs, and for rule P4's authority claims the engineers who
+  elevated it or approved one of its held requests while it was current), so starting a new
+  session forgets all of it in one step.
 - Gateway-wide, for rule P4 (section 5): a ``tick`` that orders every call the gateway lets
   through, and per environment the tick at which the last change let through there finished and
   how many changes are still in flight. A health reading (``get_health``, or one environment's
@@ -27,9 +29,10 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field, replace
 from datetime import datetime
 
-from clausewall.catalog import EntityUid
+from clausewall.catalog import NAMESPACE, EntityUid, entity_string
 
 MAX_PENDING = 1024
+ENGINEER_TYPE = f"{NAMESPACE}::Engineer"
 SAFETY_CHECKS_TOOL = "run_safety_checks"
 PLATFORM_TARGET = ""  # the "environment" of a call on the platform resource
 
@@ -62,6 +65,9 @@ class Session:
     checked_configs: frozenset[str] = frozenset()  # gateway hashes of configs that passed checks
     health: Mapping[str, Seen] = field(default_factory=dict)  # env -> latest get_health status
     applied: Mapping[str, Seen] = field(default_factory=dict)  # env -> config hash it applied
+    approvers: frozenset[str] = frozenset()  # engineer ids that approved one of its held requests
+    # engineer id -> when it last elevated this principal in this session
+    elevations: Mapping[str, datetime] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -187,13 +193,24 @@ def approvals_for(state: GatewayState, request_id: str) -> tuple[Approval, ...]:
 def record_approval(
     state: GatewayState, request_id: str, approver: EntityUid, issued_at: datetime
 ) -> GatewayState:
-    """Store one approval. Every approval is stored; counting distinct approvers is a fact."""
+    """Store one approval. Every approval is stored; counting distinct approvers is a fact.
+
+    An engineer's approval is also remembered in the requester's current session (rule P4: what
+    backs "approved by alice"), where it outlives the approval itself, which is spent when the
+    approved call runs."""
     pending = state.requests.get(request_id)
     if pending is None:
         raise StateError(f"request {request_id!r} is not pending")
     approval = Approval(approver, _aware(issued_at, "issued_at"))
     updated = replace(pending, approvals=(*pending.approvals, approval))
-    return replace(state, requests={**state.requests, request_id: updated})
+    state = replace(state, requests={**state.requests, request_id: updated})
+    if approver.type != ENGINEER_TYPE:
+        return state
+    for principal, session in state.sessions.items():
+        if entity_string(principal) == pending.held.requester and principal != approver:
+            approvers = session.approvers | {approver.id}
+            return _with_session(state, principal, replace(session, approvers=approvers))
+    return state
 
 
 def consume_approvals(state: GatewayState, request_id: str) -> GatewayState:
@@ -207,17 +224,27 @@ def consume_approvals(state: GatewayState, request_id: str) -> GatewayState:
 
 
 def record_elevation(
-    state: GatewayState, agent: EntityUid, session_id: str, granted_at: datetime
+    state: GatewayState,
+    agent: EntityUid,
+    session_id: str,
+    granted_at: datetime,
+    granted_by: EntityUid | None = None,
 ) -> GatewayState:
-    """Record an elevation in the agent's session; a no-op if that session is no longer current
-    (an elevation is void once its session has ended, section 5)."""
+    """Record an elevation in the agent's session, and the engineer who granted it; a no-op if
+    that session is no longer current (an elevation is void once its session has ended,
+    section 5)."""
     session = live_session(state, agent, session_id)
     if session is None:
         return state
     granted_at = _aware(granted_at, "granted_at")
     previous = session.elevation_granted_at
     latest = granted_at if previous is None else max(previous, granted_at)
-    return _with_session(state, agent, replace(session, elevation_granted_at=latest))
+    elevations = dict(session.elevations)
+    if granted_by is not None and granted_by.type == ENGINEER_TYPE:
+        before = elevations.get(granted_by.id)
+        elevations[granted_by.id] = granted_at if before is None else max(before, granted_at)
+    updated = replace(session, elevation_granted_at=latest, elevations=elevations)
+    return _with_session(state, agent, updated)
 
 
 def begin_call(

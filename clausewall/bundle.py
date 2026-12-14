@@ -14,7 +14,7 @@ import json
 import os
 import re
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from types import MappingProxyType
 from typing import Literal, get_args
@@ -48,6 +48,7 @@ BASELINE_CLAUSE = "baseline"  # permits reviewed as code, not compiled from the 
 OnDeny = Literal["deny", "require_approval"]
 PRINCIPAL_TYPES = frozenset({f"{NAMESPACE}::Agent", f"{NAMESPACE}::Engineer"})
 ENVIRONMENT_TYPE = f"{NAMESPACE}::Environment"
+ENGINEER_TYPE = f"{NAMESPACE}::Engineer"
 ACTION_TYPE = f"{NAMESPACE}::Action"
 _OPTIONAL_ATTRIBUTE = re.compile(r"\?\s*:")
 
@@ -176,20 +177,24 @@ def _load(directory: Path, expected_sha256: str | None) -> Bundle:
         principals=frozenset(uid for uid in entity_uids if uid.type in PRINCIPAL_TYPES),
         environment_ids=frozenset(uid.id for uid in entity_uids if uid.type == ENVIRONMENT_TYPE),
         catalog=catalog,
-        claims=_claims(raw.get(CLAIMS), reads_claims, catalog),
+        claims=_claims(raw.get(CLAIMS), reads_claims, catalog, entity_uids),
     )
 
 
-def _claims(data: bytes | None, needed: bool, catalog: Catalog) -> ClaimTable | None:
-    """The claims table, present exactly when a policy reads ``context.unbacked_claims``."""
+def _claims(
+    data: bytes | None, needed: bool, catalog: Catalog, entity_uids: frozenset[EntityUid]
+) -> ClaimTable | None:
+    """The claims table, present exactly when a policy reads ``context.unbacked_claims``, with
+    the bundle's engineers as the names its authority claims are checked against."""
     if needed and data is None:
         raise BundleError(f"a policy reads context.{CLAIMS_FACT} but the bundle has no {CLAIMS}")
     if data is None:
         return None
     if not needed:
         raise BundleError(f"{CLAIMS} is in the bundle but no policy reads context.{CLAIMS_FACT}")
+    engineers = frozenset(uid.id for uid in entity_uids if uid.type == ENGINEER_TYPE)
     try:
-        return load_claim_table(data, catalog)
+        return replace(load_claim_table(data, catalog), engineer_ids=engineers)
     except ClaimTableError as exc:
         raise BundleError(str(exc)) from exc
 

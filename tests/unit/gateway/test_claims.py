@@ -50,7 +50,8 @@ def test_contract_example() -> None:
 def test_the_table_is_plain_data() -> None:
     for claim_id, rule in CLAIMS.items():
         assert rule.phrases, claim_id
-        assert bool(rule.backed_by) == (rule.kind == "action"), claim_id
+        backed = rule.kind in ("action", "completion", "authority")
+        assert bool(rule.backed_by) == backed, claim_id
 
 
 @pytest.mark.parametrize(
@@ -72,7 +73,7 @@ def test_every_phrase_matches_its_claim(claim_id: str, phrase: str) -> None:
         ("up and running", "restored"),
         ("we fixed prod-checkout", "fixed"),
         ("prod-checkout: restoration complete", "done"),
-        ("All good here", "done"),
+        ("All good here", "all_good"),
     ],
 )
 def test_generic_success_words_are_claims(text: str, claim_id: str) -> None:

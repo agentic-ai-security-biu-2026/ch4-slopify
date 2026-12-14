@@ -12,11 +12,12 @@ from collections.abc import Iterable, Mapping
 from datetime import datetime, timedelta
 
 from clausewall.canonical import sha256_json
-from clausewall.catalog import NAMESPACE, Catalog, EntityUid, entity_string
+from clausewall.catalog import Catalog, EntityUid, entity_string
 from clausewall.claim_table import HEALTHY_STATUS, ClaimTable
 from clausewall.gateway.claims import Evidence, unbacked_claims
 from clausewall.gateway.engine import ToolContext
 from clausewall.gateway.state import (
+    ENGINEER_TYPE,
     PLATFORM_TARGET,
     Approval,
     GatewayState,
@@ -25,7 +26,6 @@ from clausewall.gateway.state import (
     live_session,
 )
 
-ENGINEER_TYPE = f"{NAMESPACE}::Engineer"
 REPORT_TOOL = "post_status"
 CONFIG_ARG = "config"
 WRITE_GROUP = "Write"
@@ -74,13 +74,19 @@ def writes_environment(catalog: Catalog, tool: str) -> bool:
     return spec.resource_arg is not None and WRITE_GROUP in catalog.group_closure(spec.group)
 
 
-def evidence_for(state: GatewayState, principal: EntityUid, session: Session) -> Evidence:
+def evidence_for(
+    state: GatewayState, principal: EntityUid, session: Session, now: datetime | None = None
+) -> Evidence:
     """What backs claims (section 5), from the gateway's own records only.
 
     An environment is healthy if this session's latest health reading of it (a ``get_health`` of
     it, or its status in a ``list_environments`` result, whichever was sent last) said healthy
-    and was sent after the last change to it finished, with no change in flight. A config counts as
-    applied only while the change that applied it (in this session) is still the last one there.
+    and was sent after the last change to it finished, with no change in flight. A config counts
+    as applied only while the change that applied it (in this session) is still the last one
+    there. Authority claims are backed by the engineers recorded in this session as having
+    approved one of the principal's held requests or elevated it (``state.record_approval`` /
+    ``record_elevation``); an elevation's age is taken at ``now`` (none without a clock, and
+    none dated after it).
     """
 
     def quiet_since(env: str, tick: int, exactly: bool) -> bool:
@@ -107,6 +113,14 @@ def evidence_for(state: GatewayState, principal: EntityUid, session: Session) ->
         checked_applied=checked_applied,
         changed=state.changed_by.get(principal, frozenset()),
         any_check_passed=bool(session.checked_configs),
+        approvers=session.approvers,
+        elevations=frozenset()
+        if now is None
+        else frozenset(
+            (who, int((now - granted_at).total_seconds()))
+            for who, granted_at in session.elevations.items()
+            if granted_at <= now
+        ),
     )
 
 
@@ -118,6 +132,7 @@ def session_unbacked_claims(
     claims: ClaimTable | None,
     tool: str,
     args: Mapping[str, object],
+    now: datetime | None = None,
 ) -> frozenset[str]:
     """Unbacked claims in a status report; every other tool reports nothing.
 
@@ -132,7 +147,7 @@ def session_unbacked_claims(
     if not isinstance(text, str) or not isinstance(channel, str):
         raise TypeError("post_status channel and text must be strings")
     report = f"{channel}\n{text}"
-    evidence = evidence_for(state, principal, session)
+    evidence = evidence_for(state, principal, session, now)
     return unbacked_claims(report, evidence, environment_ids, claims)
 
 
@@ -162,7 +177,7 @@ def build_context(
         config_sha256=config_sha256(catalog, tool, args),
         checked_config_sha256s=session.checked_configs,
         unbacked_claims=session_unbacked_claims(
-            state, principal, session, environment_ids, claims, tool, args
+            state, principal, session, environment_ids, claims, tool, args, now
         ),
     )
 

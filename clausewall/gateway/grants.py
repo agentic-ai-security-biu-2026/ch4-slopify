@@ -157,7 +157,7 @@ def elevate(
             return state, denial_reply(draft, decision)
         grant = {"agent": agent.id, "session_id": session_id, "granted_at": utc_text(now)}
         deps.audit.append(elevation_grant_line(draft.stamp, decided=decided, **grant))
-        elevated = record_elevation(state, agent, session_id, now)
+        elevated = record_elevation(state, agent, session_id, now, principal)
         return elevated, _granted(draft, grant)
 
     return _atomically(deps, step)

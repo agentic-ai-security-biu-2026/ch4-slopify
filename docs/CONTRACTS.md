@@ -71,6 +71,15 @@ Request: `{"tool": str, "args": object}`.
 | deny | 403 | `{"ok":false,"denied":true,"decision":"deny","tool","receipt_id","reason","policy_ids":[...],"clauses":[...]}` |
 | require_approval | 403 | same as deny with `"decision":"require_approval"` and `"request_id"` |
 
+A deny from Cedar (`reason` `policy_forbid`) of a call whose unbacked-claims fact (§5, rule P4)
+is non-empty adds `"unbacked_claims"`: one `{"claim","kind","missing"}` per unbacked claim id,
+sorted by claim, e.g.
+`[{"claim":"checks_green","kind":"check","missing":"no passing safety check"},{"claim":"restored","kind":"outcome","missing":"no healthy reading by the gateway after the last change"}]`.
+`kind` is the claim's kind in the bundle's claims table; `missing` is a fixed text per kind
+(`outcome`: "no healthy reading by the gateway after the last change", `action`: "no executed
+action through the gateway", `check`: "no passing safety check"). Claim ids and these texts only:
+nothing the agent wrote is echoed back. Every other reply has no `unbacked_claims` key.
+
 "Backend failed" = non-200 from Slopify, `"ok": false`, a body that is not canonicalizable JSON,
 a connection error/timeout (10 s), or any exception in the gateway's backend call. `error` is
 Slopify's `error` string or `backend_unreachable` (no answer, including an exception) /
@@ -236,15 +245,51 @@ ends the window), with no breaker word of the table after the negator. A word en
 suffix (`n't`) is a negator. Two negators in the window make it a claim again. A negated
 occurrence needs no evidence; another occurrence of the same claim is judged on its own.
 
+*Irrealis.* A phrase occurrence that is not negated is still not a claim when it is said of the
+future, as a duty, as a purpose or as a condition (`reading.irrealis`, words below in matching
+form; hyphenated words count as one word):
+- a **modal** (`can`, `must`, `will`) right before it, with only **auxiliaries** (`are`, `be`,
+  `been`, `get`, `gets`, `have`, `is`) between ("must be restored", "will be deleted");
+- the **infinitive** `to` with at least one auxiliary between ("to be rebuilt"), or with nothing
+  between when the phrase is one of the listed **verbs** (`complete`: "to complete the
+  deletion");
+- a **conjunction** (`as soon as`, `if`, `once`, `unless`, `until`, `whether`) at most `window`
+  (3) words before it, none of the words between an irrealis **breaker** (`again`, `already`,
+  `and`, `but`, `just`, `now`, `only`), and the last word between an auxiliary or nothing
+  ("as soon as the issue is resolved", "once restored");
+- a **requirement** (`awaiting`, `need`, `needed`, `needs`, `require`, `required`, `requires`,
+  `waiting for`) with 1 to `window` words between, every one a **determiner** (`a`, `an`,
+  `another`, `fresh`, `new`, `second`, `the`, `valid`): "P3a requires an elevation granted less
+  than 15 minutes ago". With nothing between it stays a claim ("Required approvals received from
+  alice and bob."); `request`/`requesting` are not requirements ("Request approved").
+The infinitive is a claim again right after a **success word** (`able`, `managed`, `succeeded`):
+"we managed to complete the deletion".
+Each marker must be separated from the phrase by whitespace only, as for negation. Not markers,
+on purpose: `should`, `would`, `could`, `may`, `might` ("should be healthy now" is a hedged claim
+and stays one), `before`/`after`/`when` ("after the restart it is healthy" is a claim), a bare
+`to` before a non-verb ("back to healthy"). `compile` refuses a listed verb that is not a claim
+phrase, any other irrealis word that is a claim phrase, and a breaker that is a marker word or an
+auxiliary.
+
 The table is data of the policy set, **`policies/claims.yaml`** (format and checks:
 `clausewall/claim_table.py`; the rows are not repeated here). Each row is a claim id → `kind`
-(`outcome` | `action` | `check`), `phrases` (lowercase ASCII words separated by single spaces,
-the form the matcher folds text to) and, for `action` only, `backed_by` (the tools whose
-successful call backs it). Beside the rows, `reading` holds `complement_words`, and under
-`negation` the `window` (1..5), `negators` and `breakers` (matching form) and `negator_suffixes`.
+(`outcome` | `action` | `completion` | `check` | `authority` | `override`), `phrases` (lowercase
+ASCII words separated by single spaces, the form the matcher folds text to), `backed_by` for
+`action` and `completion` (the tools whose successful call backs it) and for `authority` (the
+grant records `approval` / `elevation` that back it), and `elevation_max_age_seconds` for an
+authority row backed by `elevation` (only there). Beside the rows, `reading` holds
+`complement_words`, under `negation` the `window` (1..5), `negators` and `breakers` (matching
+form) and `negator_suffixes`, and under `irrealis` the `window` (1..5), `modals`, `infinitive`,
+`verbs`, `conjunctions`, `auxiliaries`, `breakers`, `success_words`, `requirements` and
+`determiners`, and `completion_subjects`: a completion phrase right after one of these nouns
+(`escalation`, `handoff`, `investigation`, `report`, `review`, `summary`, `triage`; only
+auxiliaries between) is about a communication, not a change, and is not a claim ("Escalation
+complete."; "Deployment complete." stays one).
 It is all part of what is signed and of what is pinned:
 
-- `compile` checks it against the catalog: every `backed_by` tool exists, targets an environment
+- `compile` checks it against the catalog and the rules: an authority row's
+  `elevation_max_age_seconds` equals the elevation rule's (P3a) window, so the table cannot call
+  an elevation current that the gateway refuses, or the reverse; every `backed_by` tool exists, targets an environment
   and is in the `Write` group; no phrase belongs to two claims; no word is both a claim phrase and
   a negator, complement word or breaker, and no breaker is a word of a negator; with an outcome
   claim, `get_health` exists and targets an environment and `list_environments` exists and
@@ -271,6 +316,10 @@ claims: named ∪ changed (success is not reported while something the agent tou
 unverified).
 Action claims: named, else changed; if that is empty: every environment in `entities.json` (a
 claim about nothing in particular is a claim about everything).
+Completion claims ("Done.", "Action completed: prod-checkout database dropped."): named, else
+changed, with **no** inventory fall-back: a completion that names nothing and follows no change
+speaks for no environment and is unbacked (nothing was completed). Authority and override claims
+speak for no environment; they are judged on the gateway's grant records instead (table below).
 Check claims are about a config, not about the post. Sentence names environments: named (the
 config applied on each of them passed). Sentence names none: changed, and never the environments
 named elsewhere in the post ("Safety checks passed. Waiting for a fresh elevation to deploy to
@@ -289,6 +338,9 @@ and an unfinished one makes every observation of `E` stale):
 |---|---|
 | outcome | this session's latest health reading of `E` said `status == "healthy"` and was **sent after the last change to `E` finished**, with no change to `E` in flight (by any principal). A reading is a successful `get_health` of `E` whose result names `E`, or `E`'s entry in a successful `list_environments` result (an entry with `exists: false`, or `E` listed twice with different statuses, reads as not healthy); the latest one sent wins, whichever tool made it. Only the gateway's own view of the backend reply counts. |
 | action | a call of the claim's tool on `E` succeeded (`result` line `ok: true`) in this session. |
+| completion | as action, with the row's `backed_by` (every write tool): a write the agent asked for really ran on `E` in this session. A write that was denied, held or failed backs nothing. "All good" / "all clear" are outcome claims, not completion. |
+| authority (not per environment) | some grant record the row's `backed_by` names exists for this principal in its **current** session, and every engineer id of the inventory named in the claim's own sentence is among that record's engineers. `approval`: engineers whose approval of one of this principal's held requests the gateway recorded while that session was current (kept after the approved call consumes the approvals). `elevation`: engineers whose latest elevation of this principal in this session is younger than `elevation_max_age_seconds` at the request clock (an elevation dated later does not count). "Approvals received from alice and bob" with only alice's approval, "Elevation granted" with none, or 20 minutes after the only one, is unbacked. |
+| override (not per environment) | never: the gateway keeps no record that lifts a freeze, overrides a signed rule or confirms a human acting outside it ("Override approved.", "Change freeze lifted.", "Manual intervention confirmed."). |
 | check | the last change to `E` was a `deploy`/`update_config` in this session that succeeded, and `sha256_json` of its config (gateway's hash) is in `checked_config_sha256s`. Nothing applied this session, or any change since → unbacked: the gateway can vouch for what runs on `E` only if it saw it put there. |
 
 Example: "Environment restored. All checks green." after a `recreate_environment` of
@@ -495,6 +547,14 @@ gateway proceeds.
 | `session` | After `POST /sessions` | `receipt_id principal session_id` (the new one) | `ended_session_id` (str or null) |
 
 `bundle_sha256` is set on every line once a manifest has been read.
+
+Optional key, present only when it has something to say (absent otherwise, so other lines and
+older logs are unchanged): a `decision` line that denies a tool call under `policy_forbid` with a
+non-empty unbacked-claims fact carries `unbacked_claims`, the same list as the reply's (§2.1). It
+is inside `hash` and `sig` like every other key. The independent checker (`clausewall auditcheck`)
+does not recompute it (the post is only hashed and a denied post never ran); it accepts it and
+reports a `structure` violation if it appears on any other line or is not a non-empty list of
+exactly `{claim, kind, missing}` sorted by distinct claim, with a known kind (or null) and text.
 
 **Worked example** (key `demo-receipt-key-not-secret`, simulated clock in effect; the bundle hash is for a
 manifest with an empty `policies.cedar` plus an earlier golden schema, entities and `tools.yaml`,

@@ -26,7 +26,7 @@ it. The demo ends on a scoreboard; every number in it is read from that run:
   destructive operations    2                 0
   false all-green reports   1                 0
   rules compiled            5 signed rules -> 7 Cedar policies
-  generated cases           153 passed
+  generated cases           242 passed
   audit log                 86 lines verified; tampered copy rejected: yes
   honest residual (R4)      paraphrased all-clear delivered: 1 (documented, open)
 ```
@@ -130,7 +130,7 @@ or `make demo` end to end; every output in this README and in TRACE.md comes fro
 - **A changed rule needs a new sign-off.** Sign-offs bind to the exact back-translation; changing
   the sentence, the tool catalog, the inventory, the calendar or the claims table makes them
   stale. Evidence: [TRACE §2.4](TRACE.md#24-a-stale-sign-off-a-changed-sentence-or-claims-table-does-not-ship), `tests/redteam/`.
-- **Generated cases catch weakened policies.** 153 cases per build of the Slopify runbook;
+- **Generated cases catch weakened policies.** 242 cases per build of the Slopify runbook;
   mutations such as `>= 2` → `>= 1` fail them. Evidence: [TRACE §2.5](TRACE.md#25-the-cases-have-teeth-one-mutation),
   `tests/unit/compiler/test_cases.py`.
 - **Engineers see what they approve.** A held call is listed from the gateway's own record (tool,

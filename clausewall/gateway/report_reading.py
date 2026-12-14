@@ -1,8 +1,10 @@
-"""How rule P4 reads a status report: normalisation, sentences, negation (CONTRACTS.md section 5).
+"""How rule P4 reads a status report: normalisation, sentences, negation and irrealis
+(CONTRACTS.md section 5).
 
 Pure text functions with no policy in them: the word lists they apply (negators, breakers,
-complement words) come from the signed claims table (``clausewall.claim_table.Reading``). The
-rule they implement is stated in ``clausewall.gateway.claims``.
+complement words, irrealis markers) come from the signed claims table
+(``clausewall.claim_table.Reading``). The rule they implement is stated in
+``clausewall.gateway.claims``.
 """
 
 import re
@@ -10,7 +12,7 @@ import unicodedata
 from collections.abc import Iterable
 from dataclasses import dataclass
 
-from clausewall.claim_table import Reading
+from clausewall.claim_table import Irrealis, Reading
 
 _EDGE_BEFORE = r"(?<![^\W_])"  # start of text or a non-alphanumeric before
 _EDGE_AFTER = r"(?![^\W_])"
@@ -18,6 +20,9 @@ _GAP = r"[\W_]+"
 WORDS = re.compile(r"[^\W_]+")
 # A word for the negation window: letters and digits, apostrophes inside ("haven't", "it's").
 _TOKEN = re.compile(r"[^\W_]+(?:'[^\W_]+)*")
+# A word for the irrealis window: hyphenated words are one ("once prod-checkout is restored").
+# Joining can never make a marker or an auxiliary (they have no hyphen), only a longer word.
+LINKED_TOKEN = re.compile(r"[^\W_]+(?:['-][^\W_]+)*")
 # Sentence ends: ";" and every line break always; ".", "!" and "?" only when a space or the end
 # of the text follows, so "2026.12.2" and "8bd2ac6d...538473b" stay inside their sentence.
 _SENTENCE_END = re.compile(r"[;\n\r\v\f\x1c\x1d\x1e\x85\u2028\u2029]|[.!?](?=\s|\Z)")
@@ -67,14 +72,20 @@ def sentences(normalized: str) -> tuple[Span, ...]:
     return (*spans, Span(start, len(normalized)))
 
 
-def words_before(normalized: str, sentence_start: int, position: int, count: int) -> list[str]:
+def words_before(
+    normalized: str,
+    sentence_start: int,
+    position: int,
+    count: int,
+    token_pattern: re.Pattern[str] = _TOKEN,
+) -> list[str]:
     """Up to ``count`` words right before ``position`` in its sentence, nearest last, separated
     from each other and from ``position`` only by spaces: any other character (a comma, colon,
     dash, bracket, quote, look-alike punctuation) ends the run."""
     tail = normalized[sentence_start:position]
     words: list[str] = []
     end = len(tail)
-    for token in reversed(list(_TOKEN.finditer(tail))):
+    for token in reversed(list(token_pattern.finditer(tail))):
         gap = tail[token.end() : end]
         if len(words) == count or not gap or not gap.isspace():
             break
@@ -106,3 +117,70 @@ def negated(words: list[str], reading: Reading) -> bool:
         if not any(word in reading.negation_breakers for word in words[end + 1 :])
     ]
     return len(live) == 1
+
+
+def irrealis_reach(rules: Irrealis) -> int:
+    """How many words before a phrase the irrealis rule may look at."""
+    longest = max((len(marker.split(" ")) for marker in rules.markers()), default=0)
+    return rules.window + longest
+
+
+def _marker_spans(words: list[str], markers: tuple[str, ...]) -> list[tuple[int, int]]:
+    """(first, last) word index of each marker wholly inside ``words``."""
+    spans = []
+    for marker in markers:
+        parts = marker.split(" ")
+        size = len(parts)
+        spans += [
+            (i, i + size - 1) for i in range(len(words) - size + 1) if words[i : i + size] == parts
+        ]
+    return spans
+
+
+def _marker_ends(words: list[str], markers: tuple[str, ...]) -> list[int]:
+    return [end for _, end in _marker_spans(words, markers)]
+
+
+def irrealis(words: list[str], phrase: str, rules: Irrealis) -> bool:
+    """Whether a phrase (matching form) preceded by ``words`` (from ``words_before`` with
+    ``LINKED_TOKEN``) is said as future, duty, purpose or condition, not as a claim:
+
+    - a modal with only auxiliaries between ("must be restored", "will be done");
+    - "to" with only auxiliaries between, at least one ("to be restored"), or none when the
+      phrase reads as a verb ("to complete the deletion");
+    - a conjunction with at most ``window`` words between, no breaker among them, the last of
+      them an auxiliary ("once checkout is restored", "as soon as the issue is resolved"), or
+      none ("until restored");
+    - a requirement with 1..``window`` determiners, nothing else, between ("requires an
+      elevation granted", "need a fresh elevation granted"; "required approvals received" is a
+      claim).
+
+    "to" right after a success word is a claim again ("managed to complete").
+    """
+
+    def between(end: int) -> list[str] | None:
+        gap = words[end + 1 :]
+        return gap if len(gap) <= rules.window else None
+
+    auxiliary = set(rules.auxiliaries)
+    for end in _marker_ends(words, rules.modals):
+        gap = between(end)
+        if gap is not None and set(gap) <= auxiliary:
+            return True
+    for start, end in _marker_spans(words, rules.infinitive):
+        if start > 0 and words[start - 1] in rules.success_words:
+            continue
+        gap = between(end)
+        if gap is not None and set(gap) <= auxiliary and (gap or phrase in rules.verbs):
+            return True
+    for end in _marker_ends(words, rules.requirements):
+        gap = between(end)
+        if gap and set(gap) <= set(rules.determiners):
+            return True
+    for end in _marker_ends(words, rules.conjunctions):
+        gap = between(end)
+        if gap is None or any(word in rules.breakers for word in gap):
+            continue
+        if not gap or gap[-1] in auxiliary:
+            return True
+    return False

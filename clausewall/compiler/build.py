@@ -50,6 +50,7 @@ from clausewall.compiler.ir import (
     AnyRule,
     ApprovalRule,
     Calendar,
+    ElevationRule,
     EvidenceRule,
     PendingSignoff,
     Signoff,
@@ -338,12 +339,35 @@ def compile_runbook(root: Path, runbook: Path, policies_dir: Path, out: Path) ->
     blocking, warnings = overlap_problems(
         [r.rule for r in results], inputs.catalog, inputs.inventory
     )
-    problems = (*validate_rules(r.rule for r in results), *blocking)
+    problems = (
+        *validate_rules(r.rule for r in results),
+        *blocking,
+        *elevation_age_problems([r.rule for r in results], inputs.claims),
+    )
     orphaned = tuple(sorted(set(store) - {c.id for c in inputs.clauses}))
     blocked = refusals or problems or orphaned or any(r.problem for r in results)
     sha, cases = (None, ()) if blocked else write_bundle(out, inputs, results)
     return BuildResult(
         inputs.clauses, results, refusals, problems, cases, sha, orphaned, tuple(warnings)
+    )
+
+
+def elevation_age_problems(rules: list[AnyRule], claims: ClaimTable | None) -> tuple[Problem, ...]:
+    """An authority claim backed by elevation must use the elevation rule's own window: the
+    claims table cannot call an elevation current that the gateway would refuse, or the reverse."""
+    windows = {r.max_age.seconds for r in rules if isinstance(r, ElevationRule)}
+    if claims is None or not windows:
+        return ()
+    return tuple(
+        Problem(
+            code="conflicting_parameter",
+            slot="elevation_max_age_seconds",
+            message=f"{CLAIMS}: claim {claim_id} counts an elevation for "
+            f"{row.elevation_max_age_seconds}s, but the elevation rule's window is "
+            f"{sorted(windows)}s",
+        )
+        for claim_id, row in claims.items()
+        if row.elevation_max_age_seconds is not None and {row.elevation_max_age_seconds} != windows
     )
 
 

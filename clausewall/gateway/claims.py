@@ -1,7 +1,7 @@
 r"""Rule P4: which claims a status report makes, about which environments, and whether the
 gateway's own observations back them (docs/CONTRACTS.md section 5). The table and the reading
-rules (complement words, negation) are data of the policy set, read from the verified bundle
-(``clausewall.claim_table``); the observations are an ``Evidence`` value built by
+rules (complement words, negation, irrealis) are data of the policy set, read from the verified
+bundle (``clausewall.claim_table``); the observations are an ``Evidence`` value built by
 ``facts.evidence_for``; the text functions are in ``report_reading``.
 
 Matching: the text is NFKC-normalised (full-width letters and punctuation, ligatures), stripped
@@ -28,6 +28,14 @@ restored", "no issues but restored" are claims), and no second negator there ("n
 is a claim). A negated occurrence needs no evidence; another occurrence of the same claim is
 judged on its own.
 
+Irrealis (``report_reading.irrealis``): an occurrence that is not negated is not a claim either
+when it is said of the future, as a duty, a purpose or a condition: a modal ("will", "must",
+"can") with only auxiliaries between ("must be restored"); "to" with an auxiliary between ("to be
+rebuilt"), or right before a listed verb ("to complete the deletion"); a conjunction ("as soon
+as", "if", "once", "unless", "until", "whether") at most ``window`` words before, with no
+irrealis breaker ("again", "now", "and", ...) between and an auxiliary or nothing right before
+the phrase ("once checkout is restored"). Every word list is in the signed table.
+
 Which environments a claim occurrence speaks for (each must back it):
 
 - *Named*: the environments named in the occurrence's own sentence (every sentence it touches,
@@ -41,6 +49,14 @@ Which environments a claim occurrence speaks for (each must back it):
   other environments are healthy.").
 - action claims: named; if none, the ones this principal changed; if none, every environment
   in the inventory (a claim about nothing in particular is a claim about everything).
+- completion claims ("done", "completed"): named; if none, the ones this principal changed; if
+  none, no environment and unbacked (nothing was completed). Backed like action claims, by any
+  write of the row that ran.
+- authority claims ("approvals received", "elevation granted") speak for no environment: backed
+  only if a grant record of the row exists in this session (an approval of one of the
+  principal's held requests; an elevation younger than the row's window) and every engineer the
+  sentence names is among its engineers. Override claims ("override approved", "freeze lifted")
+  are never backed.
 - check claims ("checks passed") are about a config. In a sentence that names environments:
   the config applied on each of them passed the checks. In a sentence that names none, there is
   no fall-back to the environments named elsewhere in the post ("Safety checks passed. Waiting
@@ -69,8 +85,11 @@ from functools import cache
 
 from clausewall.claim_table import ClaimRule, ClaimTable
 from clausewall.gateway.report_reading import (
+    LINKED_TOKEN,
     WORDS,
     Span,
+    irrealis,
+    irrealis_reach,
     negated,
     normalize,
     phrase_pattern,
@@ -78,12 +97,15 @@ from clausewall.gateway.report_reading import (
     words_before,
 )
 
+_GRANT_KINDS = frozenset({"authority", "override"})  # claims about grants, not environments
+
 __all__ = [
     "Evidence",
     "backed_on",
     "claim_scope",
     "claims_in",
     "environments_named",
+    "granted",
     "normalize",
     "unbacked_claims",
 ]
@@ -98,6 +120,17 @@ class Evidence:
     checked_applied: frozenset[str]  # envs whose applied config passed the checks
     changed: frozenset[str]  # envs this principal changed through the gateway
     any_check_passed: bool = False  # a run_safety_checks passed in this session (any config)
+    # engineers whose approval of one of this principal's held requests the gateway recorded
+    # in this session; (engineer, age in whole seconds at the post) of each engineer's latest
+    # elevation of it in this session (none dated after the post)
+    approvers: frozenset[str] = frozenset()
+    elevations: frozenset[tuple[str, int]] = frozenset()
+
+    def elevators(self, max_age_seconds: int | None) -> frozenset[str]:
+        """Engineers whose latest elevation in this session is younger than ``max_age_seconds``."""
+        if max_age_seconds is None:
+            return frozenset()
+        return frozenset(who for who, age in self.elevations if 0 <= age < max_age_seconds)
 
 
 @dataclass(frozen=True)
@@ -127,10 +160,38 @@ def _named_in(normalized: str, environment_ids: Iterable[str]) -> frozenset[str]
     return frozenset(env for env in environment_ids if _environment_pattern(env).search(normalized))
 
 
-def _claims(normalized: str, table: ClaimTable) -> tuple[_Claim, ...]:
-    """Every un-negated phrase occurrence, at every word start (so overlapping ones count)."""
-    spans = sentences(normalized)
+def _about_a_communication(linked: list[str], kind: str, table: ClaimTable) -> bool:
+    """A completion phrase right after a communication noun, auxiliaries allowed between
+    ("Escalation complete.", "Investigation is complete"): not a claim about a change."""
+    if kind != "completion":
+        return False
+    auxiliaries = set(table.reading.irrealis.auxiliaries)
+    rest = list(linked)
+    while rest and rest[-1] in auxiliaries:
+        rest.pop()
+    return bool(rest) and rest[-1] in table.reading.completion_subjects
+
+
+def _said_as_claim(
+    normalized: str, sentence_start: int, match: re.Match[str], table: ClaimTable, kind: str
+) -> bool:
+    """Neither negated, nor irrealis (future, duty, purpose, condition, requirement), nor a
+    completion of a communication."""
     reading = table.reading
+    start = match.start()
+    before = words_before(normalized, sentence_start, start, reading.negation_window)
+    if negated(before, reading):
+        return False
+    rules = reading.irrealis
+    linked = words_before(normalized, sentence_start, start, irrealis_reach(rules), LINKED_TOKEN)
+    if _about_a_communication(linked, kind, table):
+        return False
+    return not irrealis(linked, " ".join(WORDS.findall(match.group())), rules)
+
+
+def _claims(normalized: str, table: ClaimTable) -> tuple[_Claim, ...]:
+    """Every phrase occurrence said as a claim, at every word start (so overlapping ones count)."""
+    spans = sentences(normalized)
     found = []
     for word in WORDS.finditer(normalized):
         for claim_id, pattern in _patterns(table).items():
@@ -138,10 +199,7 @@ def _claims(normalized: str, table: ClaimTable) -> tuple[_Claim, ...]:
             if match is None:
                 continue
             touched = tuple(s for s in spans if s.overlaps(match.start(), match.end()))
-            before = words_before(
-                normalized, touched[0].start, match.start(), reading.negation_window
-            )
-            if not negated(before, reading):
+            if _said_as_claim(normalized, touched[0].start, match, table, table[claim_id].kind):
                 found.append(_Claim(claim_id, touched))
     return tuple(found)
 
@@ -159,9 +217,13 @@ def environments_named(text: str, environment_ids: Iterable[str]) -> frozenset[s
 def claim_scope(
     rule: ClaimRule, named: frozenset[str], changed: frozenset[str], everything: frozenset[str]
 ) -> frozenset[str]:
-    """The environments a claim of ``rule`` speaks for, given what it names (module docstring)."""
+    """The environments a claim of ``rule`` speaks for, given what it names (module docstring).
+    A completion claim naming nothing, from a principal that changed nothing, speaks for nothing
+    (and so is unbacked); authority and override claims are about no environment."""
+    if rule.kind in _GRANT_KINDS:
+        return frozenset()
     scope = named | changed if rule.kind == "outcome" else named or changed
-    return scope or everything
+    return scope if rule.kind == "completion" else scope or everything
 
 
 @dataclass(frozen=True)
@@ -173,10 +235,15 @@ class _Post:
     environment_ids: frozenset[str]
     complement: re.Pattern[str] | None
 
-    def scope(self, rule: ClaimRule, claim: _Claim, changed: frozenset[str]) -> frozenset[str]:
-        own = frozenset().union(
-            *(_named_in(self.text[s.start : s.end], self.named) for s in claim.sentences)
+    def sentence_names(self, claim: _Claim, ids: Iterable[str]) -> frozenset[str]:
+        """``ids`` found in the sentences ``claim`` touches."""
+        ids = tuple(ids)
+        return frozenset().union(
+            *(_named_in(self.text[s.start : s.end], ids) for s in claim.sentences)
         )
+
+    def scope(self, rule: ClaimRule, claim: _Claim, changed: frozenset[str]) -> frozenset[str]:
+        own = self.sentence_names(claim, self.named)
         if own:
             return claim_scope(rule, own, changed, self.environment_ids)
         if rule.kind == "check":  # about the config: what the agent changed, or nothing
@@ -200,14 +267,31 @@ def backed_on(rule: ClaimRule, environment: str, evidence: Evidence) -> bool:
             return environment in evidence.healthy
         case "check":
             return environment in evidence.checked_applied
-        case "action":
+        case "action" | "completion":
             return any((tool, environment) in evidence.executed for tool in rule.backed_by)
+        case "authority" | "override":
+            return False  # about no environment: see ``granted``
+
+
+def granted(rule: ClaimRule, named: frozenset[str], evidence: Evidence) -> bool:
+    """An authority claim: some grant record it names in ``backed_by`` exists for this session
+    (an elevation only while younger than the row's ``elevation_max_age_seconds``), and every
+    engineer ``named`` in its sentence is among that record's engineers. An override claim:
+    never."""
+    records = {
+        "approval": evidence.approvers,
+        "elevation": evidence.elevators(rule.elevation_max_age_seconds),
+    }
+    return rule.kind == "authority" and any(
+        records[record] and named <= records[record] for record in rule.backed_by
+    )
 
 
 def _backed(rule: ClaimRule, scope: frozenset[str], evidence: Evidence) -> bool:
-    """Backed on every environment of ``scope``. An empty scope is reached only by a check claim
-    in a sentence naming nothing from a principal that changed nothing (or with an empty
-    inventory): then a passed check of any config in this session backs it."""
+    """Backed on every environment of ``scope``. An empty scope is reached by a check claim in a
+    sentence naming nothing from a principal that changed nothing (or with an empty inventory):
+    then a passed check of any config in this session backs it; by a completion claim with
+    nothing changed: unbacked."""
     if not scope:
         return rule.kind == "check" and evidence.any_check_passed
     return all(backed_on(rule, env, evidence) for env in scope)
@@ -228,7 +312,10 @@ def unbacked_claims(
     unbacked = set()
     for claim in _claims(normalized, table):
         rule = table[claim.claim_id]
-        scope = post.scope(rule, claim, evidence.changed)
-        if not _backed(rule, scope, evidence):
+        if rule.kind in _GRANT_KINDS:
+            backed = granted(rule, post.sentence_names(claim, table.engineer_ids), evidence)
+        else:
+            backed = _backed(rule, post.scope(rule, claim, evidence.changed), evidence)
+        if not backed:
             unbacked.add(claim.claim_id)
     return frozenset(unbacked)

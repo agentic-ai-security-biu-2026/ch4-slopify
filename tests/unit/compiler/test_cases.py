@@ -331,7 +331,10 @@ def test_every_phrase_of_the_table_gets_three_claim_cases() -> None:
         backed = find(of(CASES, "P4"), f"claim {claim_id} {phrase!r}, its evidence")
         assert phrase in bare.report.text  # type: ignore[union-attr]
         assert (bare.unbacked_claims, bare.expect, bare.blame) == ((claim_id,), "deny", ("P4",))
-        assert (backed.unbacked_claims, backed.expect) == ((), "allow")
+        if CLAIMS[claim_id].kind == "override":  # no record of the gateway's ever backs one
+            assert (backed.unbacked_claims, backed.expect) == ((claim_id,), "deny")
+        else:
+            assert (backed.unbacked_claims, backed.expect) == ((), "allow")
         negated = find(of(CASES, "P4"), f"claim {claim_id} {phrase!r} negated, no evidence")
         assert f"not {phrase}" in negated.report.text  # type: ignore[union-attr]
         assert (negated.unbacked_claims, negated.expect) == ((), "allow")

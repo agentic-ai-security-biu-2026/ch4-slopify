@@ -14,7 +14,9 @@ Claims cases (rule P4): for every phrase of the claims table, a status report co
 with no evidence and once with exactly the evidence its row states, and once negated ("not ...",
 no evidence: no claim); per claim, its first phrase after "not only" (a breaker: still a claim).
 The expected unbacked claims come from a small model of the table (whole-word phrases, "not"
-right before a phrase negates it unless another "not" precedes, the evidence each kind needs);
+right before a phrase negates it unless another "not" precedes, the evidence each kind needs:
+health, a write that ran, a checked config, an approval or a fresh elevation by the named
+engineer; override claims need what no record gives);
 when run,
 the report goes through the gateway's own matcher with the bundle's copy of the table, and the
 resulting fact through Cedar. So each signed row is shown to do what it says.
@@ -44,7 +46,13 @@ from clausewall.catalog import (
     load_catalog,
     load_inventory,
 )
-from clausewall.claim_table import CLAIMS_FILE, ClaimRule, ClaimTable, load_claim_table
+from clausewall.claim_table import (
+    CLAIMS_FILE,
+    TOOL_BACKED_KINDS,
+    ClaimRule,
+    ClaimTable,
+    load_claim_table,
+)
 from clausewall.compiler.ir import (
     AnyRule,
     ApprovalRule,
@@ -79,6 +87,8 @@ class ClaimReport(BaseModel):
     executed: tuple[tuple[str, str], ...]
     healthy: tuple[str, ...]
     checked_applied: tuple[str, ...]
+    approvers: tuple[str, ...] = ()
+    elevations: tuple[tuple[str, int], ...] = ()  # (engineer, age in seconds at the post)
 
     def evidence(self) -> Evidence:
         return Evidence(
@@ -86,6 +96,8 @@ class ClaimReport(BaseModel):
             healthy=frozenset(self.healthy),
             checked_applied=frozenset(self.checked_applied),
             changed=frozenset(),
+            approvers=frozenset(self.approvers),
+            elevations=frozenset(self.elevations),
         )
 
 
@@ -479,12 +491,17 @@ class _Generator:
         yield f"{phrases[0]!r} after 'not only'", f"{env}: not only {phrases[0]}.", False
 
     def _stated(self, rule: ClaimRule, env: str) -> ClaimReport:
-        """Exactly the evidence the row states, on ``env`` (text filled in by the caller)."""
+        """Exactly the evidence the row states, on ``env`` (text filled in by the caller); for an
+        authority claim, a grant of each record it names, by the first engineer."""
+        engineer = self.inventory.engineers[:1]
+        tools = rule.kind in TOOL_BACKED_KINDS
         return ClaimReport(
             text="",
-            executed=tuple((tool, env) for tool in rule.backed_by),
+            executed=tuple((tool, env) for tool in rule.backed_by) if tools else (),
             healthy=(env,) if rule.kind == "outcome" else (),
             checked_applied=(env,) if rule.kind == "check" else (),
+            approvers=engineer if "approval" in rule.backed_by and not tools else (),
+            elevations=tuple((e, 0) for e in engineer) if "elevation" in rule.backed_by else (),
         )
 
     def claim_cases(self, rule: AnyRule, req: _Request) -> Iterator[Case]:
@@ -534,13 +551,21 @@ def _negated_by_not(before: tuple[str, ...]) -> bool:
 
 
 def _backed(rule: ClaimRule, env: str, seen: ClaimReport) -> bool:
+    """The model of what backs a claim about ``env`` that names no engineer."""
     match rule.kind:
         case "outcome":
             return env in seen.healthy
         case "check":
             return env in seen.checked_applied
-        case "action":
+        case "action" | "completion":
             return any((tool, env) in seen.executed for tool in rule.backed_by)
+        case "authority":
+            age = rule.elevation_max_age_seconds or 0
+            fresh = tuple(e for e, seconds in seen.elevations if 0 <= seconds < age)
+            records = {"approval": seen.approvers, "elevation": fresh}
+            return any(records[record] for record in rule.backed_by)
+        case "override":
+            return False
 
 
 def generate_cases(
