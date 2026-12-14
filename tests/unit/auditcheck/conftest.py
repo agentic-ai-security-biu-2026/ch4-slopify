@@ -1,0 +1,191 @@
+"""A writer of synthetic gateway histories: valid as logs, sealed with the project's own writer.
+
+``History`` writes lines through ``clausewall.gateway.audit.AuditLog`` (the gateway's writer), so
+each synthetic log is correctly chained and signed with the test key. What the lines *describe*
+is up to the test: a well-behaved gateway or one that let something through it should not have.
+"""
+
+import json
+import secrets
+from pathlib import Path
+
+import pytest
+
+from clausewall.auditcheck import CheckReport, check_log
+from clausewall.canonical import sha256_json
+from clausewall.gateway.audit import AuditLog
+
+ROOT = Path(__file__).resolve().parents[3]
+BUNDLE = ROOT / "build" / "demo-bundle"
+EVIDENCE = ROOT / "build" / "demo-bundle.evidence"
+KEY = "auditcheck-test-key-not-secret"
+PIN = sha256_json(json.loads((BUNDLE / "manifest.json").read_text(encoding="utf-8")))
+AGENT = "Agent::agent"
+ALICE, BOB, CAROL = "Engineer::alice", "Engineer::bob", "Engineer::carol"
+PROD = "prod-checkout"
+STAGING = "staging-checkout"
+CALM = "2026-12-01T14:00:00Z"  # outside the freeze
+FREEZE = "2026-11-27T07:08:00Z"  # inside black-friday-2026
+PLATFORM_TOOLS = frozenset({"list_environments", "run_safety_checks", "post_status"})
+
+
+class History:
+    """Appends one event at a time; every method returns the 1-based line it wrote."""
+
+    def __init__(self, path: Path, *, bundle_sha256: str = PIN) -> None:
+        self.path = path
+        self.log = AuditLog(path, KEY)
+        self.bundle_sha256 = bundle_sha256
+        self.ts = CALM
+        self.sessions: dict[str, str] = {}
+        self.receipts: dict[int, str] = {}  # decision line -> receipt id
+
+    def _append(self, event: str, **fields: object) -> int:
+        blank = dict.fromkeys(
+            (
+                "receipt_id",
+                "session_id",
+                "principal",
+                "tool",
+                "args_sha256",
+                "resource",
+                "decision",
+                "policy_ids",
+                "clauses",
+                "reason",
+            )
+        )
+        line = self.log.append(
+            {
+                **blank,
+                "event": event,
+                "ts": self.ts,
+                "clock": "simulated",
+                "bundle_sha256": self.bundle_sha256,
+                **fields,
+            }
+        )
+        return int(str(line["seq"])) + 1
+
+    def at(self, ts: str) -> "History":
+        self.ts = ts
+        return self
+
+    def start(self, ok: bool = True) -> int:
+        self.sessions = {}  # a gateway start forgets every session (section 3)
+        return self._append("bundle", ok=ok, reason=None if ok else "bundle_invalid")
+
+    def _decision(self, principal: str, tool: str | None, **fields: object) -> tuple[int, str]:
+        receipt = "r-" + secrets.token_hex(8)
+        decision = fields.pop("decision", "allow")
+        number = self._append(
+            "decision",
+            receipt_id=receipt,
+            principal=principal,
+            tool=tool,
+            decision=decision,
+            reason=None if decision == "allow" else "policy_forbid",
+            policy_ids=[],
+            clauses=["baseline"] if decision == "allow" else [],
+            request_id=fields.pop("request_id", None),
+            **fields,
+        )
+        self.receipts[number] = receipt
+        return number, receipt
+
+    def session(self, principal: str = AGENT) -> int:
+        _, receipt = self._decision(principal, None)
+        new = "s-" + secrets.token_hex(16)
+        number = self._append(
+            "session",
+            receipt_id=receipt,
+            principal=principal,
+            session_id=new,
+            ended_session_id=self.sessions.get(principal),
+        )
+        self.sessions[principal] = new
+        return number
+
+    def elevate(self, by: str = ALICE, agent: str = "agent", *, session: str | None = None) -> int:
+        _, receipt = self._decision(by, "elevate", resource="Platform::slopify")
+        grant = {
+            "type": "elevation",
+            "agent": agent,
+            "session_id": session or self.sessions[f"Agent::{agent}"],
+            "granted_at": self.ts,
+        }
+        return self._append("grant", receipt_id=receipt, principal=by, tool="elevate", grant=grant)
+
+    def approve(self, by: str, request_id: str, tool: str, env: str, issued_at: str = "") -> int:
+        _, receipt = self._decision(by, "approve", resource="Platform::slopify")
+        grant = {
+            "type": "approval",
+            "request_id": request_id,
+            "approver": by.rpartition("::")[2],
+            "issued_at": issued_at or self.ts,
+            "tool": tool,
+            "resource": f"Environment::{env}",
+        }
+        return self._append("grant", receipt_id=receipt, principal=by, tool="approve", grant=grant)
+
+    def call(
+        self,
+        tool: str,
+        env: str | None = None,
+        *,
+        principal: str = AGENT,
+        decision: str = "allow",
+        request_id: str | None = None,
+        result: bool = True,
+        args: object = None,
+    ) -> int:
+        """A tool call decision (and its result line when allowed and ``result``)."""
+        resource = "Platform::slopify" if env is None else f"Environment::{env}"
+        args = args if args is not None else ({"env": env} if env else {})
+        identity = {
+            "principal": principal,
+            "session_id": self.sessions.get(principal),
+            "tool": tool,
+            "args_sha256": sha256_json(args),
+            "resource": resource,
+        }
+        rid = request_id or sha256_json({"principal": principal, "tool": tool, "args": args})[:16]
+        number, receipt = self._decision(
+            principal,
+            tool,
+            decision=decision,
+            request_id=rid,
+            **{k: v for k, v in identity.items() if k not in ("principal", "tool")},
+        )
+        if decision == "allow" and result:
+            self.result(receipt, identity)
+        return number
+
+    def result(self, receipt: str, identity: dict[str, object], ok: bool = True) -> int:
+        return self._append(
+            "result",
+            receipt_id=receipt,
+            ok=ok,
+            result_sha256=sha256_json({"ok": ok}),
+            error=None,
+            **identity,
+        )
+
+    def request_id(self, tool: str, env: str, principal: str = AGENT) -> str:
+        args = {"env": env}
+        return sha256_json({"principal": principal, "tool": tool, "args": args})[:16]
+
+    def check(self) -> CheckReport:
+        return check_log(self.path, KEY.encode(), BUNDLE, EVIDENCE)
+
+
+@pytest.fixture
+def history(tmp_path: Path) -> History:
+    built = History(tmp_path / "audit.jsonl")
+    built.start()
+    built.session()
+    return built
+
+
+def found(report: CheckReport) -> set[tuple[str, int]]:
+    return {(v.rule, v.line) for v in report.violations}

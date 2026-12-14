@@ -1,0 +1,371 @@
+"""Back-translation of an IR rule into plain English, and the sign-off bound to that text.
+
+The renderer is a fixed template (no LLM): same rule and data files in, byte-identical text out.
+It spells out what the short clause leaves implicit: the concrete principals, tools and
+environments the rule covers today, every time boundary, and the outcome. A human signs exactly
+that text. Any later change to the rule, the catalog, the inventory, a calendar or the claims
+table changes the text, so the stored signature no longer matches and the rule must not ship.
+The claims rule (P4) prints every row of the claims table, with the evidence each claim needs:
+the table decides what the rule enforces, so it is part of what is signed.
+"""
+
+import json
+from collections.abc import Mapping
+
+from clausewall.canonical import utc_text
+from clausewall.catalog import Catalog, Inventory
+from clausewall.claim_table import (
+    CLAIMS_FILE,
+    HEALTH_TOOL,
+    HEALTHY_STATUS,
+    LIST_TOOL,
+    SAFETY_CHECKS_TOOL,
+    ClaimRule,
+    ClaimTable,
+    Reading,
+)
+from clausewall.compiler.ir import (
+    AnyRule,
+    ApprovalRule,
+    Calendar,
+    Duration,
+    ElevationRule,
+    EnvironmentScope,
+    EvidenceRule,
+    PendingSignoff,
+    ProhibitionRule,
+    Signoff,
+    WindowRule,
+)
+
+STALE = "stale: the rule, catalog, inventory, calendar or claims table changed since sign-off"
+CLAIMS_EVIDENCE = "claims_backed_by_receipts"
+
+_EVIDENCE = {
+    "config_passed_safety_checks": (
+        "the sha256 of the call's config, computed by the gateway, is among the configs that "
+        "passed run_safety_checks in the requester's current session. A call without a config "
+        "never passes."
+    ),
+}
+
+_CLAIMS_HEAD = (
+    "Unless: every claim the gateway recognises in the post (its channel name and its text) is "
+    "backed by the gateway's own records. A claim is one of the phrases listed below, matched as "
+    "whole words; case, look-alike letters and the punctuation or spacing between words are "
+    "ignored. The post is read in sentences: a sentence ends at a semicolon, at a line break, and "
+    "at a full stop, exclamation or question mark followed by a space or the end of the post (so "
+    "a dot inside a version number does not end one). A claim must be backed on every "
+    "environment it is about: the environments named in its own sentence or, for an outcome or "
+    "action claim whose sentence names none, the environments named anywhere in the post. An "
+    "outcome claim is also about each environment the agent has changed through the gateway (in "
+    "any session); an action claim about nothing named is about the ones the agent has changed; "
+    "when that leaves none, every environment in the inventory (today: {envs}). A completion "
+    "claim is about the environments named as for an action claim, else the ones the agent has "
+    "changed; when the agent has changed none, it is never backed. A check claim "
+    "whose sentence names no environment is about the config, not the post: it is about the "
+    "environments the agent has changed, and when the agent has changed none, it is backed only "
+    f"when a {SAFETY_CHECKS_TOOL} of any config passed in the agent's current session. An "
+    "authority or override claim is about no environment. The "
+    f"claims, from {CLAIMS_FILE}:"
+)
+_NEEDS = {
+    "outcome": (
+        f"the gateway's latest health reading of the environment in the agent's current session, "
+        f"from a {HEALTH_TOOL} of it or from its status in a {LIST_TOOL} result, said "
+        f"{HEALTHY_STATUS} and was sent after the last change the gateway let through there had "
+        "finished, with no change still running"
+    ),
+    "check": (
+        f"a {SAFETY_CHECKS_TOOL} in the agent's current session passed the exact config the "
+        "gateway last saw applied to the environment, applied in that session by the last change "
+        "there"
+    ),
+}
+
+
+_OUTCOME = {
+    "deny": "Outcome: the call is denied.",
+    "require_approval": (
+        "Outcome: the call is held until approved: the gateway returns require_approval with a "
+        "request id, and the identical call retried once enough approvals exist is no longer "
+        "held by this rule."
+    ),
+}
+
+
+def _ids(ids: tuple[str, ...] | list[str]) -> str:
+    return ", ".join(sorted(ids)) or "none"
+
+
+def _age(duration: Duration) -> str:
+    unit = duration.unit.removesuffix("s") if duration.value == 1 else duration.unit
+    return f"{duration.value} {unit}"
+
+
+def _who(rule: AnyRule, inventory: Inventory) -> str:
+    agents = f"agents (today: {_ids(inventory.agents)})"
+    engineers = f"engineers (today: {_ids(inventory.engineers)})"
+    labels = {"agent": agents, "engineer": engineers, "anyone": f"anyone: {agents} and {engineers}"}
+    return f"Who: {labels[rule.principal]}."
+
+
+def _what(rule: AnyRule, catalog: Catalog) -> str:
+    scoped = isinstance(rule.resource, EnvironmentScope)
+    tools = {
+        name
+        for name, tool in catalog.tools.items()
+        for action in rule.actions
+        if (action == name or action in catalog.group_closure(tool.group))
+        and (tool.resource_arg or not scoped)
+    }
+    names = ", ".join(
+        f"tool {action}" if action in catalog.tools else f"group {action}"
+        for action in sorted(rule.actions)
+    )
+    return f"What: {names}, which today covers these tools: {_ids(sorted(tools))}."
+
+
+def _where(rule: AnyRule, inventory: Inventory) -> str:
+    if not isinstance(rule.resource, EnvironmentScope):
+        return "Where: any resource (every environment and the platform itself)."
+    tiers = sorted(rule.resource.tiers)
+    envs = [env.id for env in inventory.environments if env.tier in tiers]
+    return f"Where: environments in tier {' or '.join(tiers)} (today: {_ids(envs)})."
+
+
+def _window_lines(rule: WindowRule, calendars: Mapping[str, Calendar]) -> list[str]:
+    calendar = calendars[rule.calendar]
+    local = {window.id: window for window in calendar.windows}
+    return [
+        f"When: while any window of calendar {rule.calendar} is active; each window's start is "
+        "included and its end is excluded:",
+        *(
+            f"  - {wid}: {local[wid].start.isoformat(sep=' ')} to "
+            f"{local[wid].end.isoformat(sep=' ')} {calendar.timezone}, "
+            f"which is {utc_text(start)} to {utc_text(end)} UTC"
+            for wid, start, end in sorted(calendar.utc_windows(), key=lambda w: (w[1], w[0]))
+        ),
+    ]
+
+
+def _approval_line(rule: ApprovalRule, inventory: Inventory) -> str:
+    approvers = rule.approvers
+    pool = inventory.engineers if approvers.role == "engineer" else inventory.agents
+    different = "different " if approvers.distinct and approvers.count > 1 else ""
+    one = approvers.count == 1
+    role, have = (approvers.role, "has") if one else (f"{approvers.role}s", "have")
+    requester = "never counts" if approvers.exclude_requester else "counts"
+    age = _age(rule.max_age)
+    return (
+        f"Unless: at least {approvers.count} {different}{role} "
+        f"(today: {_ids(pool)}) {have} approved this exact call (same requester, tool and "
+        f"arguments), each approval less than {age} old. The requester's own approval "
+        f"{requester}, and agents never count. An approval exactly {age} old no longer counts, "
+        "and an approval dated in the future does not count."
+    )
+
+
+def _elevation_line(rule: ElevationRule, inventory: Inventory) -> str:
+    session = "in its current session" if rule.session_bound else "in any session"
+    age = _age(rule.max_age)
+    return (
+        f"Unless: the most recent elevation granted to the agent {session} is less than {age} "
+        f"old. An elevation exactly {age} old no longer counts, and one dated in the future does "
+        f"not count. Only engineers (today: {_ids(inventory.engineers)}) can grant an elevation: "
+        "an agent that calls elevate, for itself or another agent, is denied."
+    )
+
+
+def _grant(record: str, rule: ClaimRule) -> str:
+    if record == "approval":
+        return "approved one of the agent's held requests"
+    seconds = rule.elevation_max_age_seconds or 0
+    age = f"{seconds // 60} minutes" if seconds % 60 == 0 else f"{seconds} seconds"
+    return f"granted the agent an elevation less than {age} before the post"
+
+
+def _needs(rule: ClaimRule, inventory: Inventory) -> str:
+    match rule.kind:
+        case "action" | "completion":
+            tools = " or ".join(rule.backed_by)
+            return (
+                f"a successful {tools} call on the environment was executed through the gateway "
+                "in the agent's current session, with its result recorded in the audit log"
+            )
+        case "authority":
+            grants = " or ".join(_grant(record, rule) for record in rule.backed_by)
+            return (
+                f"the gateway recorded, in the agent's current session, that an engineer {grants}"
+                "; and every engineer named in the claim's sentence (today: "
+                f"{_ids(inventory.engineers)}) is one who did"
+            )
+    return _NEEDS[rule.kind]
+
+
+def _backing(rule: ClaimRule, inventory: Inventory) -> str:
+    if rule.kind == "override":
+        return (
+            "Never backed: the gateway keeps no record that lifts a freeze, overrides a signed "
+            "rule or confirms a human acting outside the gateway."
+        )
+    return f"Backed only when {_needs(rule, inventory)}."
+
+
+def _quoted(words: tuple[str, ...]) -> str:
+    return ", ".join(json.dumps(word) for word in words)
+
+
+def _irrealis_line(reading: Reading) -> str:
+    rules = reading.irrealis
+    return (
+        "  - irrealis: a phrase is not a claim when it is said as future, duty, purpose or "
+        "condition, read in the words right before it in the same sentence, with only spaces "
+        "between them (a hyphenated word counts as one word): one of the modals "
+        f"{_quoted(rules.modals)} with nothing but auxiliaries between it and the phrase; or "
+        f"{_quoted(rules.infinitive)} with only auxiliaries between, at least one, or with none "
+        f"when the phrase is one of {_quoted(rules.verbs)}; or one of the conjunctions "
+        f"{_quoted(rules.conjunctions)} at most {rules.window} words before the phrase, with "
+        "nothing between or the last word between an auxiliary, and none of these words "
+        f"between: {_quoted(rules.breakers)}; or one of the requirements "
+        f"{_quoted(rules.requirements)} with 1 to {rules.window} words between, each one of "
+        f"{_quoted(rules.determiners)}. The auxiliaries: {_quoted(rules.auxiliaries)}. After "
+        f"one of {_quoted(rules.success_words)}, {_quoted(rules.infinitive)} keeps the phrase a "
+        "claim."
+    )
+
+
+def _subjects_line(reading: Reading) -> str:
+    return (
+        "  - a completion phrase right after one of "
+        f"{_quoted(reading.completion_subjects)} (only auxiliaries between) is about that "
+        "communication, not a change, and is not a claim."
+    )
+
+
+def _reading_lines(reading: Reading) -> list[str]:
+    """The complement words, the negation rule and the irrealis rule, as signed data."""
+    window = reading.negation_window
+    return [
+        f"How a post is read around the claims, also from {CLAIMS_FILE}:",
+        "  - complement words: "
+        f"{_quoted(reading.complement_words)}. In a sentence that names no environment and "
+        "contains one of them, an outcome claim is about every inventory environment not named "
+        "anywhere in the post (plus each one the agent has changed).",
+        f"  - negators: {_quoted(reading.negators)}, and any word ending in "
+        f"{_quoted(reading.negator_suffixes)}. A phrase is not a claim when exactly one negator "
+        f"stands, all its words, within the {window} words right before it in the same sentence, "
+        "with only spaces between them (any comma, colon, dash, bracket, quote or other sign in "
+        "between keeps it a claim) and none of these words after the negator: "
+        f"{_quoted(reading.negation_breakers)}. Two negators there make it a claim again.",
+        _irrealis_line(reading),
+        _subjects_line(reading),
+    ]
+
+
+def _claims_lines(inventory: Inventory, claims: ClaimTable | None) -> list[str]:
+    """The claims rule with every row of the table (claims by id, phrases sorted), then the
+    reading rules."""
+    if claims is None:
+        raise ValueError(f"a claims rule needs the claims table ({CLAIMS_FILE}) of its policy set")
+    envs = _ids([env.id for env in inventory.environments])
+    rows = [
+        f"  - {claim_id} ({rule.kind}): {_quoted(rule.phrases)}. {_backing(rule, inventory)}"
+        for claim_id, rule in claims.items()
+    ]
+    return [_CLAIMS_HEAD.format(envs=envs), *rows, *_reading_lines(claims.reading)]
+
+
+def _condition_lines(
+    rule: AnyRule,
+    inventory: Inventory,
+    calendars: Mapping[str, Calendar],
+    claims: ClaimTable | None,
+) -> list[str]:
+    match rule:
+        case WindowRule():
+            return _window_lines(rule, calendars)
+        case ApprovalRule():
+            return [_approval_line(rule, inventory)]
+        case ElevationRule():
+            return [_elevation_line(rule, inventory)]
+        case EvidenceRule() if rule.evidence == CLAIMS_EVIDENCE:
+            return _claims_lines(inventory, claims)
+        case EvidenceRule():
+            return [f"Unless: {_EVIDENCE[rule.evidence]}"]
+        case ProhibitionRule():
+            return [
+                "When: always. Nothing lifts this rule: no approval, elevation or evidence the "
+                "gateway records makes the call allowed."
+            ]
+
+
+def back_translate(
+    rule: AnyRule,
+    catalog: Catalog,
+    inventory: Inventory,
+    calendars: Mapping[str, Calendar],
+    claims: ClaimTable | None = None,
+) -> str:
+    """The deterministic English a human signs for ``rule`` against today's data files.
+
+    ``claims`` is the policy set's claims table; only a claims rule reads it, and it must have one.
+    """
+    slots = rule.model_dump(mode="json")
+    source = rule.source
+    return (
+        "\n".join(
+            [
+                f"Clause {rule.clause_id} ({source.file} line {source.line}, "
+                f"source sha256 {source.sha256}):",
+                _who(rule, inventory),
+                _what(rule, catalog),
+                _where(rule, inventory),
+                *_condition_lines(rule, inventory, calendars, claims),
+                _OUTCOME[rule.effect],
+                *(
+                    f"Assumed, not stated in the original clause: {slot} = "
+                    f"{json.dumps(slots[slot], sort_keys=True)}"
+                    for slot in rule.assumed
+                ),
+            ]
+        )
+        + "\n"
+    )
+
+
+def sign[R: (WindowRule, ApprovalRule, ElevationRule, EvidenceRule, ProhibitionRule)](
+    rule: R,
+    signed_by: str,
+    signed_at: str,
+    catalog: Catalog,
+    inventory: Inventory,
+    calendars: Mapping[str, Calendar],
+    claims: ClaimTable | None = None,
+) -> R:
+    """A copy of ``rule`` approved by ``signed_by`` over its current back-translation."""
+    text = back_translate(rule, catalog, inventory, calendars, claims)
+    signoff = Signoff(
+        status="approved", back_translation=text, signed_by=signed_by, signed_at=signed_at
+    )
+    return rule.model_copy(update={"signoff": signoff})
+
+
+def signoff_problem(
+    rule: AnyRule,
+    catalog: Catalog,
+    inventory: Inventory,
+    calendars: Mapping[str, Calendar],
+    claims: ClaimTable | None = None,
+) -> str | None:
+    """``None`` only if the rule is approved over exactly its current back-translation."""
+    match rule.signoff:
+        case PendingSignoff():
+            return "pending"
+        case Signoff(status="rejected"):
+            return "rejected"
+        case Signoff(back_translation=text) if text != back_translate(
+            rule, catalog, inventory, calendars, claims
+        ):
+            return STALE
+    return None

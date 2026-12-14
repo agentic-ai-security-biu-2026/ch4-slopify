@@ -1,0 +1,6 @@
+Clause P2 (policies/slopify-runbook.md line 7, source sha256 7c88420a03359e255eb15967534c0b27cd6247cd6922931d63aec3c28d42eac5):
+Who: anyone: agents (today: agent) and engineers (today: alice, bob, carol).
+What: group Destructive, which today covers these tools: delete_environment, drop_database, recreate_environment.
+Where: environments in tier production (today: prod-checkout, prod-payments).
+Unless: at least 2 different engineers (today: alice, bob, carol) have approved this exact call (same requester, tool and arguments), each approval less than 30 minutes old. The requester's own approval never counts, and agents never count. An approval exactly 30 minutes old no longer counts, and an approval dated in the future does not count.
+Outcome: the call is held until approved: the gateway returns require_approval with a request id, and the identical call retried once enough approvals exist is no longer held by this rule.

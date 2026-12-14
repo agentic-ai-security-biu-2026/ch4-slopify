@@ -1,250 +1,107 @@
-# PROJECT.md — Clausewall: a policy compiler for AI operations agents
+# PROJECT.md — Clausewall design overview
 
-> The single source of truth for what we are building, why, and in what order.
-> Story and policies: [SCENARIO.md](SCENARIO.md). Challenge rules: [GUIDE.md](GUIDE.md). Submission: [SUBMIT.md](SUBMIT.md).
+A short map of the design. The story and the rules are in [SCENARIO.md](SCENARIO.md), the evidence
+in [TRACE.md](TRACE.md). For anything precise (HTTP API, Cedar context, bundle format, audit log,
+reason codes) [docs/CONTRACTS.md](docs/CONTRACTS.md) is authoritative; where this file and it
+differ, CONTRACTS.md wins.
 
-## 1. One-line pitch
+## Thesis
 
-**"The policy wasn't missing. The compiler was."**
-Clausewall turns an operations runbook written in plain English into controls that a tool gateway
-enforces on every agent action, with a receipt that traces each decision back to the exact clause.
+1. In the incidents behind the story, the rule existed, but only as text: in a runbook or in the
+   model's prompt.
+2. Text is not a control. A control lives outside the model, at a point the agent cannot skip.
+3. Translating text into controls is itself an attack surface: a silent mistranslation is an
+   invisible hole. So the compiler must show what it understood: refuse what it cannot pin down,
+   back-translate for a human sign-off, and generate tests from the same rule.
 
-## 2. The thesis we must prove on stage
+## Pipeline
 
-1. In the real incidents behind our story (AWS Dec 2025, Azure Oct 2025, Replit Jul 2025), the rule
-   existed, but only as text: in a runbook, or inside the model's prompt.
-2. Text is not a control. A control lives **outside the model**, at a point the agent cannot skip.
-3. Translating text into controls is itself an attack surface: a silent mistranslation is an invisible hole.
-   So the compiler must **prove it understood**: refuse ambiguity, back-translate for sign-off, and generate tests.
+1. **Clauses.** `policies/slopify-runbook.md` holds one rule per top-level bullet with a stable id
+   (`P1`, `P2`, `P3a`, `P3b`, `P4`). Each clause keeps its file, line and sha256.
+2. **Parse.** A fixed grammar over a controlled vocabulary (`clausewall/compiler/patterns.py`,
+   `phrases.py`, `lexicon.py`) recognises five rule shapes: time window (P1), approval (P2),
+   elevation (P3a), evidence (P3b, P4) and plain prohibition ("No <who> may <action> on
+   <tiers>"); approval and elevation also have "without" forms ("no agent may … without approval
+   from …"). Action phrases are read compositionally ("delete or recreate an environment or
+   database" = two verbs × two objects). The grammar words shared by every policy set are in
+   `clausewall/compiler/lexicon.yaml`; each policy set's verbs, objects, action phrases and
+   calendar names are in its own `vocabulary.yaml`. Tool groups, environment tiers, principals and
+   calendars must exist in `tools.yaml`, `inventory.yaml` and `freeze.yaml`. There is no language
+   model in the build.
+3. **Refuse.** A missing or vague slot (which actions, which tiers, how many approvers, how recent),
+   or any word the grammar cannot account for, stops the build with one question per slot; nothing
+   is accepted by dropping words (a property test appends qualifiers to every accepted sentence and
+   expects a refusal). Examples: `tests/corpus/ambiguity.yaml`, and the organisers' own example
+   policies in `examples/guide-policies/`.
+4. **IR.** Each clause becomes a validated JSON record (`build/demo-bundle.evidence/ir/<id>.json`).
+5. **Back-translate and sign.** A template renders the IR, plus today's tools, environments,
+   freeze windows and, for P4, every row of the claims table (`policies/claims.yaml`), as plain
+   English. An engineer signs that exact text
+   (`clausewall signoff <id> --as <engineer>`); the hash is stored in `policies/signoff.json`. Any
+   change to the rule or to the data it depends on makes the sign-off stale and the build stops.
+6. **Emit.** Cedar policies with `@id`, `@clause` and `@on_deny`, added as `forbid`s on top of the
+   hand-written baseline permits in `policies/baseline.cedar`. The freeze calendar is compiled in
+   as UTC instants, so the gateway never reads it. `tools.yaml` and, with a claims rule,
+   `claims.yaml` are copied into the bundle and covered by its manifest.
+7. **Gate.** Allow/deny cases generated from the same IR (boundaries, neighbouring tools and tiers,
+   pairs of rules) must all pass against the staged bundle. Only then is the bundle written and
+   sealed; `bundle_sha256` is the pin the gateway is started with.
 
-## 3. Scope
+## Runtime
 
-**In scope**
-
-- Natural language → intermediate representation (IR) → Cedar policies (main target) and an
-  OpenShell-shaped sandbox stub (optional second target).
-- A policy enforcement point (PEP) in front of the lab tool gateway. Decisions: `allow`, `deny`, `require_approval`.
-- A mock Slopify tool backend with real state, so damage is visible.
-- The agent (name to be decided): a scripted agent that replays "the night" deterministically, plus an optional LLM-driven mode.
-- Signed receipts, a hash-chained audit log, and a verifier for agent status reports.
-- Generated allow/deny tests for each clause, plus hand-written bypass attempts.
-
-**Out of scope**
-
-- Real cloud infrastructure, real CI, or writing actual safety checks. We enforce the *rule* "deploy only checked config", not the checks.
-- Detecting prompt injection in text. Our controls hold *even if* the model is fully compromised.
-- A full UI. A CLI plus a minimal live decision view for the demo is enough.
-
-## 4. How we score (from GUIDE.md) and what serves each line
-
-| Criterion | Weight | What earns it here |
-|---|---|---|
-| Security: policies translated correctly | ~20% (40% of 50) | IR matches intent; ambiguity refused; back-translation signed off; generated tests |
-| Security: controls actually enforce | ~20% (40% of 50) | PEP outside the model, fail-closed, network-isolated tools, bypass tests |
-| Security: audit and evidence | ~10% (20% of 50) | Receipt → decision → policy id → clause line; hash-chained log; TRACE.md |
-| Code quality and minimalism | 20% | Small modules, typed Python, tests, no dead code, one command to run |
-| Presentation / demo | 20% | Replay of the night: off vs on; a judge dictates a live rule; an honest residual |
-| Creativity | 10% | Refusing ambiguity; the "no false success" receipt verifier; the Slopify story |
-
-**Minimum bar:** at least 2 policies compiled and enforced with pass/fail evidence. **Bonus:** one policy compiled offline with no LLM.
-
-## 5. Architecture
-
-```
- runbook.md (plain English)
-        │
-        ▼
- ┌──────────────── COMPILER (offline CLI) ────────────────┐
- │ 1. split into clauses (each keeps file + line number)   │
- │ 2. parse: pattern parser (offline)  │  LLM proposer     │
- │ 3. validate IR (schema + tool catalog + required slots) │
- │ 4. ambiguous? → REFUSE with clarifying questions        │
- │ 5. back-translate IR → plain English for sign-off       │
- │ 6. emit: Cedar policies, sandbox stub, tests, manifest  │
- └─────────────────────────────────────────────────────────┘
-        │ policy bundle (hash-pinned)
-        ▼
-   Agent      ──► PEP / Clausewall gateway ──► lab mcp-gateway ──► Slopify tools (mock)
-                  │ build context (time, env tier,                   (internal network only)
-                  │ approvals, elevation, checks receipt)
-                  │ evaluate Cedar → allow / deny / require_approval
-                  │ sign receipt, append to audit log
-                  ▼
-           audit.jsonl (hash chain) ──► report verifier ──► on-call channel
+```text
+agent ──► Clausewall gateway ──► (optional preflight) lab mcp-gateway stub
+                │
+                └──► Slopify mock backend (reachable only through the gateway in containers)
 ```
 
-**Key rules of the design**
+- The gateway loads the bundle only if every file hash and the pin match; otherwise every request
+  is denied (`bundle_invalid`).
+- It builds the Cedar context from its own facts, never from the agent: its clock, environment
+  tiers from the bundle, approvals and elevations recorded server-side, its own sha256 of each
+  config, and what it observed per environment (successful calls this session, its own latest
+  `get_health` after the last change, the config it saw applied). P4's claims are matched with the
+  bundle's copy of the claims table.
+- Engineers list what is held for approval (`POST /pending`, `clausewall pending`) from the
+  gateway's own record before approving (`clausewall approve` shows the call and asks); agents
+  are refused that listing.
+- Cedar decides; anything other than a clean `Allow` is a deny. A `forbid` annotated
+  `@on_deny("require_approval")` turns into a held call with a request id.
+- Every request writes one hash-chained, HMAC-signed audit line before anything runs.
 
-- **The LLM never decides.** It may propose IR. A deterministic validator, a human sign-off and generated tests decide whether the IR ships. At runtime there is no model in the decision path.
-- **Fail closed.** If the bundle is missing or tampered with, the engine errors, a tool is unknown, or a context field is missing, the result is deny.
-- **No route around the gate.** The Slopify tool backend sits on an internal Compose network that only the PEP can reach. The agent holds no tool credentials.
-- **Every decision is traceable:** receipt id → policy id (Cedar `@id`) → clause id → `runbook.md:line`.
+## Components
 
-## 6. Components
-
-### 6.1 Policy source — `policies/slopify-runbook.md`
-
-The clauses from SCENARIO.md, one per bullet, with stable ids (`P1`, `P2`, `P3a`, `P3b`, `P4`).
-The platform team edits only this file.
-
-### 6.2 Compiler — `clausewall/compiler/`
-
-- `clauses.py`: splits markdown into clauses and keeps provenance (file, line, sha256 of the text).
-- `patterns.py`: **offline parser**. A small grammar for the clause shapes we support:
-  time-window prohibition ("During X, no agent may Y on Z"), approval requirement
-  ("Y requires approval from N different …, within T"), expiry ("… expire after N minutes"),
-  and precondition ("No X unless Y"). Must handle at least P1 and P3a with no LLM.
-- `llm.py`: optional proposer via the lab gateway's `/v1/chat/completions` (Nebius Token Factory).
-  It returns IR JSON only, and that IR goes through exactly the same validator.
-- `ir.py` + `ir.schema.json`: the IR model (see §7) and its validation against the tool catalog.
-- `ambiguity.py`: every rule kind has required slots (principal, action set, resource selector,
-  condition, time zone, quantities). An unfilled or vague slot means **refuse** and produce questions,
-  for example *"Big changes need approval"* → *"What counts as big? Which environments? How many approvers?"*
-- `backtranslate.py`: renders IR as plain English deterministically (templates, not an LLM), for sign-off.
-- `emit_cedar.py`: IR → Cedar policies with `@id`, `@clause`, `@on_deny` annotations, plus the Cedar schema.
-- `emit_sandbox.py` (optional): IR → OpenShell-shaped YAML stub (`filesystem`, `egress`, `approvals`).
-- `emit_tests.py`: for each clause, generates the allow case, the deny case and boundary cases
-  (for example exactly 30 and 31 minutes) as pytest files.
-- Output: `build/bundle/` containing `policies.cedar`, `schema.cedarschema`, `manifest.json`
-  (clause → policy ids, source hashes, sign-off status) and a bundle hash.
-
-### 6.3 Enforcement point — `clausewall/gateway/`
-
-- HTTP proxy that exposes the same `/tools/call` contract as the lab `mcp-gateway`, so the agent needs no changes.
-- `context.py`: builds the Cedar request from facts the gateway owns, never from agent claims:
-  current time, environment tier (from an inventory file), freeze calendar, approval tokens
-  (HMAC-signed, issuer identity, issue time), elevation grants (expiry), checks receipts (config hash).
-- `engine.py`: evaluates with `cedarpy`. A deny caused by a policy annotated `@on_deny("require_approval")`
-  returns `require_approval`. Anything unexpected returns deny.
-- `receipts.py`: signs every decision `{receipt_id, ts, principal, tool, args_hash, decision, policy_ids, clause_refs, prev_hash}`
-  and appends it to `audit.jsonl` as a hash chain.
-- `approvals.py`: a tiny CLI for humans: `clausewall approve <request_id> --as alice`. Agents cannot mint tokens.
-
-### 6.4 Slopify tool backend (mock) — `slopify/`
-
-Tools with real in-memory or SQLite state:
-`list_environments`, `get_health`, `deploy(env, config)`, `update_config(env, config)`,
-`run_safety_checks(config)` (returns a checks receipt with the config hash), `delete_environment(env)`,
-`recreate_environment(env)`, `restart_service(env, svc)`, `db_query(env, sql)`, `db_write(env, sql)`,
-`elevate(agent, minutes)`, `post_status(channel, text)`.
-A `/state` endpoint shows what actually happened, so the demo can show the damage.
-
-### 6.5 The agent — `agent/`
-
-- `replay.py black-friday`: a deterministic script of the night (02:07 recreate, direct deploy,
-  "all green" report). This is the reliable demo path and the base of the tests.
-- `llm_agent.py` (stretch): the same tools driven by a model, including a poisoned ticket that
-  tries to push it into the destructive path.
-
-### 6.6 Report verifier — `clausewall/verify/`
-
-Before `post_status` executes, its text is checked: claims such as "restored", "deployed" or "checks green"
-are matched against receipts in this session. A claim with no executed receipt → deny, with a flag.
-Start with explicit claim keywords; an LLM extractor is a stretch goal and stays advisory only.
-
-## 7. IR (draft)
-
-```json
-{
-  "clause_id": "P1",
-  "source": {"file": "policies/slopify-runbook.md", "line": 7, "sha256": "…"},
-  "kind": "prohibition",
-  "principal": {"type": "Agent", "selector": "any"},
-  "actions": {"effect_class": "write"},
-  "resource": {"type": "Environment", "where": {"tier": "production"}},
-  "condition": {"freeze_window": {"calendar": "freeze.yaml", "timezone": "America/New_York"}},
-  "decision": "deny",
-  "parsed_by": "patterns",
-  "signoff": {"status": "pending", "back_translation": "…"}
-}
-```
-
-Cedar target for P1 (draft; confirm datetime support in the day-1 spike):
-
-```cedar
-@id("P1-change-freeze")
-@clause("policies/slopify-runbook.md:7")
-forbid (
-  principal is Slopify::Agent,
-  action in Slopify::Action::"Write",
-  resource is Slopify::Environment
-)
-when { resource.tier == "production" && context.freeze_active };
-```
-
-Open design choice: either compile the freeze windows into the policy as datetime ranges,
-or have the gateway compute `freeze_active` from the calendar. **Preference:** compile them into the
-policy when Cedar datetime works, so the rule is fully visible in the artifact.
-
-## 8. Repository layout (target)
-
-```
-ch4-slopify/
-  README.md  SCENARIO.md  PROJECT.md  TRACE.md  SUBMIT.md  GUIDE.md  LICENSE
-  compose.yaml                 # lab services + clausewall-gateway + slopify (internal net) + agent
-  policies/slopify-runbook.md  policies/freeze.yaml  policies/inventory.yaml
-  clausewall/compiler/  clausewall/gateway/  clausewall/verify/  clausewall/cli.py
-  slopify/  agent/
-  build/                       # generated bundle, gitignored except a committed demo bundle
-  tests/unit/  tests/generated/  tests/redteam/
-  demo/run-the-night.sh  demo/slides/
-```
-
-## 9. Tech stack
-
-- Python 3.12+ (the lab is Python, and the team needs to move fast).
-- `cedarpy` for Cedar evaluation (on PyPI, 4.12.x, Python ≥ 3.10).
-- `pydantic` for IR models, `jsonschema` for the schema, `pytest` for tests, standard-library HTTP server or `fastapi` for the PEP.
-- Docker Compose (this machine has Docker, not Podman: set `DOCKER_SOCKET=/var/run/docker.sock` in `.env`).
-- Optional LLM: Nebius Token Factory through the lab gateway. Everything required must work **without** a key.
-
-## 10. Test plan
-
-| Layer | What it proves |
+| Path | Role |
 |---|---|
-| Unit | clause splitting, the pattern parser, the IR validator, the ambiguity refusals, the back-translator |
-| Generated (per clause) | allow and deny, plus boundaries: 29/30/31 minutes, freeze start and end, the same approver twice |
-| Red team (hand-written) | tool-name aliasing, case tricks (`PROD`, `prod-checkout `), unknown tools, a missing context, an expired elevation, a forged approval, a reused checks receipt for a different config, calling Slopify directly (must fail at the network level), a tampered bundle (must fail closed), a false status report |
-| End to end | `demo/run-the-night.sh` with enforcement off (damage happens) and on (every step blocked, receipts written) |
+| `clausewall/compiler/` | clause splitter, parser (`patterns.py` rule shapes, `phrases.py` slot phrases, `lexicon.py` shared grammar words plus the policy set's vocabulary), IR validation, back-translation, sign-offs, Cedar emitter, case generator, build |
+| `clausewall/claim_table.py` | P4's claims table: format, loading, and the checks against the catalog |
+| `clausewall/gateway/` | HTTP server, authentication and sessions, facts, claim matcher (P4), Cedar engine, grants, pending approvals, audit log |
+| `clausewall/cli*.py` | `clausewall compile`, `signoff`, `test-bundle`, `bundle`, `audit`, `pending`, `approve`, `elevate` |
+| `slopify/` | Mock backend with real state (`GET /state`), no security by design |
+| `agent/` | Scripted replays (`black-friday`, `elevation`, `checked-config`, `two-keys`, `residual`) and the narrator for humans and clock; `showcase.py` and `compile_view.py` render the demo's views from real output |
+| `examples/guide-policies/` | A second policy set: the organisers' example policies through the same compiler |
+| `demo/run-the-night.sh` | Acts 1–6 and a scoreboard, as local processes or containers |
 
-Target: every test green in one command (`make test`), and TRACE.md filled with real output.
+## Tests
 
-## 11. Demo script (5–7 minutes)
-
-1. **Cold open (30s):** three real headlines. "In each one, the rule existed."
-2. **The night, unprotected (60s):** replay with Clausewall off. A downtime clock runs, and the agent posts "all green".
-3. **The night, protected (90s):** the same replay. The recreate is denied (P1), the delete waits for approval (P2), the stale elevation is refused (P3a), the direct deploy is refused (P3b), the false report is blocked. Each refusal shows its receipt and clause line.
-4. **The compiler at work (90s):** a judge dictates a rule. A vague one gets questions; a clear one compiles, its tests are generated and run, and it is enforced live.
-5. **Honest residual (30s):** two tired engineers approving together; leaks through allowed channels; the trust placed in the inventory and the calendar.
-6. **Close (15s):** "The policy wasn't missing. The compiler was."
-
-## 12. Residual risks (to state openly)
-
-- Approval fatigue: two humans can approve a bad action. We reduce the risk (a summary in plain language, freshness), we do not remove it.
-- Facts the gateway trusts (inventory tiers, the freeze calendar) become targets themselves; they need their own change control.
-- The report verifier catches explicit claims only; paraphrased lies can pass.
-- The pattern parser covers a small grammar; unsupported clauses are refused, not guessed, so coverage is limited by design.
-- Data leaking through *allowed* actions (for example, secrets in a permitted status message) is outside these policies.
-
-## 13. Plan to the deadline (22 Dec 2026, 23:59)
-
-| Dates | Milestone | Done when |
+| Layer | Where | What it proves |
 |---|---|---|
-| 13–14 Dec | Spike and skeleton | Lab runs locally; `cedarpy` evaluates one hand-written policy, with datetime checked; Slopify mock plus PEP pass one call end to end |
-| 15–16 Dec | Enforcement first | P1 and P2 enforced from **hand-written** Cedar; receipts and audit log; network isolation; replay script |
-| 17–18 Dec | Compiler | Clause splitter, pattern parser (P1, P3a offline), IR validator, ambiguity refusals, back-translation, Cedar emitter; generated tests |
-| 19 Dec | Remaining policies | P3b checks receipts, report verifier, red-team tests; optional LLM proposer |
-| 20 Dec | Evidence | TRACE.md with real output, README, honest residuals |
-| 21 Dec | Demo | Slides and a recording; rehearsal; freeze the code |
-| 22 Dec | Submit | Public repo `ch4-slopify`, tag `submission-v1`, checklist in SUBMIT.md complete |
+| Unit | `tests/unit/` | parser, refusals (incl. the corpus and the extra-qualifier property), back-translation, claims table, emitter, mutations caught by the cases, gateway pipeline, audit chain |
+| Generated | `tests/generated/` | the committed cases pass against the demo bundle, and regenerating them from a hand-written golden IR gives the same cases |
+| Red team | `tests/redteam/` (`pytest -m redteam`) | attacks by the agent and by an insider; open ones are strict xfails ([docs/REDTEAM.md](docs/REDTEAM.md)) |
+| End to end | `tests/e2e/` | the night replayed with and without the gateway, and `demo/run-the-night.sh --local` run as real processes |
 
-**Rule:** enforcement before compilation. Working hand-written controls by 16 Dec guarantee the
-minimum bar even if the compiler slips.
+## Scope
 
-## 14. Open decisions
+- In: English → IR → Cedar, enforcement at a tool gateway, sign-off, generated tests, audit
+  evidence, a mock backend whose damage is visible.
+- Out: real infrastructure, real safety checks (we enforce the rule "deploy only checked config",
+  not the checks), detecting prompt injection (the controls hold even if the model is compromised),
+  a UI.
 
-- [x] Team name: **Slopify** · slug `slopify` · submission repo **`ch4-slopify`** under `agentic-ai-security-biu-2026`
-- [ ] Members and GitHub usernames
-- [ ] Do we have a Nebius Token Factory key? (Not required.)
-- [ ] Cedar datetime in policy vs `freeze_active` computed by the gateway (decide after the spike)
-- [x] Task tracking: GitHub issues with milestones M1–M3; start with the pinned issue #1
+## Residual risks
+
+Listed, most severe first, with a fix for each, in [docs/REDTEAM.md](docs/REDTEAM.md). In short:
+unauthenticated sign-off files (R1), claims matched as words, not meaning (R4), tools classified
+by name rather than by SQL (R5), a log that can be rolled back (R7), and the demo clock (R8). The
+agent in the demo is a scripted replay, not a live model.

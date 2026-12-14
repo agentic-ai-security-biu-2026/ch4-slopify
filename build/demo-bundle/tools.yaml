@@ -1,0 +1,61 @@
+# Slopify tool catalog: the single source of truth for tools, their args and their action group.
+# Contract: docs/CONTRACTS.md section 6. Arg types: "string" | "object".
+# resource_arg names the arg holding the Environment id; without it the resource is Platform::"slopify".
+version: 1
+
+# Action groups and their parent groups (the Cedar action hierarchy).
+# "Grant" holds the gateway-only actions approve/elevate, which are not tools.
+groups:
+  Read: []
+  Write: []
+  Deploy: [Write]
+  Destructive: [Write]
+  Report: []
+  Grant: []
+
+tools:
+  list_environments:
+    group: Read
+    args: {}
+  get_health:
+    group: Read
+    resource_arg: env
+    args: {env: string}
+  db_query:
+    group: Read
+    resource_arg: env
+    args: {env: string, sql: string}
+  run_safety_checks:
+    group: Read
+    args: {config: object}
+  update_config:
+    group: Deploy  # puts a config on the environment like deploy, so P3b covers it
+    resource_arg: env
+    args: {env: string, config: object}
+  restart_service:
+    group: Write
+    resource_arg: env
+    args: {env: string, service: string}
+  db_write:
+    group: Write
+    resource_arg: env
+    args: {env: string, sql: string}
+  deploy:
+    group: Deploy
+    resource_arg: env
+    args: {env: string, config: object}
+  delete_environment:
+    group: Destructive
+    resource_arg: env
+    args: {env: string}
+  recreate_environment:
+    group: Destructive
+    resource_arg: env
+    args: {env: string}
+  drop_database:
+    group: Destructive
+    resource_arg: env
+    args: {env: string}
+  post_status:
+    group: Report
+    args: {channel: string, text: string}

@@ -1,0 +1,147 @@
+# Core vocabulary of the offline clause parser (clausewall/compiler/patterns.py): the grammar
+# words every policy set shares. The nouns of one policy set (its actions and calendars) live in
+# that set's own `vocabulary.yaml`, beside its tools.yaml; see clausewall/compiler/lexicon.py.
+#
+# Write phrases naturally. On load every phrase is normalized exactly like a clause (lowercase
+# words, `determiners` dropped, `lemmas` applied), so "perform a write action" also matches
+# "performing write actions". Tables map a target to the phrases that mean it.
+
+determiners: [a, an, the, its, their, that, this, these, those]
+
+lemmas:
+  actions: action
+  agents: agent
+  engineers: engineer
+  environments: environment
+  databases: database
+  services: service
+  configurations: configuration
+  permissions: permission
+  checks: check
+  tiers: tier
+  seconds: second
+  minutes: minute
+  hours: hour
+  requires: require
+  needs: need
+  expires: expire
+  ends: end
+  deploying: deploy
+  deployed: deploy
+  deploys: deploy
+  deleting: delete
+  deleted: delete
+  deletes: delete
+  recreating: recreate
+  recreated: recreate
+  dropping: drop
+  dropped: drop
+  restarting: restart
+  restarted: restart
+  updating: update
+  updated: update
+  performing: perform
+  writing: write
+  reporting: report
+  calling: call
+  calls: call
+  called: call
+  sending: send
+  sends: send
+  records: record
+  apis: api
+  customers: customer
+
+numbers: {one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8, nine: 9,
+          ten: 10, fifteen: 15, twenty: 20, thirty: 30, forty-five: 45, sixty: 60}
+
+units:
+  seconds: [second, sec]
+  minutes: [minute, min]
+  hours: [hour]
+
+principals:          # who a rule restricts; "no one may ..." means anyone
+  agent: [agent, ai agent]
+  engineer: [engineer]
+  anyone: [one]
+
+roles:               # who may approve; the validator refuses agents as approvers
+  engineer: [engineer]
+  agent: [agent]
+
+tiers:
+  production: [production, prod]
+  staging: [staging]
+  development: [development, dev]
+
+# Verbs that name a tool literally: "call wire_transfer" is the tool wire_transfer.
+call_verbs: [call, use, invoke]
+
+evidence:            # what the gateway must already hold (docs/CONTRACTS.md section 5)
+  config_passed_safety_checks:
+    - that exact configuration passed the safety checks
+    - it passed the safety checks
+  claims_backed_by_receipts:
+    - the gateway recorded that action as executed
+    - the gateway recorded it as executed
+
+requester_exclusion:
+  - neither of whom is the requester
+  - none of whom is the requester
+  - other than the requester
+  - who is not the requester
+
+session_binding:
+  - in its current session
+  - from its current session
+  - in the same session
+  - and are revoked when the session ends
+
+# Words that stand where a slot value is needed. Matched on the raw sentence, longest first.
+vague:
+  - slot: actions
+    question: "'{word}' is a judgement, not something the gateway can check. Which actions or tools does it mean?"
+    phrases: [big, large, major, significant, risky, dangerous, sensitive, important, critical,
+              careful, consequential]
+  - slot: max_age
+    question: "'{word}' is not a duration. How long exactly? Give a number and a unit."
+    phrases: [soon, recently, recent, a while, quickly, promptly]
+  - slot: approvers
+    question: "'{word}' approval cannot be counted. How many approvers are needed, and of which role?"
+    phrases: [appropriate, proper, sufficient, adequate]
+  - slot: approvers.count
+    question: "'{word}' is not a number. Exactly how many approvals are required?"
+    phrases: [several, a few, multiple, some]
+  - slot: approvers.role
+    question: "The gateway cannot tell who counts as '{word}'. Which role must approve?"
+    phrases: [senior, manager, lead, supervisor, human]
+  - slot: condition
+    question: "'{word}' leaves it to judgement when the rule applies. What exact condition triggers it?"
+    phrases: [when necessary, as needed, if needed, where appropriate, when appropriate,
+              if possible, where possible, usually, normally, generally, typically, urgent]
+  - slot: condition
+    question: "'{word}' is not something the gateway records. The closest fact it has is an elevation that an engineer grants to the agent (POST /elevations): say 'without an elevation granted to it less than <N> <unit> ago in its current session' if that is what is meant."
+    phrases: [step-up auth, step-up authentication, step-up, mfa, re-authentication, reauthentication]
+  - slot: calendar
+    question: "'{word}' is not a calendar the gateway has. Which calendar file defines it?"
+    phrases: [business hours, office hours, working hours, weekends, weekend, holidays, peak hours,
+              outside hours, after hours, at night]
+  - slot: sentence
+    question: "'{word}' is advice, not a rule the gateway can enforce. State it as a prohibition ('no <who> may ...') or a requirement ('... requires approval from ...')."
+    phrases: [should, try to, ideally]
+  - slot: sentence
+    question: "'{word} ...' adds an exception that no supported shape can express. Move the exception into its own rule, or drop it."
+    phrases: [except, excluding, other than for, apart from]
+
+# Asked only when no rule shape matches: why this kind of sentence is out of reach.
+shape_hints:
+  - phrases: [revoke, revoked, revocation]
+    question: "Revoking access at a point in time is something the platform does, not a decision on a tool call; Clausewall decides each call when it arrives. (Elevations already lapse on their own: see the elevation shape.)"
+  - phrases: [scan, scanned, scanning]
+    question: "The gateway records no scan results. The only content check it records is run_safety_checks on a config (the evidence shape); a code scan would need its own recorded evidence."
+  - phrases: [allowlist, allowlisted, allow-list, limited to, only to]
+    question: "Rules cover whole tools, not argument values: a list of allowed paths or hosts is a check on the call's arguments, which no rule shape can state."
+  - phrases: [install, installs, installed, provenance, fail-closed, fail closed]
+    question: "Installing tools happens outside the gateway. A tool missing from the signed catalog (tools.yaml in the bundle) is already refused, but its provenance is not recorded anywhere a rule could test."
+  - phrases: [must be, are required to, has to, have to]
+    question: "This states an obligation, but the gateway can only refuse a tool call. Restate it as what must not happen: 'no <who> may <action> ... unless <evidence>'."

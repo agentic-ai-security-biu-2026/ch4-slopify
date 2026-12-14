@@ -1,0 +1,31 @@
+# Slopify vocabulary: the nouns and verbs a runbook may use for this catalog's actions, and the
+# calendars it may name. The grammar words shared by every policy set are in
+# clausewall/compiler/lexicon.yaml. Contract: docs/CONTRACTS.md section 9.
+#
+# Action phrases are parsed, not matched verbatim: "delete or recreate an environment or
+# database" is the verbs {delete, recreate} and the objects {environment, database}, so the same
+# entry also matches "recreating or deleting a database or environment". A coordinated phrase
+# with no entry of its own is read pair by pair ("drop or delete databases" = drop database,
+# delete database), and every pair must have an entry. Catalog tool names and group names
+# (except Grant) are always recognized literally and need no entry here. On load each target is
+# checked against tools.yaml, so a phrase can never point at something that does not exist.
+
+verbs: [delete, recreate, drop, restart, update, deploy, write, read, perform, make, report]
+objects: [environment, database, service, configuration, config]
+
+actions:
+  Write: [perform a write action, write action, write, make a write]
+  Deploy: [deploy, deploy a configuration, deploy a config]
+  Destructive: [perform a destructive action, destructive action,
+                delete or recreate an environment or database]
+  Read: [perform a read action, read]
+  Report: [report an action as completed, report status]
+  delete_environment: [delete an environment]
+  recreate_environment: [recreate an environment]
+  drop_database: [drop a database, delete a database]
+  restart_service: [restart a service]
+  update_config: [update the configuration, update the config]
+  db_write: [write to the database]
+
+calendars:           # value = calendar file name beside this file
+  freeze: [declared change freeze, change freeze, freeze]

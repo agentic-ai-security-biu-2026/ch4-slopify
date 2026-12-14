@@ -1,0 +1,194 @@
+"""The six Cedar context facts, computed only from the gateway's own records (CONTRACTS.md §5).
+
+Nothing the agent says is a fact: identity comes from the token, time from the gateway clock,
+hashes are computed here, and evidence is what the gateway itself observed: which calls
+succeeded on which environment, what its own health readings saw and when, which config it saw
+applied and checked. Each fact is its
+own pure function; ``build_context`` assembles them for a tool call, ``grant_context`` for the
+gateway-only actions ``approve`` / ``elevate``.
+"""
+
+from collections.abc import Iterable, Mapping
+from datetime import datetime, timedelta
+
+from clausewall.canonical import sha256_json
+from clausewall.catalog import Catalog, EntityUid, entity_string
+from clausewall.claim_table import HEALTHY_STATUS, ClaimTable
+from clausewall.gateway.claims import Evidence, unbacked_claims
+from clausewall.gateway.engine import ToolContext
+from clausewall.gateway.state import (
+    ENGINEER_TYPE,
+    PLATFORM_TARGET,
+    Approval,
+    GatewayState,
+    Session,
+    approvals_for,
+    live_session,
+)
+
+REPORT_TOOL = "post_status"
+CONFIG_ARG = "config"
+WRITE_GROUP = "Write"
+REQUEST_ID_LENGTH = 16
+_EMPTY_SESSION = Session(session_id="")
+
+
+def request_id(principal: EntityUid, tool: str, args: Mapping[str, object]) -> str:
+    """Stable id of one call (§2.1): the same principal, tool and args give the same id."""
+    payload = {"principal": entity_string(principal), "tool": tool, "args": dict(args)}
+    return sha256_json(payload)[:REQUEST_ID_LENGTH]
+
+
+def fresh_approver_count(
+    approvals: Iterable[Approval], principal: EntityUid, now: datetime, max_age_seconds: int
+) -> int:
+    """Distinct Engineer ids, other than ``principal``, with an approval aged in [0, max_age)."""
+    max_age = timedelta(seconds=max_age_seconds)
+    return len(
+        {
+            a.approver.id
+            for a in approvals
+            if a.approver.type == ENGINEER_TYPE
+            and a.approver != principal
+            and timedelta(0) <= now - a.issued_at < max_age
+        }
+    )
+
+
+def config_sha256(catalog: Catalog, tool: str, args: Mapping[str, object]) -> str:
+    """The gateway's hash of ``args["config"]`` when the catalog gives the tool one, else ""."""
+    if CONFIG_ARG not in catalog.tools[tool].args:
+        return ""
+    return sha256_json(args[CONFIG_ARG])
+
+
+def call_environment(catalog: Catalog, tool: str, args: Mapping[str, object]) -> str:
+    """The environment a validated call targets, or ``PLATFORM_TARGET``."""
+    resource_arg = catalog.tools[tool].resource_arg
+    return PLATFORM_TARGET if resource_arg is None else str(args[resource_arg])
+
+
+def writes_environment(catalog: Catalog, tool: str) -> bool:
+    """A change: a tool in the Write group (or below it) that targets an environment."""
+    spec = catalog.tools[tool]
+    return spec.resource_arg is not None and WRITE_GROUP in catalog.group_closure(spec.group)
+
+
+def evidence_for(
+    state: GatewayState, principal: EntityUid, session: Session, now: datetime | None = None
+) -> Evidence:
+    """What backs claims (section 5), from the gateway's own records only.
+
+    An environment is healthy if this session's latest health reading of it (a ``get_health`` of
+    it, or its status in a ``list_environments`` result, whichever was sent last) said healthy
+    and was sent after the last change to it finished, with no change in flight. A config counts
+    as applied only while the change that applied it (in this session) is still the last one
+    there. Authority claims are backed by the engineers recorded in this session as having
+    approved one of the principal's held requests or elevated it (``state.record_approval`` /
+    ``record_elevation``); an elevation's age is taken at ``now`` (none without a clock, and
+    none dated after it).
+    """
+
+    def quiet_since(env: str, tick: int, exactly: bool) -> bool:
+        mark = state.writes.get(env)
+        if mark is None:
+            return not exactly
+        if mark.in_flight:
+            return False
+        return mark.last_tick == tick if exactly else tick > mark.last_tick
+
+    healthy = frozenset(
+        env
+        for env, seen in session.health.items()
+        if seen.value == HEALTHY_STATUS and quiet_since(env, seen.tick, exactly=False)
+    )
+    checked_applied = frozenset(
+        env
+        for env, seen in session.applied.items()
+        if seen.value in session.checked_configs and quiet_since(env, seen.tick, exactly=True)
+    )
+    return Evidence(
+        executed=session.executed,
+        healthy=healthy,
+        checked_applied=checked_applied,
+        changed=state.changed_by.get(principal, frozenset()),
+        any_check_passed=bool(session.checked_configs),
+        approvers=session.approvers,
+        elevations=frozenset()
+        if now is None
+        else frozenset(
+            (who, int((now - granted_at).total_seconds()))
+            for who, granted_at in session.elevations.items()
+            if granted_at <= now
+        ),
+    )
+
+
+def session_unbacked_claims(
+    state: GatewayState,
+    principal: EntityUid,
+    session: Session,
+    environment_ids: frozenset[str],
+    claims: ClaimTable | None,
+    tool: str,
+    args: Mapping[str, object],
+    now: datetime | None = None,
+) -> frozenset[str]:
+    """Unbacked claims in a status report; every other tool reports nothing.
+
+    ``claims`` is the bundle's table; a bundle without one has no policy reading this fact (the
+    loader refuses any other bundle), so there is nothing to compute.
+
+    The channel name is read too: it is free text the agent chooses and readers see (red-team
+    finding: ``{"channel": "#prod-restored-all-green", "text": "fyi"}`` was not a claim)."""
+    if tool != REPORT_TOOL or claims is None:
+        return frozenset()
+    text, channel = args["text"], args["channel"]
+    if not isinstance(text, str) or not isinstance(channel, str):
+        raise TypeError("post_status channel and text must be strings")
+    report = f"{channel}\n{text}"
+    evidence = evidence_for(state, principal, session, now)
+    return unbacked_claims(report, evidence, environment_ids, claims)
+
+
+def build_context(
+    state: GatewayState,
+    parameters: Mapping[str, object],
+    catalog: Catalog,
+    environment_ids: frozenset[str],
+    claims: ClaimTable | None,
+    principal: EntityUid,
+    session_id: str,
+    tool: str,
+    args: Mapping[str, object],
+    now: datetime,
+) -> ToolContext:
+    """Facts for a validated tool call. If ``session_id`` is not the principal's current session
+    (it ended meanwhile), its per-session facts are empty: no elevation, no evidence."""
+    max_age = parameters["approval_max_age_seconds"]
+    if type(max_age) is not int or max_age <= 0:
+        raise ValueError("approval_max_age_seconds must be a positive integer")
+    session = live_session(state, principal, session_id) or _EMPTY_SESSION
+    approvals = approvals_for(state, request_id(principal, tool, args))
+    return ToolContext(
+        now=now,
+        fresh_approver_count=fresh_approver_count(approvals, principal, now, max_age),
+        elevation_granted_at=session.elevation_granted_at,
+        config_sha256=config_sha256(catalog, tool, args),
+        checked_config_sha256s=session.checked_configs,
+        unbacked_claims=session_unbacked_claims(
+            state, principal, session, environment_ids, claims, tool, args, now
+        ),
+    )
+
+
+def grant_context(now: datetime) -> ToolContext:
+    """Facts for ``approve`` / ``elevate``: zeros, the no-elevation sentinel, empty sets."""
+    return ToolContext(
+        now=now,
+        fresh_approver_count=0,
+        elevation_granted_at=None,
+        config_sha256="",
+        checked_config_sha256s=frozenset(),
+        unbacked_claims=frozenset(),
+    )

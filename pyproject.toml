@@ -1,0 +1,66 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "clausewall"
+dynamic = ["version"]
+description = "Compile plain-English ops rules into Cedar policies and enforce them at a tool gateway."
+readme = "README.md"
+license = "Apache-2.0"
+license-files = ["LICENSE"]
+requires-python = ">=3.12"
+authors = [{ name = "Team Slopify" }]
+# The one source of truth for runtime versions: exact pins, installed as-is by `make setup`
+# and read by the Dockerfile (tests/unit/test_dependencies.py fails if the two drift apart).
+dependencies = [
+    "cedarpy==4.12.2",
+    "pydantic==2.14.4",
+    "PyYAML==6.0.4",
+    "jsonschema==4.26.0",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest==9.2.0",
+    "pytest-cov==7.1.0",
+    "ruff==0.17.7",
+    "mypy==2.4.1",
+    "types-PyYAML==6.0.12.20261206",
+    "types-jsonschema==4.26.0.20261006",
+]
+# Live-model evaluation only (agent/live/claude_model.py, the one importer). Never a runtime
+# dependency: the gateway, the compiler and the Docker image do not install it.
+live = [
+    "anthropic==2.20.0",
+]
+
+[project.scripts]
+clausewall = "clausewall.cli:main"
+
+[tool.hatch.version]
+path = "clausewall/__init__.py"
+
+[tool.hatch.build.targets.wheel]
+packages = ["clausewall", "slopify", "agent"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+include = ["*.py"]
+extend-exclude = ["spikes"]
+
+[tool.ruff.lint]
+select = ["E", "W", "F", "I", "B", "UP", "SIM", "N", "C4", "RUF"]
+
+[tool.mypy]
+python_version = "3.12"
+files = ["clausewall", "slopify", "agent"]
+strict = true
+enable_error_code = ["ignore-without-code", "truthy-bool"]
+# cedarpy ships its own stubs (py.typed), so it needs no override.
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = ["-q", "--strict-markers", "--import-mode=importlib"]
+markers = ["redteam: hand-written adversarial tests against the gateway"]

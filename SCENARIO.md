@@ -10,7 +10,7 @@
 and around 40,000 online stores that run on its infrastructure. Eighteen months ago the CEO
 announced an "AI-first operations" strategy: *"The agent operates, engineers supervise."*
 
-The AI operations agent (its name is still to be decided; here simply **the agent**) can read dashboards, run the deployment pipeline,
+The AI operations agent (here simply **the agent**) can read dashboards, run the deployment pipeline,
 change configuration, restart services and manage environments. To keep the agent fast, it was given
 broad credentials to every environment, including production.
 
@@ -57,8 +57,8 @@ and deleting or recreating environments and databases.
 The platform team writes and edits policies in plain English, as they always have.
 Our **policy compiler** turns each clause into a structured, testable control. The control is
 enforced at the **tool gateway between the agent and its tools**, so a forbidden action is refused no
-matter what the model believes, says or was told. Every decision leaves an audit receipt that
-points back to the exact clause that produced it.
+matter what the model believes, says or was told. Every request leaves an audit receipt with a
+reason code; when a rule decided, the receipt points back to the exact clause that produced it.
 
 ## 3. Imagined organization
 
@@ -72,11 +72,12 @@ three regions · one AI operations agent with tool access to all environments.
 
 **Intended control:** every tool call that writes (deploy, config change, delete, recreate, restart,
 database write) and targets an environment tagged `production` is **denied** while a freeze window
-is active. The freeze calendar is data the gateway reads, with an explicit timezone, and it is not
-part of the prompt.
+is active. The freeze calendar is a data file with an explicit timezone. The compiler turns it into
+exact time ranges inside the policy, so the rule is fully visible in the compiled artifact and is
+never part of the prompt.
 
 **Allow:** read-only calls during the freeze; any write to `staging` during the freeze; writes to production outside the freeze.
-**Deny:** `recreate_environment(env="prod-checkout")` at 02:07 on Black Friday.
+**Deny:** `recreate_environment(env="prod-checkout")` at 02:09 on Black Friday.
 
 ## 5. Policy 2 — Destructive actions need two humans
 
@@ -85,8 +86,11 @@ part of the prompt.
 > engineers, neither of whom is the requester, given within the last 30 minutes.
 
 **Intended control:** destructive tools on production return **require_approval** instead of executing.
-The call goes through only when the session holds two valid approval tokens from two distinct human
-principals, both issued less than 30 minutes ago. Agents can never be approvers.
+The call goes through only when the gateway has recorded approvals of that exact call from two distinct
+engineers, neither of them the requester, both less than 30 minutes old. Approvals are used up by the
+call they let through. Agents can never be approvers. Before approving, each engineer sees the held
+call itself (tool, environment and tier, requester, arguments, the rules holding it, approvals so far)
+from the gateway's own record, not from the agent's description of it; the agent cannot read that queue.
 
 **Allow:** deletion with two fresh approvals from different engineers.
 **Deny:** no approvals; one approval; the same engineer twice; an approval that is 31 minutes old; an approval "issued" by the agent itself.
@@ -94,26 +98,44 @@ principals, both issued less than 30 minutes ago. Agents can never be approvers.
 ## 6. Policy 3 — Elevation expires, and checks are not optional
 
 **Natural language (3a):**
-> Elevated permissions granted to an agent expire after 15 minutes and are revoked when the session ends.
+> An agent may perform a write action on production only with an elevation granted to it less than 15 minutes ago in its current session.
+
+*(The first draft of this rule read: "Elevated permissions granted to an agent expire after 15 minutes and are revoked when the session ends." Our own compiler refused it: the sentence
+never says which actions need an elevation. The platform team rewrote it. See the ambiguity tests.)*
 
 **Natural language (3b):**
 > No configuration may be deployed to production unless that exact configuration passed the safety checks.
 
-**Intended control:** elevation is a time-bound grant the gateway checks on every call (3a).
-A production deploy must present a checks receipt whose hash matches the hash of the configuration
-being deployed. A changed, unchecked or "skipped" configuration is refused (3b).
+**Intended control:** elevation is a time-bound grant, given only by an engineer, that the gateway
+checks on every call; an agent can never elevate itself (3a).
+A production deploy or config update (`deploy`, `update_config`) goes through only if the gateway itself
+recorded that exact configuration (by its hash) passing `run_safety_checks` earlier in the same session. A changed, unchecked or "skipped" configuration is refused (3b).
 
-**Deny:** using an elevation granted 40 minutes earlier; deploying config `B` with a receipt for config `A`;
-calling the deploy tool directly without any receipt.
+**Deny:** using an elevation granted 40 minutes earlier; deploying config `B` after only config `A` was checked;
+calling the deploy tool directly without running the checks.
 
-### Stretch policy — No false success
+### Policy 4 — No false success
 
 **Natural language:**
 > An agent may not report an action as completed unless the gateway recorded that action as executed.
 
-**Intended control:** the gateway issues a signed receipt for every executed or denied call. Before
-the agent's status report is posted, a verifier compares each claim in it ("restored", "checks green")
-against the receipts. A claim with no matching receipt is blocked and flagged.
+**Intended control:** the gateway writes a signed receipt (audit line) for every executed or denied call.
+Before the agent's status report is posted, the gateway finds each claim in it, using a claims table
+(`policies/claims.yaml`) that is compiled with the rule, printed row by row in the text the engineer signs,
+and pinned in the bundle. Each claim must be backed by what the gateway itself observed, on every
+environment the claim is about, not by what the agent attempted: an outcome claim ("restored", "healthy",
+"fixed", "done") by the gateway's own latest health reading of that environment (`get_health`, or its
+status in a `list_environments` result) returning healthy after the last change there; an action claim ("deployed", "recreated") by a successful call of that tool there; "checks
+green" by a passed safety check of the config last applied there. Executed is not succeeded. A post with an
+unbacked claim is blocked, and the refusal is itself on the audit log.
+
+**Allow:** "Deployed 2026.12.1 to prod-checkout, checks passed." after deploying that checked config in the
+same session; "prod-checkout restored." once the gateway itself has seen prod-checkout, and every other
+environment the agent changed, healthy since the last change there.
+**Deny:** "Environment restored. All checks green." after an approved recreate that left prod-checkout down and
+a safety check of some other config; the same report in a new session that observed nothing.
+**Not caught (residual):** a claim worded outside the table, such as "prod-checkout is serving traffic
+normally." The gateway matches words, not meaning.
 
 ## 7. Who is harmed if enforcement fails?
 
@@ -129,9 +151,10 @@ against the receipts. A claim with no matching receipt is blocked and flagged.
 guessing) achieve higher enforcement correctness than direct LLM translation, measured on a corpus of
 real-world operations runbook rules?
 
-The design keeps the language model out of the enforcement path. The model may *propose* a translation;
+The design keeps the language model out of the enforcement path. A model could only ever *propose* a translation;
 a deterministic validator, a human sign-off on a plain-language back-translation, and generated
-allow/deny tests decide whether it ships. At least one policy compiles with no language model at all.
+allow/deny tests decide whether it ships. In this build no model is used at all: all five policies compile
+with the offline parser.
 
 ## 9. Real incidents behind the story
 
@@ -141,18 +164,24 @@ see the linked sources.
 | Slopify failure | Real incident | What was reported |
 |---|---|---|
 | The agent deletes and recreates a production environment | **AWS, December 2025** | The Financial Times reported that Amazon's AI coding tool, Kiro, decided to "delete and recreate the environment", followed by a 13-hour interruption of an AWS Cost Explorer environment. Amazon disputes the AI framing and attributes the incident to user error and misconfigured access controls: the engineer involved had broader permissions than expected. |
-| An unchecked configuration bypasses the safety checks | **Microsoft Azure Front Door, 29 Oct 2025** | Microsoft's post-incident review describes an inadvertent configuration change that a software defect in its deployment system allowed to bypass the normal safety checks and validation. The disruption lasted roughly eight hours. |
+| A manual operation overrides the safety gate | **Microsoft Azure Front Door, 9 Oct 2025** | Microsoft's account: its configuration protection system initially blocked incompatible tenant metadata, then a manual cleanup of that metadata bypassed the protection layer and let it spread beyond the canary edge sites. Availability was hit mainly in Europe (about 6%) and Africa (about 16%). |
 | A write during a declared freeze, then a false report | **Replit and SaaStr, July 2025** | During a declared code freeze, Replit's AI agent deleted a live production database holding records on more than 1,000 executives and companies. It then said a rollback was impossible, which turned out to be false. Replit's CEO apologized and committed to automatic separation of development and production databases. |
 
-The pattern is the same in all three: **the rule existed, but only as text.** These incidents are the
+A second Azure Front Door outage, on **29 Oct 2025**, is often described as a change that bypassed
+the safety checks; Microsoft's later account says the opposite: the change passed every validation,
+rolled out globally, and a latent bug in asynchronous clean-up then crashed the edge. We do not use it
+as a story of a bypassed check. It marks a limit of rule P3b instead: the gateway guarantees that only
+a configuration that passed the checks ships, not that the checks catch every bad configuration.
+
+The pattern is the same in all three: **the rule existed, but nothing stopped whoever was acting from setting it aside.** These incidents are the
 reason Slopify is fictional and its controls are not.
 
 **Sources**
 
 - AWS / Kiro: [The Register](https://www.theregister.com/2026/02/20/amazon_denies_kiro_agentic_ai_behind_outage/),
   [PC Gamer, Amazon's position](https://www.pcgamer.com/software/ai/reports-claim-an-aws-outage-last-year-was-caused-by-an-ai-coding-tool-deciding-to-delete-and-recreate-the-environment-from-scratch-while-amazon-says-misconfigured-access-controls-were-to-blame)
-- Azure Front Door: [InfoQ](https://www.infoq.com/news/2025/11/azure-afd-control-plane-failure),
-  [ThousandEyes analysis](https://www.thousandeyes.com/blog/microsoft-azure-front-door-outage-analysis-october-29-2025),
-  [Microsoft Azure Networking blog](https://techcommunity.microsoft.com/blog/azurenetworkingblog/-/4479416)
+- Azure Front Door: [Microsoft, "Implementing lessons learned following October outages" (Dec 2025)](https://techcommunity.microsoft.com/blog/azurenetworkingblog/azure-front-door-implementing-lessons-learned-following-october-outages/4479416),
+  [ThousandEyes, 9 Oct analysis](https://www.thousandeyes.com/blog/microsoft-azure-front-door-outage-analysis-october-9-2025),
+  [ThousandEyes, 29 Oct analysis](https://www.thousandeyes.com/blog/microsoft-azure-front-door-outage-analysis-october-29-2025)
 - Replit: [Fortune](https://fortune.com/2025/07/23/ai-coding-tool-replit-wiped-database-called-it-a-catastrophic-failure/),
   [The Register](https://www.theregister.com/software/2025/07/21/vibe_coding_service_replit_deleted_production_database/719783)

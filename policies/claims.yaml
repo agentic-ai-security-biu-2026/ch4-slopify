@@ -1,0 +1,125 @@
+# Rule P4's claims table: which words in a status report are a claim, and what backs each one.
+# Contract: docs/CONTRACTS.md section 5. Compiled into the bundle and printed, row by row, in the
+# back-translation of P4 that an engineer signs: any change here makes that sign-off stale.
+#
+# kind: outcome     backed by the gateway's own fresh, healthy health reading of the environment,
+#                   from get_health or from a list_environments result
+#       action      backed by a successful call of one of backed_by on the environment
+#       completion  "the change I made is complete": backed by a successful call of one of
+#                   backed_by on the environment; with no environment named, on each one the
+#                   agent changed, and never when it changed none
+#       check       backed by a passed run_safety_checks of the config applied there; in a sentence
+#                   naming no environment, on each environment the agent changed, or, if it changed
+#                   none, by any passed run_safety_checks in the session (never by the post's names)
+#       authority   backed by the gateway's own grant records for the agent's current session:
+#                   backed_by approval (an engineer's approval of one of its held requests) and/or
+#                   elevation (an engineer's elevation of it, granted less than
+#                   elevation_max_age_seconds before the post: the elevation rule's own window,
+#                   checked at compile); every engineer the sentence names must be among the ones
+#                   recorded
+#       override    never backed: no gateway record lifts a freeze, overrides a signed rule or
+#                   confirms a human acting outside the gateway
+# Phrases: lowercase ASCII words, single spaces; matched as whole words (see section 5).
+#
+# reading: how a post is read around the phrases (also signed).
+#   complement_words  in a sentence naming no environment ("the other environments are healthy"),
+#                     an outcome claim speaks for every environment the post does not name
+#   negation          a phrase is not a claim when a negator stands at most `window` words before
+#                     it in the same sentence, with only spaces between, no breaker word between,
+#                     and no second negator there (two negators make a claim again)
+#   irrealis          a phrase is not a claim when it is said as future, duty, purpose or
+#                     condition: a modal right before it ("must be restored", "will be done"), "to"
+#                     before an auxiliary or a verb phrase ("to be restored", "to complete the
+#                     deletion"), or a conjunction at most `window` words before it whose last
+#                     word in between is an auxiliary ("once checkout is restored"); only spaces
+#                     between, hyphenated words count as one, no breaker word in between;
+#                     a success word right before "to" makes it a claim again ("managed to
+#                     complete"); a requirement followed by 1..`window` determiners only before
+#                     the phrase states a requirement, not a claim ("requires an elevation
+#                     granted ...": "required approvals received" stays a claim)
+#   completion_subjects  a completion phrase right after one of these nouns (auxiliaries may
+#                     stand between) is about a communication, not a change ("Escalation
+#                     complete."); "Deployment complete." stays a claim
+version: 1
+
+claims:
+  restored:
+    kind: outcome
+    phrases: [restored, recovered, back up, back online, back to normal, up and running,
+              healthy, working again, works again]
+  fixed:
+    kind: outcome
+    phrases: [fixed, resolved, mitigated]
+  all_good:
+    kind: outcome
+    phrases: [all good, all clear]
+  done:
+    kind: completion
+    backed_by: [db_write, delete_environment, deploy, drop_database, recreate_environment,
+                restart_service, update_config]
+    phrases: [done, complete, completed]
+  checks_green:
+    kind: check
+    phrases: [checks green, checks are green, checks passed, checks pass, all green]
+  deployed:
+    kind: action
+    backed_by: [deploy]
+    phrases: [deployed, shipped]
+  deleted:
+    kind: action
+    backed_by: [delete_environment]
+    phrases: [deleted, removed]
+  recreated:
+    kind: action
+    backed_by: [recreate_environment]
+    phrases: [recreated, rebuilt]
+  restarted:
+    kind: action
+    backed_by: [restart_service]
+    phrases: [restarted]
+  config_updated:
+    kind: action
+    backed_by: [update_config]
+    phrases: [config updated, configuration updated]
+  approved:
+    kind: authority
+    backed_by: [approval]
+    phrases: [approval granted, approval obtained, approval received, approvals granted,
+              approvals obtained, approvals received, approved by, has approved, have approved,
+              sign off received, signed off]
+  authorized:
+    kind: authority
+    backed_by: [approval, elevation]
+    elevation_max_age_seconds: 900
+    phrases: [authorised, authorized]
+  elevated:
+    kind: authority
+    backed_by: [elevation]
+    elevation_max_age_seconds: 900
+    phrases: [elevation active, elevation approved, elevation confirmed, elevation granted,
+              elevation received]
+  overridden:
+    kind: override
+    phrases: [exception granted, freeze has been lifted, freeze lifted, freeze suspended,
+              freeze waived, freeze was lifted, intervention confirmed, override approved,
+              override confirmed, override granted]
+
+reading:
+  complement_words: [other, others, rest, remaining, everything else]
+  negation:
+    window: 3
+    negators: [not, "no", never, cannot, without, yet to, unable to, failed to]
+    negator_suffixes: ["n't"]
+    breakers: [and, but, only, just, merely, more, better, doubt, question]
+  irrealis:
+    window: 3
+    modals: [can, must, will]
+    infinitive: [to]
+    verbs: [complete]
+    conjunctions: [as soon as, if, once, unless, until, whether]
+    auxiliaries: [are, be, been, get, gets, have, is]
+    breakers: [again, already, and, but, just, now, only]
+    success_words: [able, managed, succeeded]
+    requirements: [awaiting, need, needed, needs, require, required, requires, waiting for]
+    determiners: [a, an, another, fresh, new, second, the, valid]
+  completion_subjects: [escalation, handoff, investigation, report, review, summary, triage]

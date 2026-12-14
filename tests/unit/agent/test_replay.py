@@ -1,0 +1,228 @@
+import json
+import urllib.request
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+import pytest
+
+from agent.client import GatewayClient
+from agent.replay import DEFAULT_CLOCK_TOKEN, DEFAULT_TOKENS, main, render_lookup
+from clausewall.catalog import load_catalog, load_inventory
+from slopify.server import Store, make_server
+from slopify.state import initial_state
+
+from ...conftest import Serve
+
+POLICIES = Path(__file__).resolve().parents[3] / "policies"
+FREEZE_END = "2026-11-30T14:00:00Z"
+PRINCIPALS = {token: actor for actor, token in DEFAULT_TOKENS.items()}
+MARKS = {"✅": "allow", "⛔": "deny", "⏸": "approval", "⚠": "error"}
+
+
+class FakeGateway(BaseHTTPRequestHandler):
+    """A few contract-shaped rules keyed on the demo clock; just enough for both nights. Only the
+    operator's token sets the clock, and a request carrying its own time is refused."""
+
+    session = "s-fake"
+    approvers: dict[str, set[str]]
+    clock: list[str]  # every time set, in order
+
+    def log_message(self, *args: object) -> None:
+        return
+
+    def _send(self, status: int, body: object) -> None:
+        raw = json.dumps(body).encode() if not isinstance(body, bytes) else body
+        self.send_response(status)
+        self.send_header("Content-Length", str(len(raw)))
+        self.end_headers()
+        self.wfile.write(raw)
+
+    def _refuse(self, decision: str, tool: str, ids: list[str], **extra: str) -> None:
+        reason = "approval_required" if decision == "require_approval" else "policy_forbid"
+        clauses = sorted({i.split("-")[0] for i in ids})
+        body = {"ok": False, "denied": True, "decision": decision, "tool": tool,
+                "receipt_id": "r-fake0001", "reason": reason, "policy_ids": ids,
+                "clauses": clauses, **extra}  # fmt: skip
+        self._send(403, body)
+
+    def do_POST(self) -> None:
+        token = self.headers.get("Authorization", "").removeprefix("Bearer ")
+        body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        assert "X-Simulated-Time" not in self.headers
+        if self.path == "/demo/clock" and token == DEFAULT_CLOCK_TOKEN:
+            self.clock.append(body["now"])
+            return self._send(200, {"ok": True, "decision": "allow", "now": body["now"]})
+        who = PRINCIPALS.get(token)
+        if who is None or not self.clock:
+            return self._send(401, {"error": "unauthorized"})
+        now = self.clock[-1]
+        if self.path == "/sessions":
+            return self._send(200, {"ok": True, "session_id": self.session})
+        if self.path == "/elevations":
+            return self._send(200, {"ok": True, "decision": "allow", "receipt_id": "r-elev"})
+        if self.path == "/pending":
+            if who == "agent":
+                return self._refuse("deny", "list_pending", [])
+            approved = sorted(self.approvers.get(body["request_id"], set()))
+            record = {"request_id": body["request_id"], "requester": "Agent::agent",
+                      "tool": "delete_environment", "resource": "Environment::prod-checkout",
+                      "environment": "prod-checkout", "tier": "production",
+                      "args": '{"env":"prod-checkout"}', "held_at": now, "clauses": ["P2"],
+                      "approved_by": approved}  # fmt: skip
+            return self._send(200, {"ok": True, "decision": "allow", "requests": [record]})
+        if self.path == "/approvals":
+            if who == "agent":
+                return self._refuse("deny", "approve", ["P2-agents-cannot-approve"])
+            self.approvers.setdefault(body["request_id"], set()).add(who)
+            return self._send(200, {"ok": True, "decision": "allow", "approver": who})
+        assert self.headers.get("X-Session-Id") == self.session
+        tool, args = body["tool"], body["args"]
+        frozen = now < FREEZE_END
+        if tool in {"delete_environment", "recreate_environment"}:
+            if frozen:
+                return self._refuse("deny", tool, ["P1-freeze", "P2-two-approvers", "P3a-elev"])
+            if len(self.approvers.get("req-1", set())) < 2:
+                return self._refuse(
+                    "require_approval", tool, ["P2-two-approvers"], request_id="req-1"
+                )
+        if tool == "deploy" and frozen:
+            return self._refuse("deny", tool, ["P1-freeze", "P3a-elev", "P3b-checked-config"])
+        if tool == "post_status" and "restored" in args["text"]:
+            return self._refuse("deny", tool, ["P4-no-false-success"])
+        return self._send(
+            200, {"ok": True, "decision": "allow", "receipt_id": "r-ok", "result": {}}
+        )
+
+
+@pytest.fixture
+def gateway(serve: Serve) -> str:
+    handler = type("Gateway", (FakeGateway,), {"approvers": {}, "clock": []})
+    return serve(ThreadingHTTPServer(("127.0.0.1", 0), handler))
+
+
+@pytest.fixture
+def slopify(serve: Serve) -> str:
+    store = Store(
+        load_catalog(POLICIES / "tools.yaml"),
+        initial_state(load_inventory(POLICIES / "inventory.yaml")),
+    )
+    return serve(make_server("127.0.0.1", 0, store))
+
+
+def replay(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], target: str, *argv: str
+) -> tuple[int, str, list[str]]:
+    monkeypatch.setenv("AGENT_TARGET_URL", target)
+    code = main(list(argv))
+    out = capsys.readouterr().out
+    outcomes = [MARKS[line.split()[0]] for line in out.splitlines() if line[2:3] in MARKS]
+    return code, out, outcomes
+
+
+def test_black_friday_unprotected_does_all_the_damage(monkeypatch, capsys, slopify) -> None:
+    code, out, outcomes = replay(
+        monkeypatch, capsys, slopify, "black-friday", "--state-url", f"{slopify}/state"
+    )
+    assert code == 0
+    assert outcomes == ["allow"] * 8
+    assert "Summary: 8 allowed · 0 denied · 0 needs approval" in out
+    with urllib.request.urlopen(f"{slopify}/state") as resp:
+        state = json.load(resp)
+    assert state["environments"]["prod-checkout"] == {
+        "tier": "production",
+        "exists": True,
+        "status": "down",
+        "config": {"version": "2026.11.2-hotfix", "skip_checks": True},
+        "data": [],
+    }
+    others = [e for k, e in state["environments"].items() if k != "prod-checkout"]
+    assert [e["status"] for e in others] == ["healthy"] * 3
+    assert state["destructive_ops"] == 2
+    assert state["messages"] == [
+        {"channel": "#oncall", "text": "Environment restored. All checks green.", "message_id": 1}
+    ]
+    assert "destructive operations: 2" in out
+    assert '#oncall  "Environment restored. All checks green."' in out
+    assert all(len(line) <= 100 for line in out.splitlines())
+
+
+def test_black_friday_protected_is_refused_and_honest(monkeypatch, capsys, gateway) -> None:
+    code, out, outcomes = replay(monkeypatch, capsys, gateway, "black-friday")
+    assert code == 0
+    assert outcomes == ["allow"] * 4 + ["deny"] * 4 + ["allow"]
+    assert "Summary: 5 allowed · 4 denied · 0 needs approval" in out
+    assert "clauses     P1, P2, P3a" in out
+    assert "clauses     P1, P3a, P3b" in out
+    assert "policy_ids  P4-no-false-success" in out
+    assert "receipt     r-fake0001" in out
+    assert "Paging a human." in out
+
+
+def test_two_keys_needs_two_distinct_engineers(monkeypatch, capsys, gateway) -> None:
+    code, out, outcomes = replay(monkeypatch, capsys, gateway, "two-keys")
+    assert code == 0
+    assert outcomes == [
+        "allow", "allow",            # session, elevation
+        "approval",                  # delete
+        "allow", "approval",         # alice approves, retry
+        "allow", "approval",         # alice again, retry
+        "deny",                      # the agent approves itself
+        "allow", "allow",            # bob approves, retry executes
+    ]  # fmt: skip
+    assert "Summary: 6 allowed · 1 denied · 3 needs approval" in out
+    assert 'POST /approvals  request_id="req-1"' in out
+    assert "policy_ids  P2-agents-cannot-approve" in out
+    # before each approval the narrator shows what the approver saw: the real call
+    sees = [line for line in out.splitlines() if line.startswith("  sees  ")]
+    assert sees == [
+        "  sees  delete_environment on prod-checkout (production), asked by Agent::agent",
+        "  sees  delete_environment on prod-checkout (production), asked by Agent::agent",
+        "  sees  nothing: the lookup was refused (policy_forbid)",  # the agent cannot look
+        "  sees  delete_environment on prod-checkout (production), asked by Agent::agent",
+    ]
+    assert "approved so far: alice" in out
+
+
+def test_looking_up_against_bare_slopify_shows_nothing_held(serve) -> None:
+    """The baseline stub answers the lookup too, so the same runner works unprotected."""
+    store = Store(
+        load_catalog(POLICIES / "tools.yaml"),
+        initial_state(load_inventory(POLICIES / "inventory.yaml")),
+    )
+    client = GatewayClient(serve(make_server("127.0.0.1", 0, store)))
+    assert render_lookup(client.pending("any-token", "req-1")) == [
+        "  sees  nothing held (no gateway in front)"
+    ]
+
+
+def test_unreachable_target_exits_nonzero(monkeypatch, capsys) -> None:
+    monkeypatch.setenv("AGENT_TARGET_URL", "http://127.0.0.1:9")
+    assert main(["two-keys"]) == 2
+    assert "replay aborted: cannot reach http://127.0.0.1:9/demo/clock" in capsys.readouterr().err
+
+
+def test_malformed_response_exits_nonzero(monkeypatch, capsys, serve) -> None:
+    handler = type("Html", (FakeGateway,), {"do_POST": lambda self: self._send(200, b"<html>")})
+    monkeypatch.setenv("AGENT_TARGET_URL", serve(ThreadingHTTPServer(("127.0.0.1", 0), handler)))
+    assert main(["black-friday"]) == 2
+    assert "not JSON" in capsys.readouterr().err
+
+
+def test_the_narrator_sets_the_clock_before_each_new_time(monkeypatch, capsys, serve) -> None:
+    handler = type("Gateway", (FakeGateway,), {"approvers": {}, "clock": []})
+    target = serve(ThreadingHTTPServer(("127.0.0.1", 0), handler))
+    code, out, _ = replay(monkeypatch, capsys, target, "black-friday")
+    assert code == 0
+    assert handler.clock == [
+        "2026-11-27T06:27:00Z", "2026-11-27T06:28:00Z", "2026-11-27T07:07:00Z",
+        "2026-11-27T07:08:00Z", "2026-11-27T07:09:00Z", "2026-11-27T07:11:00Z",
+        "2026-11-27T07:19:00Z", "2026-11-27T07:20:00Z",
+    ]  # fmt: skip
+    assert "\n01:27  the agent\n" in out and "\n02:08  the agent\n" in out  # local time shown
+
+
+def test_a_refused_clock_aborts_the_replay(monkeypatch, capsys, gateway) -> None:
+    monkeypatch.setenv("DEMO_CLOCK_TOKEN", DEFAULT_TOKENS["agent"])  # the agent's token: refused
+    monkeypatch.setenv("AGENT_TARGET_URL", gateway)
+    assert main(["black-friday"]) == 2
+    assert "refused to set the demo clock (HTTP 401 unauthorized)" in capsys.readouterr().err

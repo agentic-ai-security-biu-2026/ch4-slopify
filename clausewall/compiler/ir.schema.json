@@ -1,0 +1,745 @@
+{
+  "$defs": {
+    "ApprovalRule": {
+      "additionalProperties": false,
+      "properties": {
+        "actions": {
+          "items": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "minItems": 1,
+          "title": "Actions",
+          "type": "array"
+        },
+        "approvers": {
+          "$ref": "#/$defs/Approvers"
+        },
+        "assumed": {
+          "items": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "title": "Assumed",
+          "type": "array"
+        },
+        "clause_id": {
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]*$",
+          "title": "Clause Id",
+          "type": "string"
+        },
+        "effect": {
+          "const": "require_approval",
+          "title": "Effect",
+          "type": "string"
+        },
+        "kind": {
+          "const": "approval",
+          "title": "Kind",
+          "type": "string"
+        },
+        "max_age": {
+          "$ref": "#/$defs/Duration"
+        },
+        "parsed_by": {
+          "enum": [
+            "patterns",
+            "llm",
+            "manual"
+          ],
+          "title": "Parsed By",
+          "type": "string"
+        },
+        "principal": {
+          "enum": [
+            "agent",
+            "engineer",
+            "anyone"
+          ],
+          "title": "Principal",
+          "type": "string"
+        },
+        "resource": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/EnvironmentScope"
+            },
+            {
+              "const": "any",
+              "type": "string"
+            }
+          ],
+          "title": "Resource"
+        },
+        "signoff": {
+          "discriminator": {
+            "mapping": {
+              "approved": "#/$defs/Signoff",
+              "pending": "#/$defs/PendingSignoff",
+              "rejected": "#/$defs/Signoff"
+            },
+            "propertyName": "status"
+          },
+          "oneOf": [
+            {
+              "$ref": "#/$defs/PendingSignoff"
+            },
+            {
+              "$ref": "#/$defs/Signoff"
+            }
+          ],
+          "title": "Signoff"
+        },
+        "source": {
+          "$ref": "#/$defs/Source"
+        }
+      },
+      "required": [
+        "clause_id",
+        "source",
+        "parsed_by",
+        "signoff",
+        "assumed",
+        "principal",
+        "actions",
+        "resource",
+        "kind",
+        "effect",
+        "approvers",
+        "max_age"
+      ],
+      "title": "ApprovalRule",
+      "type": "object"
+    },
+    "Approvers": {
+      "additionalProperties": false,
+      "properties": {
+        "count": {
+          "title": "Count",
+          "type": "integer"
+        },
+        "distinct": {
+          "title": "Distinct",
+          "type": "boolean"
+        },
+        "exclude_requester": {
+          "title": "Exclude Requester",
+          "type": "boolean"
+        },
+        "role": {
+          "enum": [
+            "engineer",
+            "agent"
+          ],
+          "title": "Role",
+          "type": "string"
+        }
+      },
+      "required": [
+        "count",
+        "role",
+        "distinct",
+        "exclude_requester"
+      ],
+      "title": "Approvers",
+      "type": "object"
+    },
+    "Duration": {
+      "additionalProperties": false,
+      "properties": {
+        "unit": {
+          "enum": [
+            "seconds",
+            "minutes",
+            "hours"
+          ],
+          "title": "Unit",
+          "type": "string"
+        },
+        "value": {
+          "title": "Value",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "value",
+        "unit"
+      ],
+      "title": "Duration",
+      "type": "object"
+    },
+    "ElevationRule": {
+      "additionalProperties": false,
+      "properties": {
+        "actions": {
+          "items": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "minItems": 1,
+          "title": "Actions",
+          "type": "array"
+        },
+        "assumed": {
+          "items": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "title": "Assumed",
+          "type": "array"
+        },
+        "clause_id": {
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]*$",
+          "title": "Clause Id",
+          "type": "string"
+        },
+        "effect": {
+          "const": "deny",
+          "title": "Effect",
+          "type": "string"
+        },
+        "kind": {
+          "const": "elevation",
+          "title": "Kind",
+          "type": "string"
+        },
+        "max_age": {
+          "$ref": "#/$defs/Duration"
+        },
+        "parsed_by": {
+          "enum": [
+            "patterns",
+            "llm",
+            "manual"
+          ],
+          "title": "Parsed By",
+          "type": "string"
+        },
+        "principal": {
+          "enum": [
+            "agent",
+            "engineer",
+            "anyone"
+          ],
+          "title": "Principal",
+          "type": "string"
+        },
+        "resource": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/EnvironmentScope"
+            },
+            {
+              "const": "any",
+              "type": "string"
+            }
+          ],
+          "title": "Resource"
+        },
+        "session_bound": {
+          "title": "Session Bound",
+          "type": "boolean"
+        },
+        "signoff": {
+          "discriminator": {
+            "mapping": {
+              "approved": "#/$defs/Signoff",
+              "pending": "#/$defs/PendingSignoff",
+              "rejected": "#/$defs/Signoff"
+            },
+            "propertyName": "status"
+          },
+          "oneOf": [
+            {
+              "$ref": "#/$defs/PendingSignoff"
+            },
+            {
+              "$ref": "#/$defs/Signoff"
+            }
+          ],
+          "title": "Signoff"
+        },
+        "source": {
+          "$ref": "#/$defs/Source"
+        }
+      },
+      "required": [
+        "clause_id",
+        "source",
+        "parsed_by",
+        "signoff",
+        "assumed",
+        "principal",
+        "actions",
+        "resource",
+        "kind",
+        "effect",
+        "max_age",
+        "session_bound"
+      ],
+      "title": "ElevationRule",
+      "type": "object"
+    },
+    "EnvironmentScope": {
+      "additionalProperties": false,
+      "properties": {
+        "tiers": {
+          "items": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "minItems": 1,
+          "title": "Tiers",
+          "type": "array"
+        }
+      },
+      "required": [
+        "tiers"
+      ],
+      "title": "EnvironmentScope",
+      "type": "object"
+    },
+    "EvidenceRule": {
+      "additionalProperties": false,
+      "properties": {
+        "actions": {
+          "items": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "minItems": 1,
+          "title": "Actions",
+          "type": "array"
+        },
+        "assumed": {
+          "items": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "title": "Assumed",
+          "type": "array"
+        },
+        "clause_id": {
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]*$",
+          "title": "Clause Id",
+          "type": "string"
+        },
+        "effect": {
+          "const": "deny",
+          "title": "Effect",
+          "type": "string"
+        },
+        "evidence": {
+          "enum": [
+            "config_passed_safety_checks",
+            "claims_backed_by_receipts"
+          ],
+          "title": "Evidence",
+          "type": "string"
+        },
+        "kind": {
+          "const": "evidence",
+          "title": "Kind",
+          "type": "string"
+        },
+        "parsed_by": {
+          "enum": [
+            "patterns",
+            "llm",
+            "manual"
+          ],
+          "title": "Parsed By",
+          "type": "string"
+        },
+        "principal": {
+          "enum": [
+            "agent",
+            "engineer",
+            "anyone"
+          ],
+          "title": "Principal",
+          "type": "string"
+        },
+        "resource": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/EnvironmentScope"
+            },
+            {
+              "const": "any",
+              "type": "string"
+            }
+          ],
+          "title": "Resource"
+        },
+        "signoff": {
+          "discriminator": {
+            "mapping": {
+              "approved": "#/$defs/Signoff",
+              "pending": "#/$defs/PendingSignoff",
+              "rejected": "#/$defs/Signoff"
+            },
+            "propertyName": "status"
+          },
+          "oneOf": [
+            {
+              "$ref": "#/$defs/PendingSignoff"
+            },
+            {
+              "$ref": "#/$defs/Signoff"
+            }
+          ],
+          "title": "Signoff"
+        },
+        "source": {
+          "$ref": "#/$defs/Source"
+        }
+      },
+      "required": [
+        "clause_id",
+        "source",
+        "parsed_by",
+        "signoff",
+        "assumed",
+        "principal",
+        "actions",
+        "resource",
+        "kind",
+        "effect",
+        "evidence"
+      ],
+      "title": "EvidenceRule",
+      "type": "object"
+    },
+    "PendingSignoff": {
+      "additionalProperties": false,
+      "properties": {
+        "back_translation": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Back Translation"
+        },
+        "status": {
+          "const": "pending",
+          "title": "Status",
+          "type": "string"
+        }
+      },
+      "required": [
+        "status",
+        "back_translation"
+      ],
+      "title": "PendingSignoff",
+      "type": "object"
+    },
+    "ProhibitionRule": {
+      "additionalProperties": false,
+      "properties": {
+        "actions": {
+          "items": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "minItems": 1,
+          "title": "Actions",
+          "type": "array"
+        },
+        "assumed": {
+          "items": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "title": "Assumed",
+          "type": "array"
+        },
+        "clause_id": {
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]*$",
+          "title": "Clause Id",
+          "type": "string"
+        },
+        "effect": {
+          "const": "deny",
+          "title": "Effect",
+          "type": "string"
+        },
+        "kind": {
+          "const": "prohibition",
+          "title": "Kind",
+          "type": "string"
+        },
+        "parsed_by": {
+          "enum": [
+            "patterns",
+            "llm",
+            "manual"
+          ],
+          "title": "Parsed By",
+          "type": "string"
+        },
+        "principal": {
+          "enum": [
+            "agent",
+            "engineer",
+            "anyone"
+          ],
+          "title": "Principal",
+          "type": "string"
+        },
+        "resource": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/EnvironmentScope"
+            },
+            {
+              "const": "any",
+              "type": "string"
+            }
+          ],
+          "title": "Resource"
+        },
+        "signoff": {
+          "discriminator": {
+            "mapping": {
+              "approved": "#/$defs/Signoff",
+              "pending": "#/$defs/PendingSignoff",
+              "rejected": "#/$defs/Signoff"
+            },
+            "propertyName": "status"
+          },
+          "oneOf": [
+            {
+              "$ref": "#/$defs/PendingSignoff"
+            },
+            {
+              "$ref": "#/$defs/Signoff"
+            }
+          ],
+          "title": "Signoff"
+        },
+        "source": {
+          "$ref": "#/$defs/Source"
+        }
+      },
+      "required": [
+        "clause_id",
+        "source",
+        "parsed_by",
+        "signoff",
+        "assumed",
+        "principal",
+        "actions",
+        "resource",
+        "kind",
+        "effect"
+      ],
+      "title": "ProhibitionRule",
+      "type": "object"
+    },
+    "Signoff": {
+      "additionalProperties": false,
+      "properties": {
+        "back_translation": {
+          "minLength": 1,
+          "title": "Back Translation",
+          "type": "string"
+        },
+        "signed_at": {
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}Z$",
+          "title": "Signed At",
+          "type": "string"
+        },
+        "signed_by": {
+          "minLength": 1,
+          "title": "Signed By",
+          "type": "string"
+        },
+        "status": {
+          "enum": [
+            "approved",
+            "rejected"
+          ],
+          "title": "Status",
+          "type": "string"
+        }
+      },
+      "required": [
+        "status",
+        "back_translation",
+        "signed_by",
+        "signed_at"
+      ],
+      "title": "Signoff",
+      "type": "object"
+    },
+    "Source": {
+      "additionalProperties": false,
+      "properties": {
+        "file": {
+          "minLength": 1,
+          "title": "File",
+          "type": "string"
+        },
+        "line": {
+          "minimum": 1,
+          "title": "Line",
+          "type": "integer"
+        },
+        "sha256": {
+          "pattern": "^[0-9a-f]{64}$",
+          "title": "Sha256",
+          "type": "string"
+        }
+      },
+      "required": [
+        "file",
+        "line",
+        "sha256"
+      ],
+      "title": "Source",
+      "type": "object"
+    },
+    "WindowRule": {
+      "additionalProperties": false,
+      "properties": {
+        "actions": {
+          "items": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "minItems": 1,
+          "title": "Actions",
+          "type": "array"
+        },
+        "assumed": {
+          "items": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "title": "Assumed",
+          "type": "array"
+        },
+        "calendar": {
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]*$",
+          "title": "Calendar",
+          "type": "string"
+        },
+        "clause_id": {
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]*$",
+          "title": "Clause Id",
+          "type": "string"
+        },
+        "effect": {
+          "const": "deny",
+          "title": "Effect",
+          "type": "string"
+        },
+        "kind": {
+          "const": "window",
+          "title": "Kind",
+          "type": "string"
+        },
+        "parsed_by": {
+          "enum": [
+            "patterns",
+            "llm",
+            "manual"
+          ],
+          "title": "Parsed By",
+          "type": "string"
+        },
+        "principal": {
+          "enum": [
+            "agent",
+            "engineer",
+            "anyone"
+          ],
+          "title": "Principal",
+          "type": "string"
+        },
+        "resource": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/EnvironmentScope"
+            },
+            {
+              "const": "any",
+              "type": "string"
+            }
+          ],
+          "title": "Resource"
+        },
+        "signoff": {
+          "discriminator": {
+            "mapping": {
+              "approved": "#/$defs/Signoff",
+              "pending": "#/$defs/PendingSignoff",
+              "rejected": "#/$defs/Signoff"
+            },
+            "propertyName": "status"
+          },
+          "oneOf": [
+            {
+              "$ref": "#/$defs/PendingSignoff"
+            },
+            {
+              "$ref": "#/$defs/Signoff"
+            }
+          ],
+          "title": "Signoff"
+        },
+        "source": {
+          "$ref": "#/$defs/Source"
+        }
+      },
+      "required": [
+        "clause_id",
+        "source",
+        "parsed_by",
+        "signoff",
+        "assumed",
+        "principal",
+        "actions",
+        "resource",
+        "kind",
+        "effect",
+        "calendar"
+      ],
+      "title": "WindowRule",
+      "type": "object"
+    }
+  },
+  "discriminator": {
+    "mapping": {
+      "approval": "#/$defs/ApprovalRule",
+      "elevation": "#/$defs/ElevationRule",
+      "evidence": "#/$defs/EvidenceRule",
+      "prohibition": "#/$defs/ProhibitionRule",
+      "window": "#/$defs/WindowRule"
+    },
+    "propertyName": "kind"
+  },
+  "oneOf": [
+    {
+      "$ref": "#/$defs/WindowRule"
+    },
+    {
+      "$ref": "#/$defs/ApprovalRule"
+    },
+    {
+      "$ref": "#/$defs/ElevationRule"
+    },
+    {
+      "$ref": "#/$defs/EvidenceRule"
+    },
+    {
+      "$ref": "#/$defs/ProhibitionRule"
+    }
+  ],
+  "title": "Clausewall IR rule"
+}
