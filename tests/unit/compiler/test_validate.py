@@ -1,4 +1,5 @@
 import json
+import re
 from pathlib import Path
 
 import pytest
@@ -145,10 +146,51 @@ def test_a_freeze_rule_inside_a_broader_freeze_rule_warns() -> None:
     assert "(tools: db_write)" in warnings[0].message
 
 
-def test_the_same_scope_twice_is_reported_once_on_the_later_rule() -> None:
+def test_the_same_rule_twice_is_an_error_not_a_warning() -> None:
     p1 = RULE.validate_python(golden("P1"))
-    _, warnings = overlap_problems([p1, window()], CATALOG, INVENTORY)
-    assert [w.message.split(":")[0] for w in warnings] == ["P9 is redundant"]
+    blocking, warnings = overlap_problems([p1, window()], CATALOG, INVENTORY)
+    assert [(p.code, p.slot) for p in blocking] == [("duplicate_rule", "clause_id")]
+    assert blocking[0].message.startswith("P9 is the same rule as P1")
+    assert warnings == []
+
+
+@pytest.mark.parametrize("make", [ban, window])
+def test_a_duplicate_ignores_the_order_of_actions_and_tiers(make) -> None:  # type: ignore[no-untyped-def]
+    one = make(actions=["db_write", "deploy"], resource={"tiers": ["production", "staging"]})
+    two = make(actions=["deploy", "db_write"], resource={"tiers": ["staging", "production"]})
+    blocking, warnings = overlap_problems(
+        [one, two.model_copy(update={"clause_id": "P8"})], CATALOG, INVENTORY
+    )
+    assert [p.message.split(" (")[0] for p in blocking] == ["P8 is the same rule as P9"]
+    assert warnings == []
+
+
+def test_the_same_scope_with_another_condition_is_not_a_duplicate() -> None:
+    p3a = RULE.validate_python(golden("P3a"))
+    other = RULE.validate_python(
+        {**golden("P3a"), "clause_id": "P9", "max_age": {"value": 5, "unit": "minutes"}}
+    )
+    assert overlap_problems([p3a, other], CATALOG, INVENTORY)[0] == []
+
+
+def test_two_prohibitions_overlapping_both_ways_warn_once_per_pair() -> None:
+    wide = ban(clause_id="P8", actions=["Write"])
+    narrow = ban(actions=["db_write"])
+    blocking, warnings = overlap_problems([wide, narrow], CATALOG, INVENTORY)
+    assert blocking == []
+    assert len(warnings) == 1 and "\n" not in warnings[0].message
+    message = warnings[0].message
+    assert "P8 always denies every call that P9 also denies" in message
+    assert "; also, P9 always denies some calls that P8 also denies" in message
+
+
+def test_many_overlapping_rules_give_at_most_one_warning_per_pair() -> None:
+    rules = [ban(clause_id=f"B{i}", actions=["Write"], principal=p) for i, p in
+             enumerate(("agent", "anyone"))]  # fmt: skip
+    rules += [window(clause_id="W1"), window(clause_id="W2", actions=["db_write"])]
+    _, warnings = overlap_problems(rules, CATALOG, INVENTORY)
+    pairs = [frozenset(re.findall(r"\b[BW]\d\b", w.message)) for w in warnings]
+    assert len(pairs) == len(set(pairs))
 
 
 @pytest.mark.parametrize(

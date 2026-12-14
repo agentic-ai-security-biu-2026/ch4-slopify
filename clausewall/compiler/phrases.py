@@ -25,6 +25,8 @@ QUANTIFIERS = frozenset({"any", "all", "every"})
 _DISTINCT = frozenset({"different", "distinct", "separate"})
 AGE = r"(?:given )?(?:within last|in last|less than|no older than|expire after) "
 AGE += r"(?P<num>\S+) (?P<unit>\S+)(?: ago| old)?"
+# "delete any environment", "recreate all environments": the object itself is every tier
+_EVERY_ENVIRONMENT = re.compile(r"(?:^| )(?:any|every|all) environment(?= |$)")
 _FROM = r"\bfrom (?P<who>.+?)(?= ,| given | within | in last | less than |$)"
 
 
@@ -45,8 +47,16 @@ def _quoted(items: Iterable[str]) -> str:
 
 
 class SlotReader:
-    def __init__(self, lexicon: Lexicon, catalog: Catalog, questions: QuestionList) -> None:
+    def __init__(
+        self,
+        lexicon: Lexicon,
+        catalog: Catalog,
+        questions: QuestionList,
+        all_tiers: tuple[str, ...] = (),
+    ) -> None:
+        """``all_tiers``: the inventory's tiers, for "delete any environment" (all of them)."""
         self.lex, self.catalog, self.q = lexicon, catalog, questions
+        self.all_tiers = all_tiers
         self.table = lexicon.tables
         self.literal = {g.lower(): g for g in catalog.groups if g != GRANT_GROUP}
         self.literal |= {tool: tool for tool in catalog.tools}
@@ -82,6 +92,8 @@ class SlotReader:
 
     def action_scope(self, phrase: str) -> Slots:
         phrase, resource = self.scope(phrase)
+        if resource is None and self.all_tiers and _EVERY_ENVIRONMENT.search(phrase):
+            resource = {"tiers": list(self.all_tiers)}  # the object names every environment
         actions = self.actions(phrase)
         slots: Slots = {}
         if actions:

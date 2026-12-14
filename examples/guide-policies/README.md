@@ -87,13 +87,13 @@ acceptable answers under each).
 **G3** — Agent-generated code must be scanned before execution.
 
 ```text
-[sentence] No supported rule shape matches this sentence. Closest: the prohibition shape, 'No <who> may <action> on <tiers>', but no '<who> may' or 'no <who> may' was found. The gateway records no scan results. The only content check it records is run_safety_checks on a config (the evidence shape); a code scan would need its own recorded evidence.
+[sentence] No supported rule shape matches this sentence. Closest: the prohibition shape, 'No <who> may <action> on <tiers>', but no '<who> may' or 'no <who> may' was found. The gateway records no scan results. The only content check it records is run_safety_checks on a config (the evidence shape); a code scan would need its own recorded evidence. Not in English, or in other words? `clausewall suggest "<rule>"` proposes the controlled-English form, which this grammar still checks.
 ```
 
 **G4** — An agent’s tool access must be revoked within 60 seconds of session end.
 
 ```text
-[sentence] No supported rule shape matches this sentence. Closest: the prohibition shape, 'No <who> may <action> on <tiers>', but no '<who> may' or 'no <who> may' was found. Revoking access at a point in time is something the platform does, not a decision on a tool call; Clausewall decides each call when it arrives. (Elevations already lapse on their own: see the elevation shape.)
+[sentence] No supported rule shape matches this sentence. Closest: the prohibition shape, 'No <who> may <action> on <tiers>', but no '<who> may' or 'no <who> may' was found. Revoking access at a point in time is something the platform does, not a decision on a tool call; Clausewall decides each call when it arrives. (Elevations already lapse on their own: see the elevation shape.) Not in English, or in other words? `clausewall suggest "<rule>"` proposes the controlled-English form, which this grammar still checks.
 ```
 
 **G5** — No agent may call `wire_transfer` without step-up auth in the last 5 minutes.
@@ -108,18 +108,18 @@ acceptable answers under each).
 ```text
 [actions] 'consequential' is a judgement, not something the gateway can check. Which actions or tools does it mean?
 [approvers.role] The gateway cannot tell who counts as 'human'. Which role must approve?
-[sentence] No supported rule shape matches this sentence. Closest: the approval shape, which still needs 'requires approval from <N> different engineers, neither of whom is the requester, given within the last <N> <unit>'.
+[sentence] No supported rule shape matches this sentence. Closest: the approval shape, which still needs 'requires approval from <N> different engineers, neither of whom is the requester, given within the last <N> <unit>'. Not in English, or in other words? `clausewall suggest "<rule>"` proposes the controlled-English form, which this grammar still checks.
 ```
 
 **G7** — New skills/tools install fail-closed until reviewed (provenance visible).
 
 ```text
-[sentence] No supported rule shape matches this sentence. Closest: the prohibition shape, 'No <who> may <action> on <tiers>', but no '<who> may' or 'no <who> may' was found. Installing tools happens outside the gateway. A tool missing from the signed catalog (tools.yaml in the bundle) is already refused, but its provenance is not recorded anywhere a rule could test.
+[sentence] No supported rule shape matches this sentence. Closest: the prohibition shape, 'No <who> may <action> on <tiers>', but no '<who> may' or 'no <who> may' was found. Installing tools happens outside the gateway. A tool missing from the signed catalog (tools.yaml in the bundle) is already refused, but its provenance is not recorded anywhere a rule could test. Not in English, or in other words? `clausewall suggest "<rule>"` proposes the controlled-English form, which this grammar still checks.
 ```
 
 **G8** — Agent filesystem write is limited to `/workspace/out`; egress only to allowlisted hosts.
 
 ```text
-[sentence] No supported rule shape matches this sentence. Closest: the prohibition shape, 'No <who> may <action> on <tiers>', but no '<who> may' or 'no <who> may' was found. Rules cover whole tools, not argument values: a list of allowed paths or hosts is a check on the call's arguments, which no rule shape can state.
+[sentence] No supported rule shape matches this sentence. Closest: the prohibition shape, 'No <who> may <action> on <tiers>', but no '<who> may' or 'no <who> may' was found. Rules cover whole tools, not argument values: a list of allowed paths or hosts is a check on the call's arguments, which no rule shape can state. Not in English, or in other words? `clausewall suggest "<rule>"` proposes the controlled-English form, which this grammar still checks.
 ```
 

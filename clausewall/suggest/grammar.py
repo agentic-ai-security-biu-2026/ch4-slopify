@@ -1,7 +1,7 @@
 """The grammar, as the compiler itself has it: its shapes, its answer lists, and its checker.
 
 Nothing here is a copy. The shapes and the per-slot answers are the hints a ``Refusal`` carries
-(``patterns._hints``), built from the core lexicon and this policy set's catalog, inventory and
+(``hints.answer_hints``), built from the core lexicon and this policy set's catalog, inventory and
 vocabulary; the examples are the runbook's own clauses that parse today. A proposal is checked
 exactly as ``clausewall compile`` checks one bullet: written as a runbook bullet, split by
 ``split_clauses``, parsed by ``build.parse`` and back-translated by ``back_translate``.
@@ -15,8 +15,8 @@ from clausewall.compiler.ambiguity import Refusal
 from clausewall.compiler.backtranslate import back_translate
 from clausewall.compiler.build import BuildError, Inputs, load_inputs, parse, uses_claims
 from clausewall.compiler.clauses import ClauseError, split_clauses
+from clausewall.compiler.hints import answer_hints
 from clausewall.compiler.ir import AnyRule
-from clausewall.compiler.patterns import _hints
 
 PROPOSAL_FILE = "suggestion"  # provenance of a proposal checked in memory; never a real path
 MAX_EXAMPLES = 8
@@ -93,7 +93,7 @@ class Grammar:
 def load_grammar(root: Path, runbook: Path, policies_dir: Path) -> Grammar:
     """The grammar of the policy set in ``policies_dir`` (the files ``compile`` reads)."""
     inputs = load_inputs(root, runbook, policies_dir)
-    return Grammar(inputs, _hints(inputs.lexicon, inputs.catalog, inputs.inventory))
+    return Grammar(inputs, answer_hints(inputs.lexicon, inputs.catalog, inputs.inventory))
 
 
 def bullet(clause_id: str, sentence: str) -> str:

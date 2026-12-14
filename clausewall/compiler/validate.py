@@ -5,6 +5,7 @@ clarifying question about the slot it names. Shape errors (a missing slot, a wro
 already rejected by the pydantic models in ``ir.py``.
 """
 
+import json
 from collections.abc import Callable, Iterable, Mapping
 from typing import Literal
 
@@ -36,6 +37,7 @@ ProblemCode = Literal[
     "conflicting_parameter",
     "unreachable_rule",
     "overlapping_rule",
+    "duplicate_rule",
 ]
 
 # Which tools the gateway computes each evidence fact for (docs/CONTRACTS.md section 5).
@@ -226,20 +228,25 @@ def _cells_text(cells: Iterable[Cell]) -> str:
 def overlap_problems(
     rules: Iterable[AnyRule], catalog: Catalog, inventory: Inventory
 ) -> tuple[list[Problem], list[Problem]]:
-    """``(blocking, warnings)`` for each prohibition that covers calls another rule governs.
+    """``(blocking, warnings)``: duplicate rules, and prohibitions covering another rule's calls.
 
-    Blocking: a prohibition covers *every* call an approval rule holds. Engineers would be asked
-    to approve calls that can never run, so one of the two rules does not say what its author
-    meant; the build stops until one is reworded. Warning: any other overlap. A prohibition that
-    covers part of an approval rule, or a deny rule it makes redundant, is ordinary layering
-    (forbid this one tool outright, gate the rest of the group), but the author should see it.
-    Also a warning: a rule wholly inside another rule of the same kind and condition (a freeze
-    rule on db_write beside a freeze rule on all of Write), which changes no decision.
+    Blocking: two rules that are the same rule (same who, actions, where and condition; only the
+    clause differs): one of them was written by mistake, or the other was meant to say something
+    else. Blocking too: a prohibition covers *every* call an approval rule holds. Engineers
+    would be asked to approve calls that can never run, so one of the two rules does not say what
+    its author meant; the build stops until one is reworded. Warning: any other overlap. A
+    prohibition that covers part of an approval rule, or a deny rule it makes redundant, is
+    ordinary layering (forbid this one tool outright, gate the rest of the group), but the author
+    should see it. Also a warning: a rule wholly inside another rule of the same kind and
+    condition (a freeze rule on db_write beside a freeze rule on all of Write), which changes no
+    decision. Warnings come one per pair of rules, however many ways the pair overlaps; a rule
+    reported as a duplicate is left out of every other check, so it is reported once.
     """
-    rules = list(rules)
+    blocking, repeats = _duplicates(list(rules))
+    rules = [rule for rule in rules if rule.clause_id not in repeats]  # each reported once
+    blocked: set[frozenset[str]] = set()
     cells = {rule.clause_id: scope_cells(rule, catalog, inventory) for rule in rules}
-    blocking: list[Problem] = []
-    warnings: list[Problem] = []
+    found: list[tuple[frozenset[str], str]] = []
     for ban in (r for r in rules if isinstance(r, ProhibitionRule)):
         for other in (r for r in rules if r.clause_id != ban.clause_id):
             shared = cells[ban.clause_id] & cells[other.clause_id]
@@ -247,6 +254,7 @@ def overlap_problems(
                 continue
             covered = shared == cells[other.clause_id]
             if covered and isinstance(other, ApprovalRule):
+                blocked.add(frozenset({ban.clause_id, other.clause_id}))
                 blocking.append(
                     Problem(
                         code="unreachable_rule",
@@ -261,16 +269,60 @@ def overlap_problems(
             what = "holds for approval" if approval else "also denies"
             effect = "no approval lets them through" if approval else "it is redundant there"
             extent = "every call" if covered else "some calls"
-            warnings.append(
-                Problem(
-                    code="overlapping_rule",
-                    slot="actions",
-                    message=f"{ban.clause_id} always denies {extent} that {other.clause_id} "
-                    f"{what} (tools: {_cells_text(shared)}); for those calls of "
-                    f"{other.clause_id}, {effect}",
-                )
+            message = (
+                f"{ban.clause_id} always denies {extent} that {other.clause_id} {what} (tools: "
+                f"{_cells_text(shared)}); for those calls of {other.clause_id}, {effect}"
             )
-    return blocking, [*warnings, *_subsumed(rules, cells)]
+            found.append((frozenset({ban.clause_id, other.clause_id}), message))
+    found += _subsumed(rules, cells)
+    return blocking, _per_pair(found, blocked)
+
+
+def _ir_key(rule: AnyRule) -> str:
+    """The rule without its clause: equal keys mean the same rule (order of lists ignored)."""
+    data = rule.model_dump(mode="json", exclude={"clause_id", "source", "signoff", "parsed_by"})
+    data["actions"] = sorted(data["actions"])
+    if isinstance(data["resource"], dict):
+        data["resource"] = {"tiers": sorted(data["resource"]["tiers"])}
+    data.pop("assumed", None)
+    return json.dumps(data, sort_keys=True)
+
+
+def _duplicates(rules: list[AnyRule]) -> tuple[list[Problem], set[str]]:
+    """A blocking problem for each rule that repeats an earlier one exactly, and their ids."""
+    first: dict[str, str] = {}
+    problems: list[Problem] = []
+    repeats: set[str] = set()
+    for rule in rules:
+        key = _ir_key(rule)
+        if key not in first:
+            first[key] = rule.clause_id
+            continue
+        repeats.add(rule.clause_id)
+        problems.append(
+            Problem(
+                code="duplicate_rule",
+                slot="clause_id",
+                message=f"{rule.clause_id} is the same rule as {first[key]} (same who, actions, "
+                f"where and condition), so one of them adds nothing; delete {rule.clause_id}, or "
+                "reword it if it was meant to say something else",
+            )
+        )
+    return problems, repeats
+
+
+def _per_pair(
+    found: list[tuple[frozenset[str], str]], blocked: set[frozenset[str]]
+) -> list[Problem]:
+    """One warning per pair of rules, in the order first found; none for a pair that blocks."""
+    grouped: dict[frozenset[str], list[str]] = {}
+    for pair, message in found:
+        if pair not in blocked:
+            grouped.setdefault(pair, []).append(message)
+    return [
+        Problem(code="overlapping_rule", slot="actions", message="; also, ".join(messages))
+        for messages in grouped.values()
+    ]
 
 
 def _condition(rule: AnyRule) -> tuple[object, ...] | None:
@@ -291,11 +343,13 @@ def _condition(rule: AnyRule) -> tuple[object, ...] | None:
             return None
 
 
-def _subsumed(rules: list[AnyRule], cells: Mapping[str, frozenset[Cell]]) -> list[Problem]:
+def _subsumed(
+    rules: list[AnyRule], cells: Mapping[str, frozenset[Cell]]
+) -> list[tuple[frozenset[str], str]]:
     """A warning for each rule whose every call another rule of the same kind and condition
     already governs: it changes no decision, so its author may have meant something else.
     Of two rules with exactly the same scope, only the later one is reported."""
-    warnings: list[Problem] = []
+    warnings: list[tuple[frozenset[str], str]] = []
     for i, rule in enumerate(rules):
         key, mine = _condition(rule), cells[rule.clause_id]
         if key is None or not mine:
@@ -306,14 +360,11 @@ def _subsumed(rules: list[AnyRule], cells: Mapping[str, frozenset[Cell]]) -> lis
                 continue
             if mine == theirs and i < j:
                 continue  # reported once, on the later rule
-            warnings.append(
-                Problem(
-                    code="overlapping_rule",
-                    slot="actions",
-                    message=f"{rule.clause_id} is redundant: {wider.clause_id} already governs "
-                    f"every call it covers (tools: {_cells_text(mine)}) the same way, so "
-                    f"{rule.clause_id} changes no decision; narrow it or drop it",
-                )
+            message = (
+                f"{rule.clause_id} is redundant: {wider.clause_id} already governs every call it "
+                f"covers (tools: {_cells_text(mine)}) the same way, so {rule.clause_id} changes "
+                "no decision; narrow it or drop it"
             )
+            warnings.append((frozenset({rule.clause_id, wider.clause_id}), message))
             break  # one wider rule is enough to say so
     return warnings

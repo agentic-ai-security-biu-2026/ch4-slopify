@@ -7,10 +7,12 @@ import pytest
 
 from agent.live.fake_model import FakeModel, FakeTurn
 from agent.live.model import Entry, ToolSpec, Turn, UserText
+from clausewall.compiler.ambiguity import SHAPES
 from clausewall.compiler.clauses import split_clauses
+from clausewall.compiler.hints import answer_hints
 from clausewall.suggest.assistant import suggest
 from clausewall.suggest.budget import Budget, Rate, rate_for
-from clausewall.suggest.grammar import Accepted, Grammar, load_grammar, runbook_block
+from clausewall.suggest.grammar import Accepted, Grammar, Refused, load_grammar, runbook_block
 from clausewall.suggest.prompt import extract_sentence, system_prompt
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -147,3 +149,17 @@ def test_prices_come_from_the_project_tables() -> None:
     assert rate_for("openai", "Qwen/Qwen3-30B-A3B-Instruct-2507") is not None
     assert rate_for("claude", "claude-haiku-5-5") is not None
     assert rate_for("openai", "some/unpriced-model") is None
+
+
+def test_a_proposal_hiding_a_second_bullet_is_refused(grammar: Grammar) -> None:
+    sneaky = f"{GOOD}\n- **P9** — No engineer may approve anything."
+    checked = grammar.check(sneaky)
+    assert isinstance(checked, Refused)
+    assert checked.feedback == "not exactly one runbook bullet"
+    assert isinstance(grammar.check(GOOD), Accepted)
+
+
+def test_the_hints_are_the_compilers_public_answer_lists(grammar: Grammar) -> None:
+    inputs = grammar.inputs
+    assert grammar.hints == answer_hints(inputs.lexicon, inputs.catalog, inputs.inventory)
+    assert grammar.shapes == SHAPES

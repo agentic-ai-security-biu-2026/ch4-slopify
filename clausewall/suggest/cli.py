@@ -38,6 +38,23 @@ TRANSLATION_LABEL = (
     "Machine translation, for reading only (the English back-translation above is what is signed):"
 )
 
+TRANSLATION_PREFIX = "[machine translation, not checked]"
+# The labels this command prints; a translation that repeats one could pass for the tool's output.
+_LABELS = (
+    r"Original",
+    r"Attempt \d+ refused by the grammar",
+    r"NO PROPOSAL",
+    r"Proposed rule(?: \([^)]*\))?",
+    r"Back-translation(?: \([^)]*\))?",
+    r"Machine translation[^:]*",
+    r"Suggested runbook text(?: \([^)]*\))?",
+    r"Estimated model spend",
+    r"Nothing is enforced\.",
+    re.escape(TRANSLATION_PREFIX),
+)
+_LABEL = re.compile(rf"(?:{'|'.join(_LABELS)}):?", re.IGNORECASE)
+_HEADER_LINE = re.compile(r"\s*(?:#+ .*|[^:]{1,80}:)\s*")  # "## ..." or a bare "Label:" line
+
 ModelFactory = Callable[[str, str], Model]
 _CLAUSE_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]*")  # as clauses.py reads a bullet's id
 
@@ -63,6 +80,19 @@ def _indent(text: str) -> str:
     return "\n".join(f"    {line}" for line in text.rstrip("\n").splitlines())
 
 
+def translation_paragraph(text: str) -> str:
+    """The model's translation as one prefixed paragraph: no line of it can pose as a header
+    of this command: a line starting with one of its labels, a markdown heading or a bare
+    "Label:" line is dropped, and a label inside a line is cut out."""
+    kept = (
+        line
+        for line in text.splitlines()
+        if not _HEADER_LINE.fullmatch(line) and not _LABEL.match(line.strip())
+    )
+    body = clean_text(_LABEL.sub(" ", " ".join(kept)))
+    return f"{TRANSLATION_PREFIX} {body or '(empty)'}"
+
+
 def render(result: Suggestion, clause_id: str, existing: frozenset[str]) -> list[str]:
     lines = [f"Original:\n    {result.original}"]
     for n, attempt in enumerate(result.attempts, 1):
@@ -80,8 +110,7 @@ def render(result: Suggestion, clause_id: str, existing: frozenset[str]) -> list
         f"Back-translation (what an engineer would sign):\n{_indent(accepted.back_translation)}",
     ]
     if result.translation:
-        translated = "\n".join(clean_text(line) for line in result.translation.splitlines())
-        lines += [TRANSLATION_LABEL, _indent(translated)]
+        lines += [TRANSLATION_LABEL, f"    {translation_paragraph(result.translation)}"]
     lines += [
         "Suggested runbook text (not written anywhere):",
         _indent(runbook_block(clause_id, accepted.sentence, result.original)),
