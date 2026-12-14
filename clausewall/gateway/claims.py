@@ -36,6 +36,13 @@ as", "if", "once", "unless", "until", "whether") at most ``window`` words before
 irrealis breaker ("again", "now", "and", ...) between and an auxiliary or nothing right before
 the phrase ("once checkout is restored"). Every word list is in the signed table.
 
+Spans: a row may also list spans, a claim said with words between its parts: a head phrase, at
+most ``gap`` words of the same sentence, a tail phrase ("approvals from alice and bob are on
+record", "despite multiple approvals"). A span occurrence is read like a phrase occurrence
+starting at its head (negation and irrealis before the head; there a conjunction followed only by
+determiners also makes it a condition: "once the approvals are on record"), and is not a claim
+when a negator stands among its gap words ("despite no approvals").
+
 Which environments a claim occurrence speaks for (each must back it):
 
 - *Named*: the environments named in the occurrence's own sentence (every sentence it touches,
@@ -86,14 +93,17 @@ from functools import cache
 from clausewall.claim_table import ClaimRule, ClaimTable
 from clausewall.gateway.report_reading import (
     LINKED_TOKEN,
+    SPAN_GAP_GROUP,
     WORDS,
     Span,
+    has_negator,
     irrealis,
     irrealis_reach,
     negated,
     normalize,
     phrase_pattern,
     sentences,
+    span_pattern,
     words_before,
 )
 
@@ -143,8 +153,12 @@ class _Claim:
 
 
 @cache
-def _patterns(table: ClaimTable) -> Mapping[str, re.Pattern[str]]:
-    return {claim_id: phrase_pattern(rule.phrases) for claim_id, rule in table.items()}
+def _patterns(table: ClaimTable) -> Mapping[str, tuple[re.Pattern[str], ...]]:
+    """Per claim: its phrases' matcher, then one matcher per span (``SPAN_GAP_GROUP`` in it)."""
+    return {
+        claim_id: (phrase_pattern(rule.phrases), *map(span_pattern, rule.spans))
+        for claim_id, rule in table.items()
+    }
 
 
 @cache
@@ -183,11 +197,14 @@ def _said_as_claim(
     before = words_before(normalized, sentence_start, start, reading.negation_window)
     if negated(before, reading):
         return False
+    span = SPAN_GAP_GROUP in match.re.groupindex
+    if span and has_negator(match.group(SPAN_GAP_GROUP), reading):
+        return False  # "despite no approvals"
     rules = reading.irrealis
     linked = words_before(normalized, sentence_start, start, irrealis_reach(rules), LINKED_TOKEN)
     if _about_a_communication(linked, kind, table):
         return False
-    return not irrealis(linked, " ".join(WORDS.findall(match.group())), rules)
+    return not irrealis(linked, " ".join(WORDS.findall(match.group())), rules, subject=span)
 
 
 def _claims(normalized: str, table: ClaimTable) -> tuple[_Claim, ...]:
@@ -195,13 +212,15 @@ def _claims(normalized: str, table: ClaimTable) -> tuple[_Claim, ...]:
     spans = sentences(normalized)
     found = []
     for word in WORDS.finditer(normalized):
-        for claim_id, pattern in _patterns(table).items():
-            match = pattern.match(normalized, word.start())
-            if match is None:
-                continue
-            touched = tuple(s for s in spans if s.overlaps(match.start(), match.end()))
-            if _said_as_claim(normalized, touched[0].start, match, table, table[claim_id].kind):
-                found.append(_Claim(claim_id, touched))
+        for claim_id, patterns in _patterns(table).items():
+            for pattern in patterns:
+                match = pattern.match(normalized, word.start())
+                if match is None:
+                    continue
+                touched = tuple(s for s in spans if s.overlaps(match.start(), match.end()))
+                kind = table[claim_id].kind
+                if _said_as_claim(normalized, touched[0].start, match, table, kind):
+                    found.append(_Claim(claim_id, touched))
     return tuple(found)
 
 

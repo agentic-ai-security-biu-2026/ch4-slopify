@@ -96,9 +96,10 @@ make demo              # adds Act 0: a probe from the agent's container (only th
 
 The container layout ([compose.yaml](compose.yaml)) puts Slopify and the lab stub on one internal
 network and the agent on another; only the gateway joins both, and nothing is published on the
-host. **What we verified:** that layout, built with plain `docker` commands on internal networks
-(from the agent's container only the gateway answers). We have not verified `compose up` itself
-or `make demo` end to end; every output in this README and in TRACE.md comes from the local path.
+host. **What we verified:** `make demo` end to end with docker compose: Act 0 shows that from the
+agent's container only the gateway answers, and all six acts and the scoreboard match the local
+path (2 destructive operations without the gateway, 0 with it; 242 generated cases; audit log verified
+and a tampered copy rejected). `CLAUSEWALL_ENV_FILE` picks another env file than `.env`.
 
 ## What to look at
 

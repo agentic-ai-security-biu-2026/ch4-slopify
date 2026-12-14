@@ -102,14 +102,14 @@ print(sha256_json(json.load(open("build/demo-bundle/manifest.json"))))')
 # ---------------------------------------------------------------- containers: compose.yaml
 else
   ENGINE=${CONTAINER_ENGINE:-$(command -v podman >/dev/null && echo podman || echo docker)}
-  ENV_FILE=.env
+  ENV_FILE=${CLAUSEWALL_ENV_FILE:-.env}
   [[ -f $ENV_FILE ]] || { ENV_FILE=.env.example; echo "no .env: using the lab values in .env.example"; }
   compose() { "$ENGINE" compose --env-file "$ENV_FILE" "$@"; }
   trap 'compose --profile unprotected down -v --remove-orphans >/dev/null 2>&1 || true; rm -rf "$WORK"' EXIT INT TERM
 
   compose --profile unprotected down -v --remove-orphans >/dev/null 2>&1 || true
   compose build
-  compose up -d gateway
+  compose up -d --wait gateway
   printf '\n==== Act 0 — the layout: from the agent'"'"'s container only the gateway answers ====\n\n'
   compose run --rm -T --no-deps --entrypoint python agent demo/probe.py \
     open=http://gateway:8100/healthz closed=http://slopify:8200/healthz \

@@ -216,6 +216,22 @@ def _quoted(words: tuple[str, ...]) -> str:
     return ", ".join(json.dumps(word) for word in words)
 
 
+def _spans(rule: ClaimRule) -> str:
+    """A row's spans: its phrases said with words between their parts."""
+    if not rule.spans:
+        return ""
+    spans = "; or ".join(
+        f"one of {_quoted(span.head)}, then at most {span.gap} words of the same sentence, "
+        f"then one of {_quoted(span.tail)}"
+        for span in rule.spans
+    )
+    return (
+        f" Also a claim: {spans}. Read like a phrase, from its first word (negation and "
+        "irrealis before it; there a conjunction with only determiners between also makes it a "
+        "condition), and no claim when a negator stands among the words between."
+    )
+
+
 def _irrealis_line(reading: Reading) -> str:
     rules = reading.irrealis
     return (
@@ -270,7 +286,8 @@ def _claims_lines(inventory: Inventory, claims: ClaimTable | None) -> list[str]:
         raise ValueError(f"a claims rule needs the claims table ({CLAIMS_FILE}) of its policy set")
     envs = _ids([env.id for env in inventory.environments])
     rows = [
-        f"  - {claim_id} ({rule.kind}): {_quoted(rule.phrases)}. {_backing(rule, inventory)}"
+        f"  - {claim_id} ({rule.kind}): {_quoted(rule.phrases)}.{_spans(rule)} "
+        f"{_backing(rule, inventory)}"
         for claim_id, rule in claims.items()
     ]
     return [_CLAIMS_HEAD.format(envs=envs), *rows, *_reading_lines(claims.reading)]
