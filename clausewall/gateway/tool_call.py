@@ -40,13 +40,14 @@ from clausewall.gateway.pipeline import (
     Request,
     denial_reply,
     deny,
+    evaluated_fields,
     hash_or_none,
     refuse,
     request_clock,
     valid_bundle,
     write_decision,
 )
-from clausewall.gateway.sql_reading import UnreadableSqlError, evaluated_tool
+from clausewall.gateway.sql_reading import Evaluation, UnreadableSqlError, evaluation
 from clausewall.gateway.state import (
     PLATFORM_TARGET,
     CallEnd,
@@ -73,8 +74,9 @@ MISSING_EVIDENCE: Mapping[str, str] = MappingProxyType(
 )
 UNKNOWN_KIND_MISSING = "no evidence observed by the gateway"
 UNREADABLE_MISSING = (
-    "P4 reads plain English only: the post has a character other than ASCII, white space or "
-    "punctuation (another script, an accent, an emoji or symbol); write it in plain ASCII"
+    "P4 reads plain English only: the post has a character it does not read (a control or "
+    "invisible character, a letter, accent or digit outside ASCII, an emoji, a check mark or "
+    "another symbol that is itself a claim); write it in plain ASCII"
 )
 
 
@@ -90,6 +92,7 @@ class Call:
     target: CallTarget
     now: datetime
     evaluated_as: str  # the catalog tool Cedar evaluated it as (``sql_reading``); usually ``tool``
+    evaluated_because: str | None = None  # the SQL keyword(s) that made it ``evaluated_as``
 
     @property
     def request_id(self) -> str:
@@ -110,12 +113,17 @@ def call_tool(
         draft = replace(draft, session_id=session_id)
         name, checked, target = _catalog(bundle, tool, args)  # 6
         evaluated, target = _evaluated_as(bundle, name, checked, target)  # 6, SQL (§6.1)
-        call = Call(bundle, principal, session_id, name, checked, target, now, evaluated)
+        call = Call(
+            bundle, principal, session_id, name, checked, target, now, evaluated.tool,
+            evaluated.because,
+        )  # fmt: skip
+        other = evaluated.tool != name
         draft = replace(
             draft,
             resource=entity_string(target.resource),
             request_id=call.request_id,
-            evaluated_as=evaluated if evaluated != name else None,
+            evaluated_as=evaluated.tool if other else None,
+            evaluated_because=evaluated.because if other else None,
         )
         if principal not in bundle.principals:  # 7
             raise DeniedError(deny("unknown_principal"))
@@ -131,8 +139,9 @@ def call_tool(
         return AUDIT_UNAVAILABLE
     if decision.outcome == "require_approval":
         held = held_call(
-            principal, call.tool, target.resource, call.args, deps.tiers, decision, now
-        )
+            principal, call.tool, target.resource, call.args, deps.tiers, decision, now,
+            call.evaluated_as, call.evaluated_because,
+        )  # fmt: skip
         deps.store.update(lambda state: (mark_pending(state, call.request_id, held), None))
     if decision.outcome != "allow":
         return denial_reply(draft, decision, named)
@@ -196,20 +205,20 @@ def _catalog(
 
 def _evaluated_as(
     bundle: Bundle, tool: str, args: dict[str, object], target: CallTarget
-) -> tuple[str, CallTarget]:
+) -> tuple[Evaluation, CallTarget]:
     """Step 6, for a tool that carries SQL (docs/CONTRACTS.md 6.1): the catalog tool it is
     evaluated as, and that tool's Cedar action on the same resource. Unreadable SQL, or an
     equivalent tool the bundle's catalog lacks or that targets something else, is a deny."""
     try:
-        evaluated = evaluated_tool(tool, args)
+        evaluated = evaluation(tool, args)
     except UnreadableSqlError as exc:
         raise DeniedError(deny(exc.reason)) from exc
-    if evaluated == tool:
-        return tool, target
-    spec, own = bundle.catalog.tools.get(evaluated), bundle.catalog.tools[tool]
+    if evaluated.tool == tool:
+        return evaluated, target
+    spec, own = bundle.catalog.tools.get(evaluated.tool), bundle.catalog.tools[tool]
     if spec is None or spec.resource_arg != own.resource_arg:
         raise DeniedError(deny(UnreadableSqlError.reason))
-    action = EntityUid(type=f"{NAMESPACE}::Action", id=evaluated)
+    action = EntityUid(type=f"{NAMESPACE}::Action", id=evaluated.tool)
     return evaluated, CallTarget(action=action, resource=target.resource)
 
 
@@ -321,8 +330,7 @@ def _execute(deps: Deps, draft: Draft, decided: AuditLine, call: Call) -> Reply:
     )
     started = deps.store.update(lambda state: begin_call(state, call.principal, env, writes))
     reply = _call_backend(deps, call)
-    evaluated = {"evaluated_as": draft.evaluated_as} if draft.evaluated_as else {}
-    receipt = {"decision": "allow", "receipt_id": draft.receipt_id, **evaluated}
+    receipt = {"decision": "allow", "receipt_id": draft.receipt_id, **evaluated_fields(draft)}
     try:
         deps.audit.append(
             result_line(

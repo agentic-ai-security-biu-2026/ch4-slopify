@@ -84,12 +84,27 @@ class HeldCall:
     tool: str
     resource: str  # "Environment::prod-checkout" / "Platform::slopify"
     tier: str | None  # the environment's tier from the bundle; None for the platform or unknown
-    args: str  # canonical, ASCII-only JSON of the args, cut to a bounded length
+    args: str  # canonical, ASCII-only JSON of the args; if long, head + "(N chars omitted)" + tail
     args_truncated: bool
-    args_sha256: str
+    args_sha256: str  # full sha256 of the args: approvals count only for exactly these args
     held_at: datetime
     policy_ids: tuple[str, ...]
     clauses: tuple[str, ...]
+    # a SQL call evaluated as another catalog tool (CONTRACTS.md 6.1): which, and the keyword(s)
+    evaluated_as: str | None = None
+    evaluated_because: str | None = None
+    args_omitted_chars: int = 0  # how many characters of ``args`` are not shown
+
+    def same_call(self, requester: str, tool: str, resource: str, args_sha256: str) -> bool:
+        """Whether a call is the one held here: same requester, tool, resource and full args
+        hash. The request id is a 64-bit prefix of a hash, so two different calls could share
+        one (a birthday collision is ~2^32 tries away); approvals are bound to this, not to it."""
+        return (self.requester, self.tool, self.resource, self.args_sha256) == (
+            requester,
+            tool,
+            resource,
+            args_sha256,
+        )
 
 
 @dataclass(frozen=True)
@@ -164,11 +179,16 @@ def set_simulated_now(state: GatewayState, now: datetime) -> GatewayState:
 
 def mark_pending(state: GatewayState, request_id: str, held: HeldCall) -> GatewayState:
     """Remember ``request_id`` as pending (most recent last) with what was held this time,
-    keeping its approvals (the id binds principal, tool and args, so it is the same call)."""
+    keeping its approvals only if it is the same call (``HeldCall.same_call``): a different call
+    with a colliding id starts with none, and the approvals of the call it displaces are gone
+    (fail closed)."""
     _aware(held.held_at, "held_at")
     previous = state.requests.get(request_id)
+    same = previous is not None and previous.held.same_call(
+        held.requester, held.tool, held.resource, held.args_sha256
+    )
     requests = {r: p for r, p in state.requests.items() if r != request_id}
-    requests[request_id] = Pending(held, () if previous is None else previous.approvals)
+    requests[request_id] = Pending(held, previous.approvals if same and previous else ())
     newest = list(requests)[-MAX_PENDING:]
     return replace(state, requests={r: requests[r] for r in newest})
 
@@ -186,8 +206,20 @@ def pending_newest_first(state: GatewayState) -> tuple[tuple[str, Pending], ...]
 
 
 def approvals_for(state: GatewayState, request_id: str) -> tuple[Approval, ...]:
+    """Every approval stored under ``request_id``, whatever call is held there."""
     pending = state.requests.get(request_id)
     return () if pending is None else pending.approvals
+
+
+def approvals_for_call(
+    state: GatewayState, request_id: str, requester: str, tool: str, resource: str, args_sha256: str
+) -> tuple[Approval, ...]:
+    """The approvals of ``request_id`` only if what is held under it is exactly this call
+    (``HeldCall.same_call``); none for a call whose id merely collides with it."""
+    pending = state.requests.get(request_id)
+    if pending is None or not pending.held.same_call(requester, tool, resource, args_sha256):
+        return ()
+    return pending.approvals
 
 
 def record_approval(

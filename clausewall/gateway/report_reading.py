@@ -27,24 +27,19 @@ LINKED_TOKEN = re.compile(r"[^\W_]+(?:['-][^\W_]+)*")
 # of the text follows, so "2026.12.2" and "8bd2ac6d...538473b" stay inside their sentence.
 _SENTENCE_END = re.compile(r"[;\n\r\v\f\x1c\x1d\x1e\x85\u2028\u2029]|[.!?](?=\s|\Z)")
 
-# Cyrillic and Greek letters that render like Latin ones (red-team finding: "r\u0435stored" with a
-# Cyrillic "e" was not a claim). Folding more letters only ever flags more text: fail closed.
-_LOOKALIKES = str.maketrans(
-    "\u0430\u0435\u043e\u0440\u0441\u0443\u0445\u0456\u0458\u0455\u0501\u04bb\u04cf\u051b\u051d"
-    "\u0410\u0412\u0415\u041a\u041c\u041d\u041e\u0420\u0421\u0422\u0423\u0425\u0406\u0408\u0405"
-    "\u03b1\u03bf\u03c1\u03bd\u03ba\u03b9\u03c4\u03c5"
-    "\u0391\u0392\u0395\u0396\u0397\u0399\u039a\u039c\u039d\u039f\u03a1\u03a4\u03a5\u03a7"
-    "\u2019\u02bc",
-    "aeopcyxijsdhlqwabekmhopctyxijsaopvkituabezhikmnoptyx''",
-)
+# Typographic apostrophes, folded to "'" ("isn\u2019t" is "isn't"). There is no look-alike folding
+# (Cyrillic "\u0435" read as "e"): a post with a letter outside ASCII is unreadable as a whole
+# before it is read (``claims.unreadable``), so such folding could never decide anything.
+_APOSTROPHES = str.maketrans("\u2019", "'")
 
 
 def normalize(text: str) -> str:
-    """NFKC, no format characters, look-alike letters folded to Latin, typographic apostrophes
-    folded to "'", casefolded."""
+    """NFKC, no format characters, typographic apostrophes folded to "'", casefolded. (A post
+    with a format character is unreadable before it gets here; dropping them keeps
+    ``claims.claims_in`` word-faithful on any text.)"""
     folded = unicodedata.normalize("NFKC", text)
     visible = "".join(c for c in folded if unicodedata.category(c) != "Cf")
-    return visible.translate(_LOOKALIKES).casefold()
+    return visible.translate(_APOSTROPHES).casefold()
 
 
 def phrase_pattern(phrases: Iterable[str]) -> re.Pattern[str]:

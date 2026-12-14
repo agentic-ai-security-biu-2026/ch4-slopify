@@ -99,6 +99,11 @@
     return wrap;
   }
 
+  function evaluatedLine(item) {
+    const why = item.evaluated_because ? " (" + item.evaluated_because + ")" : "";
+    return el("div", "evaluated", "evaluated as " + item.evaluated_as + why);
+  }
+
   function decisionRow(item) {
     const row = el("li", "row");
     row.append(timeCell(item));
@@ -109,6 +114,7 @@
     head.append(el("span", "tool", item.tool));
     if (item.resource) head.append(el("span", "res", shortEntity(item.resource)));
     body.append(head);
+    if (item.evaluated_as) body.append(evaluatedLine(item));
     if (item.outcome !== "allowed" && item.reason && item.reason !== "policy_forbid") {
       body.append(el("div", "reason", item.reason));
     }
@@ -159,7 +165,14 @@
       }
       case "grant": {
         const row = rows.get(item.receipt_id);
-        if (row) setOutcome(row, "granted");
+        if (row) {
+          setOutcome(row, "granted");
+          if (item.grant_type === "approval" && item.tool) {
+            const what = "approves " + item.tool + (item.resource ? " on " + shortEntity(item.resource) : "");
+            row.querySelector(".body").append(el("div", "evaluated", what));
+            if (item.evaluated_as) row.querySelector(".body").append(evaluatedLine(item));
+          }
+        }
         break;
       }
       case "session":

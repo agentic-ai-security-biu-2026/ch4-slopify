@@ -71,6 +71,9 @@ def _decision(line: Mapping[str, object], sentences: SignedSentences) -> Item | 
         "outcome": outcome,
         "principal": _text(line.get("principal"), 64),
         "tool": _text(tool, 64),
+        # a SQL call evaluated as another tool says so, and why (CONTRACTS.md 6.1)
+        "evaluated_as": _text(line.get("evaluated_as"), 64),
+        "evaluated_because": _text(line.get("evaluated_because"), 120),
         "resource": _text(line.get("resource"), 120),
         "reason": _text(line.get("reason"), 120),
         "clauses": [_clause(c, line, sentences) for c in clauses],
@@ -86,7 +89,10 @@ def _grant(line: Mapping[str, object]) -> Item:
         "grant_type": _text(grant.get("type"), 32),
         "principal": _text(line.get("principal"), 64),
         "tool": _text(grant.get("tool"), 64),
+        "evaluated_as": _text(grant.get("evaluated_as"), 64),
+        "evaluated_because": _text(grant.get("evaluated_because"), 120),
         "resource": _text(grant.get("resource"), 120),
+        "args_sha256": _text(grant.get("args_sha256"), 64),
     }
 
 

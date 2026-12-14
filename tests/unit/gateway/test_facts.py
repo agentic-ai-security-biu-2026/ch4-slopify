@@ -95,7 +95,7 @@ def test_entity_string() -> None:
 def test_request_id_is_the_contract_hash() -> None:
     expected = sha256_json(
         {"principal": "Agent::agent", "tool": DELETE[0], "args": {"env": "prod-checkout"}}
-    )[:16]
+    )[:32]
 
     assert request_id(AGENT, *DELETE) == expected
 

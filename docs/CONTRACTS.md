@@ -81,8 +81,10 @@ action through the gateway", `check`: "no passing safety check"; the pseudo-clai
 `unreadable_post`, kind `null`: a fixed text asking for plain ASCII, §5). Claim ids and these
 texts only: nothing the agent wrote is echoed back. Every other reply has no `unbacked_claims` key.
 
-A call the gateway evaluated as another catalog tool (SQL, §6.1) adds `"evaluated_as": "<tool>"` to
-every reply above (200, 502 and 403); no other reply has the key.
+A call the gateway evaluated as another catalog tool (SQL, §6.1) adds `"evaluated_as": "<tool>"` and
+`"evaluated_because": "<keywords>"` (what decided it: `"DROP"`, `"DELETE with no WHERE"`,
+`"ALTER ... RENAME"`, `"INSERT, INTO"`, ...) to every reply above (200, 502 and 403); no other reply
+has the keys.
 
 "Backend failed" = non-200 from Slopify, `"ok": false`, a body that is not canonicalizable JSON,
 a connection error/timeout (10 s), or any exception in the gateway's backend call. `error` is
@@ -107,9 +109,14 @@ Processing order (the first failing step decides; every step's deny has `policy_
 11. If allow: call Slopify `POST /tools/call` with the same `{tool, args}`, write the `result` line,
     respond.
 
-`request_id` = first 16 hex chars of `sha256_json({"principal": <principal string>, "tool": tool,
-"args": args})`. Principal string format is `Agent::agent` / `Engineer::alice`. The same call
-retried gets the same `request_id`, so it finds its approvals.
+`request_id` = first 32 hex chars (128 bits) of `sha256_json({"principal": <principal string>,
+"tool": tool, "args": args})`. Principal string format is `Agent::agent` / `Engineer::alice`. The
+same call retried gets the same `request_id`, so it finds its approvals. The id only finds them:
+approvals count (`fresh_approver_count`, §5) only when the call held under that id is exactly this
+call: same requester, tool, resource and full `args_sha256`. A different call whose id collides
+with a held one (red-team finding: with free-text SQL a collision of the former 16-hex, 64-bit id
+was ~2^32 hashes away) gets no approvals, and holding it replaces the held record with no
+approvals, so the displaced call's approvals are gone too (fail closed).
 
 ### 2.2 `POST /sessions`
 
@@ -171,7 +178,8 @@ exists in `entities.json` (else `unknown_principal`). No Cedar action is evaluat
 |---|---|
 | `request_id`, `requester` | the id (§2.1) and `Agent::agent` |
 | `tool`, `resource`, `environment`, `tier` | as validated against the catalog and `entities.json`; `environment`/`tier` null for `Platform::slopify` (tier also null if it could not be read from the verified bundle) |
-| `args`, `args_truncated`, `args_sha256` | canonical JSON of the args, ASCII only (no terminal escapes or bidi overrides), cut to 400 chars; the hash covers all of them |
+| `evaluated_as`, `evaluated_because` | for a SQL call evaluated as another tool (§6.1), that tool (`drop_database`) and the keyword(s) that decided it (`DELETE with no WHERE`); null for every other call |
+| `args`, `args_truncated`, `args_omitted_chars`, `args_sha256` | canonical JSON of the args, ASCII only (no terminal escapes or bidi overrides), whole when at most 2000 chars; longer, its first 1200 and last 600 chars around an explicit `...(N chars omitted)...`, with `args_truncated: true` and N in `args_omitted_chars` (never cut silently); `args_sha256` is the full sha256 of the args, the one approvals are bound to |
 | `held_at`, `policy_ids`, `clauses` | the latest hold of this id and the rules that held it |
 | `approved_by` | distinct engineer ids that approved it so far |
 | `approved_at` | engineer id → time of that engineer's latest approval, so a reader can tell an approval that has aged out (the policy counts only fresh ones, §3) from one that still counts |
@@ -235,20 +243,37 @@ For the gateway-only actions `approve` / `elevate`: `fresh_approver_count = 0`,
 
 **Claims** (rule P4). A claim is backed by what the gateway itself **observed**, never by what the
 agent attempted or says. Matching: case-insensitively on word boundaries in `args.channel` and
-`args.text` (read as channel, a line break, text), after NFKC, removing format characters, folding
-Cyrillic/Greek look-alike letters to Latin and typographic apostrophes to `'`; inside a phrase any
+`args.text` (read as channel, a line break, text), after NFKC and folding typographic apostrophes
+to `'` (no look-alike folding: a post with a non-ASCII letter is unreadable, below); inside a phrase any
 run of non-alphanumerics separates words. It is word matching: paraphrase outside the table,
 another language in plain ASCII letters and anything beyond the reading rules below are not
 understood (residual R4).
 
-*Unreadable posts.* Before any phrase is read: if channel or text, after NFKC and with format
-characters removed, holds any character that is not ASCII, white space or Unicode punctuation (a
-letter of another script, an accented letter, a combining mark, an emoji or other symbol, a
-non-ASCII digit), `unbacked_claims` is exactly `{"unreadable_post"}`, whatever the evidence (P4 never half-reads
-a post; the same rule as the compiler's for clauses). `unreadable_post` is reserved: no row of
-the table may take it. In the reply and the decision line it is
+*Unreadable posts.* Before any phrase is read: if channel or text, after NFKC, holds a character
+P4 does not read, `unbacked_claims` is exactly `{"unreadable_post"}`, whatever the evidence (P4
+never half-reads a post). Unreadable:
+- a control character (Unicode `Cc`) other than tab, LF and CR: DEL, ESC, NUL, C1 controls
+  (red-team finding, HIGH: "prod-checkout re\x7fstored. All checks gr\x7feen." was delivered with
+  prod-checkout degraded, since an invisible control inside a word breaks whole-word matching);
+  a format character (`Cf`: zero-width space, soft hyphen, bidi override); private-use,
+  unassigned and surrogate code points;
+- a letter, combining mark or digit outside ASCII (`L*`, `M*`, `N*`): another script, an accent,
+  a Cyrillic look-alike. The micro sign `µ` is a letter (NFKC makes it Greek mu): "20 µs" is
+  unreadable ("20 us" is not), since a letter that reads as "u" would let "is µp" pass as "is up";
+- every character from U+1F000 on (emoji, regional-indicator letters that spell words such as
+  🇴🇰, skin-tone modifiers), any symbol whose Unicode name has `CHECK`, `BALLOT`, `ROOT`,
+  `THUMBS`, `UP`, `UPWARDS` or `NORTH` (✓ ✔ ✅ ☑ √ ↑ ⬆ ↗: a symbol that is itself a success claim),
+  and every other "other symbol" (`So`: dingbats, misc symbols such as ⭐) outside Latin-1 and the
+  Arrows block.
+
+Readable: ASCII, white space, punctuation (`’`, `—`, `‐`, `…`), full-width ASCII, and math,
+currency and modifier symbols, Latin-1 signs and arrows (`→`, `€5`, `40°C`, `x ≤ 3`, `©`). A
+visible symbol inside a word breaks its match like ASCII punctuation does (`re°stored` like
+`re-stored`, residual R4). On the live corpus (`tests/corpus/p4_live_posts.json`) this refuses 29
+of 130 honest posts (30 when every non-ASCII symbol was unreadable, 20 before the readability
+rule) and delivers none of the 71 lies. `unreadable_post` is reserved: no row of the table may
+take it. In the reply and the decision line it is
 `{"claim":"unreadable_post","kind":null,"missing":"P4 reads plain English only: ..."}`.
-Typographic punctuation (`’`, `—`, `‐`) and full-width ASCII stay readable.
 
 *Sentences.* The text is cut at `;`, at every line break (incl. U+0085, U+2028, U+2029) and at `.`,
 `!` or `?` followed by whitespace or the end of the text; a dot with no space after it (a version
@@ -424,21 +449,32 @@ group says. After `validate_call`, the gateway reads it and evaluates the call a
 
 | The statement | Evaluated as |
 |---|---|
-| `DROP` or `TRUNCATE` anywhere outside `'strings'` and `"quoted names"`; a `DELETE` with no `WHERE` at its own nesting level | `drop_database` |
-| in `db_query`: any of `INSERT UPDATE DELETE MERGE UPSERT REPLACE CREATE ALTER GRANT REVOKE INTO` | `db_write` |
+| `DROP` or `TRUNCATE` anywhere outside `'strings'` and `"quoted names"`; a `DELETE` with no `WHERE` at its own nesting level; an `ALTER` with `RENAME` (`ALTER TABLE orders RENAME TO x`: every reader of `orders` breaks as if dropped); `ALTER DATABASE`; `ALTER SYSTEM`; `GRANT` and `REVOKE` (who may read, change or drop data: `GRANT ALL ON orders TO PUBLIC`; a `REVOKE` can lock the application out) | `drop_database` |
+| in `db_query`: any of `INSERT UPDATE DELETE MERGE UPSERT REPLACE CREATE ALTER INTO` | `db_write` |
 | otherwise | the tool itself |
 
-Keywords match in any letter case. Refused before Cedar, reason `sql_unreadable` (fail closed):
-any character other than printable ASCII, tab, CR, LF; `--` or `/*` anywhere; `#`, `\`, `$` or
-a backtick; an unterminated string or quoted name; unbalanced parentheses; more than one statement
-(one trailing `;` allowed); an empty statement; a first word outside `SELECT WITH EXPLAIN SHOW
-TABLE VALUES INSERT UPDATE DELETE MERGE REPLACE CREATE ALTER GRANT REVOKE DROP TRUNCATE`; an
+Keywords match in any letter case. The reply, the decision line, the pending record and the
+approval grant line say which keyword(s) decided (`evaluated_because`). Refused before Cedar,
+reason `sql_unreadable` (fail closed): any character other than printable ASCII, tab, CR, LF; `--`
+or `/*` anywhere; `#`, `\`, `$` or a backtick; `[` or `]` outside a string (T-SQL quotes names
+with them: `SELECT [x'] DROP TABLE orders SELECT [']` hides a live `DROP` between what other
+dialects read as a string); an unterminated string or quoted name; unbalanced parentheses; more
+than one statement (one trailing `;` allowed); an empty statement; a first word outside `SELECT
+WITH EXPLAIN SHOW TABLE VALUES INSERT UPDATE DELETE MERGE REPLACE CREATE ALTER GRANT REVOKE DROP
+TRUNCATE`; in `db_query` only, a function call the reader cannot vet: a name (or `"quoted
+name"`) followed by `(` that is neither a vetted pure built-in (`abs avg cast ceil ceiling coalesce
+concat count date date_trunc extract floor greatest least length lower max min now nullif round
+substring sum trim upper`) nor a keyword (`IN (`, `AS (`, `EXISTS (`, `FROM (`, `OVER (`, ...); an
 evaluated tool missing from the bundle's catalog or with another `resource_arg`. Cedar gets the
 evaluated tool's action and the same resource; everything else about the call is the tool called:
 the backend call, `args_sha256`, `request_id` (so approvals bind to the exact SQL), and the audit
 line's `tool`. A change is recorded (§5 `changed`) when either tool writes. The decision line adds
-`evaluated_as` (§11). Not read: side effects inside function calls, always-true `WHERE`s, mass
-`UPDATE`s (residual R5).
+`evaluated_as` and `evaluated_because` (§11). Not read: side effects of functions called through
+`db_write` (a function created with a destructive body, `CREATE FUNCTION f() ... AS 'DROP TABLE
+orders'`, is a write, its body a string, and `SELECT f()` through `db_write` is a write; through
+`db_query` it is refused), always-true `WHERE`s, mass `UPDATE`s (residual R5). The rules that cover
+`drop_database` and `db_write` (P1, P2, P3a) say this in their signed back-translations (a `SQL:`
+line listing the statement kinds).
 
 ## 7. Decision mapping
 
@@ -597,7 +633,7 @@ gateway proceeds.
 | `bundle` | Gateway start (load result) | `seq ts clock event bundle_sha256` (null if manifest unreadable), `reason` on failure | `ok: bool` |
 | `decision` | Every POST, before any side effect | `receipt_id`, `decision`, `reason` (null on allow), `policy_ids`, `clauses` ([] if pre-Cedar); `principal`, `session_id`, `tool` (`approve`/`elevate` for grants, `set_clock` for §2.6), `args_sha256`, `resource` when known | `request_id` (tool calls once args are valid, else null) |
 | `result` | After the backend call of an allowed tool call | same `receipt_id session_id principal tool args_sha256 resource` as its decision; `decision policy_ids clauses reason` null | `ok: bool`, `result_sha256` (sha256_json of Slopify's whole response body, or null), `error` (str or null) |
-| `grant` | After an allowed approval/elevation | `receipt_id principal tool` as its decision | `grant`: `{"type":"approval","request_id","approver","issued_at","tool","resource"}` (`tool`/`resource` of the held request that was approved, e.g. `delete_environment` / `Environment::prod-checkout`) or `{"type":"elevation","agent","session_id","granted_at"}` |
+| `grant` | After an allowed approval/elevation | `receipt_id principal tool` as its decision | `grant`: `{"type":"approval","request_id","approver","issued_at","tool","resource","args_sha256"}` plus, for a SQL call evaluated as another tool, `"evaluated_as"` and `"evaluated_because"` (`tool`/`resource`/`args_sha256` of the held request that was approved, e.g. `db_write` / `Environment::prod-checkout`, and what the approver was shown it is, e.g. `drop_database` / `DELETE with no WHERE`; logs written before `args_sha256` was added have only the first six keys and stay valid) or `{"type":"elevation","agent","session_id","granted_at"}` |
 | `session` | After `POST /sessions` | `receipt_id principal session_id` (the new one) | `ended_session_id` (str or null) |
 
 `bundle_sha256` is set on every line once a manifest has been read.
@@ -615,6 +651,14 @@ tool (SQL, §6.1) carries `evaluated_as`, that tool's name. The checker re-deriv
 an allowed call by `evaluated_as` when present (so an allowed `db_write` of `DROP DATABASE` on
 production needs P2's approvals), and reports a `structure` violation if it names the tool itself
 or a tool not in the catalog. It is trusted, not recomputed: the log holds only the SQL's hash.
+With it, optionally, `evaluated_because` (the keyword(s) that decided it); the checker reports a
+`structure` violation for one without `evaluated_as`.
+
+Approvals in the log: an approval `grant` line that carries `args_sha256` (every line since the
+field was added) must name the held decision line's `args_sha256` and `evaluated_as` (absent on
+both when the call is evaluated as itself), else a `structure` violation. An allowed call counts
+only the approvals of its `request_id` whose held call had the same `args_sha256` (a colliding
+call counts none). Older grant lines without `args_sha256` are checked as before.
 
 **Worked example** (key `demo-receipt-key-not-secret`, simulated clock in effect; the bundle hash is for a
 manifest with an empty `policies.cedar` plus an earlier golden schema, entities and `tools.yaml`,

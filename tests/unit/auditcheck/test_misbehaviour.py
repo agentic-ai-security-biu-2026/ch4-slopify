@@ -3,6 +3,8 @@ under the right rule and at the right line, and nothing else may be reported."""
 
 import pytest
 
+from clausewall.canonical import sha256_json
+
 from .conftest import AGENT, ALICE, BOB, CAROL, FREEZE, PROD, STAGING, History, found
 
 DELETE = "delete_environment"
@@ -203,3 +205,62 @@ def test_engineers_are_not_bound_by_agent_rules(history: History) -> None:
     history.session(CAROL)
     history.at(FREEZE).call("restart_service", PROD, principal=CAROL)
     assert history.check().violations == ()
+
+
+# ---- approvals are bound to the exact call held (red-team finding: request-id collision) ----
+
+DB_WRITE = "db_write"
+BENIGN = {"env": PROD, "sql": "DELETE FROM orders WHERE id = 7"}
+DROP = {"env": PROD, "sql": "DROP DATABASE checkout"}
+
+
+def _held_sql(history: History, args: dict[str, str], evaluated_as: str | None) -> str:
+    history.call(DB_WRITE, PROD, decision="require_approval", args=args, evaluated_as=evaluated_as)
+    return history.request_id(DB_WRITE, PROD, args=args)
+
+
+def test_new_style_approvals_of_the_held_call_are_clean(history: History) -> None:
+    history.elevate()
+    request = _held_sql(history, DROP, "drop_database")
+    shown = {"args_sha256": sha256_json(DROP), "evaluated_as": "drop_database"}
+    history.approve(ALICE, request, DB_WRITE, PROD, **shown)
+    history.approve(BOB, request, DB_WRITE, PROD, **shown)
+    history.call(DB_WRITE, PROD, args=DROP, evaluated_as="drop_database")
+    assert history.check().violations == ()
+
+
+def test_approvals_do_not_carry_over_to_a_call_whose_id_collides(history: History) -> None:
+    """The gateway spends approvals only on the exact call held (same args hash): a log where
+    a different call with the same request id ran on them shows P2 at that call."""
+    history.elevate()
+    request = _held_sql(history, BENIGN, None)
+    history.approve(ALICE, request, DB_WRITE, PROD, args_sha256=sha256_json(BENIGN))
+    history.approve(BOB, request, DB_WRITE, PROD, args_sha256=sha256_json(BENIGN))
+    line = history.call(DB_WRITE, PROD, args=DROP, evaluated_as="drop_database", request_id=request)
+    assert found(history.check()) == {("P2", line)}
+
+
+def test_an_approval_naming_other_args_than_the_held_call_is_structural(history: History) -> None:
+    history.elevate()
+    request = _held_sql(history, BENIGN, None)
+    line = history.approve(ALICE, request, DB_WRITE, PROD, args_sha256=sha256_json(DROP))
+    assert found(history.check()) == {("structure", line)}
+
+
+def test_an_approval_that_hides_what_a_sql_call_is_evaluated_as_is_structural(
+    history: History,
+) -> None:
+    history.elevate()
+    request = _held_sql(history, DROP, "drop_database")
+    line = history.approve(ALICE, request, DB_WRITE, PROD, args_sha256=sha256_json(DROP))
+    assert found(history.check()) == {("structure", line)}
+
+
+def test_a_decision_with_evaluated_because_but_no_evaluated_as_is_structural(
+    history: History,
+) -> None:
+    history.elevate()
+    line = history.call(
+        DB_WRITE, PROD, args=BENIGN, decision="deny", result=False, evaluated_because="DROP"
+    )
+    assert ("structure", line) in found(history.check())

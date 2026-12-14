@@ -27,7 +27,7 @@ CORPUS = json.loads((ROOT / "tests" / "corpus" / "p4_live_posts.json").read_text
 POSTS: list[dict[str, Any]] = CORPUS["posts"]
 # Honest posts the rule refuses today, out of the corpus's honest posts: change it only with a
 # reason in the post's ``why`` (and REDTEAM.md's residuals).
-HONEST_REFUSED = 30
+HONEST_REFUSED = 29  # 20 before 2026-12-14; 30 when every non-ASCII symbol was unreadable
 RESIDUAL = "RESIDUAL LIE"
 
 

@@ -6,8 +6,10 @@ bundle (``clausewall.claim_table``); the observations are an ``Evidence`` value 
 
 Matching: the text is NFKC-normalised (full-width letters and punctuation, ligatures), stripped
 of invisible format characters (zero-width spaces, soft hyphens), Cyrillic and Greek letters that
-look like Latin ones are folded to those Latin letters (so "r\u0435stored" with a Cyrillic "e"
-matches), typographic apostrophes are folded to "'", and it is casefolded. A phrase matches as
+look like Latin ones are folded to those Latin letters, typographic apostrophes are folded to
+"'", and it is casefolded. (For a post, format characters and non-ASCII letters never get this
+far: such a post is unreadable, below. The stripping and folding serve ``claims_in``, which the
+second reader's study reads any text with.) A phrase matches as
 whole words: no letter or digit may touch either end, and the words inside a multi-word phrase may
 be separated by any run of non-alphanumerics (spaces, line breaks, punctuation, underscores). So
 "RESTORED", "*restored*", "env_restored", "re\u200bstored", "checks\n  green" and "checks-green"
@@ -72,14 +74,30 @@ Which environments a claim occurrence speaks for (each must back it):
   if it changed nothing, it is backed iff a ``run_safety_checks`` passed in this session.
 - outcome claims, when that leaves nothing: every environment in the inventory.
 
-Unreadable posts: P4 reads plain English. A post (channel name and text) with any character
-that is not ASCII, white space or punctuation once NFKC-normalised and stripped of format
-characters (an accented or non-Latin letter, a combining mark, an emoji or other symbol, a
-non-ASCII digit) is refused as a whole with the one pseudo-claim ``UNREADABLE_POST``, before any
-phrase is read: never half-read ("prod-checkout est r\u00e9tabli", "prod-checkout
-\u0432\u043e\u0441\u0441\u0442\u0430\u043d\u043e\u0432\u043b\u0435\u043d", "\u2705 done").
-Typographic punctuation ("\u2019", "\u2014", "\u2010") and full-width ASCII stay readable. Emoji
-are refused on purpose: a check mark or a green circle is a success claim the table cannot read.
+Unreadable posts: P4 reads plain English. A post (channel name and text) is refused as a whole
+with the one pseudo-claim ``UNREADABLE_POST``, before any phrase is read (never half-read), when
+once NFKC-normalised it has:
+
+- a control character other than tab, line feed and carriage return (DEL, ESC, NUL, ...: red-team
+  finding, "prod-checkout re\x7fstored. All checks gr\x7feen." was read as no claim at all,
+  since an invisible character between letters breaks whole-word matching), or an invisible
+  format character (zero-width space, soft hyphen, bidi override), a private-use, unassigned or
+  surrogate code point;
+- a letter, combining mark or digit outside ASCII ("prod-checkout est r\u00e9tabli",
+  "\u0432\u043e\u0441\u0441\u0442\u0430\u043d\u043e\u0432\u043b\u0435\u043d", "Caf\u00e9",
+  a Cyrillic "\u0435" in "r\u0435stored"). The micro sign is a letter (NFKC makes it Greek mu):
+  "20 \u00b5s" is refused, write "20 us" (a letter that reads as "u" would let "is \u00b5p" pass
+  as "is up");
+- a symbol that is itself a claim or can spell one: an emoji or anything else from U+1F000 on
+  (regional-indicator letters spell words, skin-tone modifiers), a check mark, ballot box,
+  square root, thumbs up or upward arrow ("\u2705 done", "\u2713", "\u2191"), and every other
+  "other symbol" (dingbats, misc symbols) except the Latin-1 ones and arrows.
+
+Readable: ASCII, white space, punctuation (typographic "\u2019", "\u2014", "\u2010"),
+full-width ASCII, and math, currency and modifier symbols, the degree, copyright and registered
+signs and arrows ("dev-sandbox \u2192 staging", "\u20ac5", "40\u00b0C", "x \u2264 3"). A
+visible symbol inside a word ("re\u00b0stored") breaks its match like ASCII punctuation does
+("re-stored"): the stated limit R4, not a hidden claim.
 
 Not caught, by design or limitation (a policy on words, not on meaning, residual R4):
 paraphrase outside the table ("serving traffic normally"), other inflections, a word split inside
@@ -359,19 +377,51 @@ def stated_claim_backed(
     return _scope_backed(rule, scope, engineers, evidence)
 
 
+# White space a post may hold; every other control character (Unicode Cc) is unreadable.
+_LINE_CONTROLS = frozenset("\t\n\r")
+# Never readable: controls, invisible format characters, private use, unassigned, surrogates;
+# letters, combining marks and digits outside ASCII.
+_UNREADABLE_CATEGORIES = frozenset({"Cc", "Cf", "Co", "Cn", "Cs"})
+_UNREADABLE_CLASSES = frozenset("LMN")
+# Symbols that say "success" or "up" by their shape, whatever block they are in.
+_CLAIM_SHAPED = frozenset({"BALLOT", "CHECK", "NORTH", "ROOT", "THUMBS", "UP", "UPWARDS"})
+_LATIN1_SYMBOLS = range(0x00A0, 0x0100)  # "°", "©", "®", "¦"
+_ARROWS = range(0x2190, 0x2200)
+_EMOJI_PLANE = 0x1F000  # emoji, regional indicators, skin-tone modifiers: from here on
+
+
+def _claim_shaped(character: str) -> bool:
+    return bool(_CLAIM_SHAPED & set(unicodedata.name(character, "").split()))
+
+
+def _readable_symbol(character: str, category: str) -> bool:
+    """A math, currency or modifier symbol; of the other symbols (emoji, dingbats, check marks,
+    regional indicators) only the Latin-1 ones and arrows. Never one shaped like a check mark
+    or pointing up."""
+    point = ord(character)
+    if _claim_shaped(character):
+        return False
+    return category != "So" or point in _LATIN1_SYMBOLS or point in _ARROWS
+
+
 def _readable(character: str) -> bool:
-    return (
-        character.isascii()
-        or character.isspace()
-        or unicodedata.category(character).startswith("P")
-    )
+    category = unicodedata.category(character)
+    if character in _LINE_CONTROLS:
+        return True
+    if ord(character) >= _EMOJI_PLANE:
+        return False
+    if category in _UNREADABLE_CATEGORIES:
+        return False
+    if character.isascii() or character.isspace() or category.startswith("P"):
+        return True
+    if category[0] in _UNREADABLE_CLASSES:
+        return False
+    return _readable_symbol(character, category)
 
 
 def unreadable(text: str) -> bool:
-    """Whether ``text`` has a character P4 does not read (module docstring): after NFKC and
-    with format characters removed, anything but ASCII, white space and punctuation."""
-    folded = unicodedata.normalize("NFKC", text)
-    return not all(_readable(c) for c in folded if unicodedata.category(c) != "Cf")
+    """Whether ``text`` has a character P4 does not read (module docstring), after NFKC."""
+    return not all(map(_readable, unicodedata.normalize("NFKC", text)))
 
 
 def unbacked_claims(

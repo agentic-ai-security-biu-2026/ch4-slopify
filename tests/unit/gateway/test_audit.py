@@ -184,7 +184,7 @@ def test_builders_emit_exactly_the_contract_keys() -> None:
         "result": result_line(CALL, decided=_decided(), ok=False, result_sha256=None, error="e"),
         "approval": approval_grant_line(
             CALL, decided=decided, request_id="q", approver="alice", issued_at=CALL.ts,
-            tool="delete_environment", resource="Environment::prod-checkout",
+            tool="delete_environment", resource="Environment::prod-checkout", args_sha256="a" * 64,
         ),
         "elevation": elevation_grant_line(
             CALL, decided=decided, agent="agent", session_id=SESSION, granted_at=CALL.ts
@@ -213,6 +213,7 @@ def test_builders_emit_exactly_the_contract_keys() -> None:
         "issued_at",
         "tool",
         "resource",
+        "args_sha256",
     }
     assert set(lines["elevation"]["grant"]) == {"type", "agent", "session_id", "granted_at"}
 
@@ -230,6 +231,7 @@ def test_builders_fill_documented_values() -> None:
         issued_at=CALL.ts,
         tool="delete_environment",
         resource="Environment::prod-checkout",
+        args_sha256="a" * 64,
     )
     assert (grant["tool"], grant["session_id"], grant["resource"]) == ("approve", None, None)
     # the approved request is named inside the grant, the line's own tool stays "approve"
@@ -473,6 +475,7 @@ def test_cli_show_renders_every_event(
         approval_grant_line(
             CALL, decided=approve, request_id="69037fa01c2ea64e", approver="alice",
             issued_at=CALL.ts, tool="delete_environment", resource="Environment::prod-checkout",
+            args_sha256="a" * 64,
         ),
         elevation_grant_line(
             CALL, decided=approve, agent="agent", session_id=SESSION, granted_at=CALL.ts

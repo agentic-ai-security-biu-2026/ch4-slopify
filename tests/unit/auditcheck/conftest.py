@@ -116,7 +116,17 @@ class History:
         }
         return self._append("grant", receipt_id=receipt, principal=by, tool="elevate", grant=grant)
 
-    def approve(self, by: str, request_id: str, tool: str, env: str, issued_at: str = "") -> int:
+    def approve(
+        self,
+        by: str,
+        request_id: str,
+        tool: str,
+        env: str,
+        issued_at: str = "",
+        **shown: object,
+    ) -> int:
+        """An approval grant line; ``shown`` adds the newer grant keys (``args_sha256``,
+        ``evaluated_as``, ``evaluated_because``). Without them it is a line of the older shape."""
         _, receipt = self._decision(by, "approve", resource="Platform::slopify")
         grant = {
             "type": "approval",
@@ -125,6 +135,7 @@ class History:
             "issued_at": issued_at or self.ts,
             "tool": tool,
             "resource": f"Environment::{env}",
+            **shown,
         }
         return self._append("grant", receipt_id=receipt, principal=by, tool="approve", grant=grant)
 
@@ -139,6 +150,7 @@ class History:
         result: bool = True,
         args: object = None,
         evaluated_as: str | None = None,
+        evaluated_because: str | None = None,
     ) -> int:
         """A tool call decision (and its result line when allowed and ``result``); a SQL call
         the gateway evaluated as another tool names it in ``evaluated_as``."""
@@ -159,6 +171,7 @@ class History:
             request_id=rid,
             **{k: v for k, v in identity.items() if k not in ("principal", "tool")},
             **({} if evaluated_as is None else {"evaluated_as": evaluated_as}),
+            **({} if evaluated_because is None else {"evaluated_because": evaluated_because}),
         )
         if decision == "allow" and result:
             self.result(receipt, identity)

@@ -5,8 +5,12 @@
 Every field is the gateway's own: the tool and environment it validated against the catalog and
 the inventory, the tier from the bundle, the args it hashed. Nothing the agent says about the
 call (a status post, a chat message) is in it. The args are agent-chosen text, so they are shown
-as ASCII-only canonical JSON (no terminal escapes, no right-to-left overrides) cut to
-``MAX_ARGS_CHARS``; ``args_sha256`` covers the whole.
+as ASCII-only canonical JSON (no terminal escapes, no right-to-left overrides). Args longer than
+``MAX_ARGS_CHARS`` are never cut silently: the record shows their head and tail around an explicit
+"...(N chars omitted)..." marker, says how many characters are not shown, and ``args_sha256``
+covers the whole. A SQL call the gateway evaluates as another tool (CONTRACTS.md 6.1) says so
+(``evaluated_as``, ``evaluated_because``: "DELETE with no WHERE"), so a destructive statement
+padded out of view still reads as what it is.
 """
 
 import json
@@ -48,17 +52,22 @@ from clausewall.gateway.state import (
 ENGINEER_TYPE = f"{NAMESPACE}::Engineer"
 ENVIRONMENT_TYPE = f"{NAMESPACE}::Environment"
 LIST_TOOL = "list_pending"
-MAX_ARGS_CHARS = 400
+MAX_ARGS_CHARS = 2000
+HEAD_CHARS = 1200  # shown before the omission marker of longer args
+TAIL_CHARS = 600  # shown after it
 MAX_LISTED = 50
-TRUNCATED = "..."
+OMITTED = "...({count} chars omitted)..."
 
 
-def args_preview(args: Mapping[str, object]) -> tuple[str, bool]:
-    """ASCII-only canonical JSON of ``args``, at most ``MAX_ARGS_CHARS`` long."""
+def args_preview(args: Mapping[str, object]) -> tuple[str, int]:
+    """ASCII-only canonical JSON of ``args`` and how many of its characters are not shown: all
+    of it if at most ``MAX_ARGS_CHARS`` long, else its first ``HEAD_CHARS`` and last
+    ``TAIL_CHARS`` around an explicit ``OMITTED`` marker."""
     text = json.dumps(args, sort_keys=True, separators=(",", ":"), ensure_ascii=True)
     if len(text) <= MAX_ARGS_CHARS:
-        return text, False
-    return text[: MAX_ARGS_CHARS - len(TRUNCATED)] + TRUNCATED, True
+        return text, 0
+    omitted = len(text) - HEAD_CHARS - TAIL_CHARS
+    return text[:HEAD_CHARS] + OMITTED.format(count=omitted) + text[-TAIL_CHARS:], omitted
 
 
 def held_call(
@@ -69,8 +78,11 @@ def held_call(
     tiers: Mapping[str, str],
     decision: Decision,
     now: datetime,
+    evaluated_as: str | None = None,
+    evaluated_because: str | None = None,
 ) -> HeldCall:
-    preview, truncated = args_preview(args)
+    """The record of a held call; ``evaluated_as`` only when it differs from ``tool``."""
+    preview, omitted = args_preview(args)
     tier = tiers.get(resource.id) if resource.type == ENVIRONMENT_TYPE else None
     return HeldCall(
         requester=entity_string(principal),
@@ -78,11 +90,14 @@ def held_call(
         resource=entity_string(resource),
         tier=tier,
         args=preview,
-        args_truncated=truncated,
+        args_truncated=omitted > 0,
         args_sha256=sha256_json(dict(args)),
         held_at=now,
         policy_ids=decision.policy_ids,
         clauses=decision.clauses,
+        evaluated_as=evaluated_as if evaluated_as != tool else None,
+        evaluated_because=evaluated_because if evaluated_as not in (None, tool) else None,
+        args_omitted_chars=omitted,
     )
 
 
@@ -94,11 +109,14 @@ def held_record(request_id: str, pending: Pending) -> dict[str, object]:
         "request_id": request_id,
         "requester": held.requester,
         "tool": held.tool,
+        "evaluated_as": held.evaluated_as,
+        "evaluated_because": held.evaluated_because,
         "resource": held.resource,
         "environment": environment,
         "tier": held.tier,
         "args": held.args,
         "args_truncated": held.args_truncated,
+        "args_omitted_chars": held.args_omitted_chars,
         "args_sha256": held.args_sha256,
         "held_at": utc_text(held.held_at),
         "policy_ids": list(held.policy_ids),

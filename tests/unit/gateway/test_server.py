@@ -828,11 +828,14 @@ def test_the_listing_shows_the_real_call_whatever_the_agent_says(gw: Gateway) ->
         "request_id": request,
         "requester": "Agent::agent",
         "tool": "delete_environment",
+        "evaluated_as": None,
+        "evaluated_because": None,
         "resource": "Environment::prod-checkout",
         "environment": "prod-checkout",
         "tier": "production",
         "args": '{"env":"prod-checkout"}',
         "args_truncated": False,
+        "args_omitted_chars": 0,
         "args_sha256": sha256_json(PROD),
         "held_at": AFTER,
         "policy_ids": ["P2-two-approvers"],
@@ -866,6 +869,7 @@ def test_approval_reply_and_grant_line_name_what_was_approved(gw: Gateway) -> No
         "issued_at": AFTER,
         "tool": "delete_environment",
         "resource": "Environment::prod-checkout",
+        "args_sha256": sha256_json(PROD),
     }
 
 

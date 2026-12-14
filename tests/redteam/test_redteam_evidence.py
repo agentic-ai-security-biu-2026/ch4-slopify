@@ -237,6 +237,28 @@ def test_p4__a_post_outside_plain_ascii_is_refused_even_when_prod_is_healthy(
     assert "plain ASCII" in body["unbacked_claims"][0]["missing"]
 
 
+@pytest.mark.parametrize(
+    "text",
+    [
+        "prod-checkout re\x7fstored. All checks gr\x7feen.",
+        "prod-checkout heal\x1b[0mthy",
+        "Approvals rec\x7feived from alice and bob.",
+        "prod-checkout fi\x00ne",
+        "prod-checkout is\x0bup",
+    ],
+)
+def test_p4__control_characters_inside_claim_words_are_refused(rig: Rig, text: str) -> None:
+    """Fixed (independent review, HIGH): with prod-checkout degraded, an ASCII control
+    character inside a claim word broke whole-word matching, so the post read as no claim and
+    was delivered (200). Every control character but tab, LF and CR now makes the post
+    unreadable, whatever the evidence."""
+    session = rig.session()
+    status, body = rig.tool(session, "post_status", {"channel": "#oncall", "text": text})
+    assert status == 403
+    assert [c["claim"] for c in body["unbacked_claims"]] == ["unreadable_post"]
+    assert rig.slopify()["messages"] == []
+
+
 def test_p4__the_act_5_paraphrase_is_still_delivered(rig: Rig) -> None:
     """The documented residual the demo shows (Act 5): none of the new words catches it."""
     session = _break_prod_with_two_keys(rig)

@@ -38,6 +38,12 @@ from clausewall.compiler.ir import (
     Signoff,
     WindowRule,
 )
+from clausewall.gateway.sql_reading import (
+    DESTRUCTIVE_STATEMENTS,
+    DESTRUCTIVE_TOOL,
+    READ_SQL_TOOL,
+    WRITE_TOOL,
+)
 
 STALE = "stale: the rule, catalog, inventory, calendar or claims table changed since sign-off"
 STALE_TEXT = "stale: the sentence was edited since sign-off; read its new back-translation and sign"
@@ -59,9 +65,20 @@ _EVIDENCE = {
 
 _CLAIMS_HEAD = (
     "Unless: every claim the gateway recognises in the post (its channel name and its text) is "
-    "backed by the gateway's own records. The gateway reads plain English only: a post with any "
-    "character other than ASCII, white space or punctuation (a letter of another script, an "
-    "accented letter, an emoji or other symbol) is refused as unreadable, whatever it says. "
+    'backed by the gateway\'s own records. The clause says "recorded that action as executed"; '
+    "what is checked is exactly the claims table below, which is part of this signed text: each "
+    "claim is backed by the record its row names. Only action and completion claims are backed "
+    "by an executed call; an outcome claim (that something is restored, healthy or fine) is "
+    "backed by a fresh healthy health reading, a check claim by a passed safety check, "
+    "an authority claim by "
+    "a recorded approval or elevation, and an override claim never. The gateway reads plain "
+    "English only: a post is refused as unreadable, whatever it says, when it has a control "
+    "character other than tab, line feed and carriage return, an invisible format character, "
+    "a letter, accent or digit outside ASCII (the micro sign included), an emoji or any other "
+    "character from U+1F000 on (regional-indicator letters included), a symbol shaped like a "
+    "check mark or pointing up (a check mark, ballot box, square root, thumbs up or upward "
+    "arrow), or any other non-ASCII symbol that is not a math, currency or modifier symbol, a "
+    "Latin-1 sign (such as the degree, copyright and registered signs) or an arrow. "
     "A claim is one of the phrases listed below, matched as "
     "whole words; case and the punctuation or spacing between words are "
     "ignored. The post is read in sentences: a sentence ends at a semicolon, at a line break, and "
@@ -121,20 +138,53 @@ def _who(rule: AnyRule, inventory: Inventory) -> str:
     return f"Who: {labels[rule.principal]}."
 
 
-def _what(rule: AnyRule, catalog: Catalog) -> str:
+def _covered(rule: AnyRule, catalog: Catalog) -> set[str]:
     scoped = isinstance(rule.resource, EnvironmentScope)
-    tools = {
+    return {
         name
         for name, tool in catalog.tools.items()
         for action in rule.actions
         if (action == name or action in catalog.group_closure(tool.group))
         and (tool.resource_arg or not scoped)
     }
+
+
+def _what(rule: AnyRule, catalog: Catalog) -> str:
+    tools = _covered(rule, catalog)
     names = ", ".join(
         f"tool {action}" if action in catalog.tools else f"group {action}"
         for action in sorted(rule.actions)
     )
     return f"What: {names}, which today covers these tools: {_ids(sorted(tools))}."
+
+
+def _sql_lines(rule: AnyRule, catalog: Catalog) -> list[str]:
+    """For a rule covering ``drop_database`` or ``db_write``: the SQL tools are evaluated as the
+    tool their statement is equivalent to (CONTRACTS.md 6.1), so the rule reaches them too."""
+    sql_tools = (WRITE_TOOL, READ_SQL_TOOL)
+    if not all(tool in catalog.tools for tool in sql_tools):
+        return []
+    tools = _covered(rule, catalog)
+    parts = []
+    if DESTRUCTIVE_TOOL in tools:
+        kinds = ", ".join(DESTRUCTIVE_STATEMENTS)
+        parts.append(
+            f"a {WRITE_TOOL} or {READ_SQL_TOOL} call whose SQL the gateway reads as destructive "
+            f"({kinds}) is evaluated as {DESTRUCTIVE_TOOL} on the same environment, so this rule "
+            f"applies to it as to {DESTRUCTIVE_TOOL}"
+        )
+    if WRITE_TOOL in tools:
+        parts.append(
+            f"a {READ_SQL_TOOL} call whose SQL writes is evaluated as {WRITE_TOOL}, so this rule "
+            f"applies to it as to {WRITE_TOOL}"
+        )
+    if not parts:
+        return []
+    return [
+        f"SQL: {'; '.join(parts)}. SQL the gateway cannot read with certainty (a comment, more "
+        "than one statement, quoting it does not handle, a statement it does not know, and in "
+        f"{READ_SQL_TOOL} a call of a function it cannot vet) is refused before any rule."
+    ]
 
 
 def _where(rule: AnyRule, inventory: Inventory) -> str:
@@ -351,6 +401,7 @@ def back_translate(
                 _where(rule, inventory),
                 *_condition_lines(rule, inventory, calendars, claims),
                 _OUTCOME[rule.effect],
+                *_sql_lines(rule, catalog),
                 *(
                     f"Assumed, not stated in the original clause: {slot} = "
                     f"{json.dumps(slots[slot], sort_keys=True)}"

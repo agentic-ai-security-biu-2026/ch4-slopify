@@ -88,6 +88,8 @@ class _Walk:
     results: dict[str, int] = field(default_factory=dict)
     sessions: dict[str, str] = field(default_factory=dict)
     held: dict[str, tuple[object, object]] = field(default_factory=dict)
+    # request id -> (args_sha256, evaluated_as) of the call held under it (CONTRACTS.md 2.3)
+    held_call: dict[str, tuple[object, object]] = field(default_factory=dict)
     approvals: dict[str, list[Approval]] = field(default_factory=dict)
     elevations: list[Elevation] = field(default_factory=list)
     checks: dict[str, int] = field(default_factory=dict)
@@ -100,7 +102,7 @@ class _Walk:
 
     def bundle(self, entry: Entry) -> None:
         self.bundle_ok = entry.get("ok") is True
-        self.sessions, self.held, self.approvals = {}, {}, {}
+        self.sessions, self.held, self.held_call, self.approvals = {}, {}, {}, {}
         self.elevations, self.checks = [], {}
 
     def decision(self, entry: Entry) -> None:
@@ -113,11 +115,16 @@ class _Walk:
         self.decisions[receipt] = entry
         if UNBACKED in entry.line:
             self.unbacked(entry)
+        if "evaluated_because" in entry.line and (
+            "evaluated_as" not in entry.line or entry.text("evaluated_because") is None
+        ):
+            self.flag(entry, "evaluated_because without a tool the call was evaluated as")
         outcome = entry.get("decision")
         if outcome == "require_approval" and tool in self.policy.catalog.tools:
             request = entry.text("request_id")
             if request is not None:
                 self.held[request] = (tool, entry.get("resource"))
+                self.held_call[request] = (entry.get("args_sha256"), entry.get("evaluated_as"))
         if outcome != "allow":
             return
         if self.bundle_ok is not True and tool != "set_clock":
@@ -160,6 +167,10 @@ class _Walk:
         request = entry.text("request_id")
         if request is None:
             self.flag(entry, "allowed tool call without a request_id")
+        held = self.held_call.get(request or "")
+        # Approvals count only for the exact call held (same args hash): a call whose request id
+        # merely collides with a held one gets none (section 2.3).
+        same_call = held is None or held[0] == entry.get("args_sha256")
         call = Call(
             entry=entry,
             principal=principal,
@@ -167,7 +178,7 @@ class _Walk:
             tool=tool,
             resource=entry.text("resource"),
             request_id=request,
-            approvals=tuple(self.approvals.get(request or "", ())),
+            approvals=tuple(self.approvals.get(request or "", ())) if same_call else (),
             elevations=tuple(self.elevations),
             session_checks=self.checks.get(session or "", 0),
             evaluated_as=evaluated,
@@ -179,6 +190,7 @@ class _Walk:
         if request is not None and fresh_approvers(call, self.policy):
             self.approvals.pop(request, None)  # approvals are single use (section 3)
             self.held.pop(request, None)
+            self.held_call.pop(request, None)
 
     def check_resource(self, entry: Entry, tool: str) -> None:
         resource = entry.text("resource")
@@ -251,9 +263,25 @@ class _Walk:
             self.flag(entry, "the approver named in the grant is not the line's principal")
         if self.held.get(request) != (grant.get("tool"), grant.get("resource")):
             self.flag(entry, f"approval of {request}, which is not a held request (section 2.3)")
+        self.approval_shown(entry, grant, request)
         issued = grant.get("issued_at")
         approval = Approval(by, parse_time(issued), entry.number)
         self.approvals[request] = [*self.approvals.get(request, []), approval]
+
+    def approval_shown(self, entry: Entry, grant: dict[str, object], request: str) -> None:
+        """A grant line that names the approved call's args hash (lines written since
+        ``args_sha256`` was added; older lines have neither key and are not checked here) must
+        name the held call's, and say what it was evaluated as exactly when the held decision
+        line did (section 2.3)."""
+        if "args_sha256" not in grant:
+            return
+        held = self.held_call.get(request)
+        if held is None:
+            return  # not a held request: flagged above
+        if grant.get("args_sha256") != held[0]:
+            self.flag(entry, f"approval of {request} names other args than the held call")
+        if grant.get("evaluated_as") != held[1]:
+            self.flag(entry, f"approval of {request} does not say what the call is evaluated as")
 
     def elevation(self, entry: Entry, grant: dict[str, object], by: str) -> None:
         agent = f"Agent::{grant.get('agent')}"

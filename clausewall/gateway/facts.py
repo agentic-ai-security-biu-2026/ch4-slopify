@@ -12,7 +12,7 @@ from collections.abc import Iterable, Mapping
 from datetime import datetime, timedelta
 
 from clausewall.canonical import sha256_json
-from clausewall.catalog import Catalog, EntityUid, entity_string
+from clausewall.catalog import NAMESPACE, PLATFORM, Catalog, EntityUid, entity_string
 from clausewall.claim_table import HEALTHY_STATUS, ClaimTable
 from clausewall.gateway.claims import Evidence, unbacked_claims
 from clausewall.gateway.engine import ToolContext
@@ -22,14 +22,14 @@ from clausewall.gateway.state import (
     Approval,
     GatewayState,
     Session,
-    approvals_for,
+    approvals_for_call,
     live_session,
 )
 
 REPORT_TOOL = "post_status"
 CONFIG_ARG = "config"
 WRITE_GROUP = "Write"
-REQUEST_ID_LENGTH = 16
+REQUEST_ID_LENGTH = 32  # 128 bits: no birthday collision within reach (was 16, 64 bits)
 _EMPTY_SESSION = Session(session_id="")
 
 
@@ -37,6 +37,15 @@ def request_id(principal: EntityUid, tool: str, args: Mapping[str, object]) -> s
     """Stable id of one call (§2.1): the same principal, tool and args give the same id."""
     payload = {"principal": entity_string(principal), "tool": tool, "args": dict(args)}
     return sha256_json(payload)[:REQUEST_ID_LENGTH]
+
+
+def call_resource(catalog: Catalog, tool: str, args: Mapping[str, object]) -> str:
+    """The resource of a validated call as the audit line and the held record write it:
+    ``Environment::<env>`` for a tool with a resource argument, else the platform."""
+    arg = catalog.tools[tool].resource_arg
+    if arg is None:
+        return entity_string(PLATFORM)
+    return entity_string(EntityUid(type=f"{NAMESPACE}::Environment", id=str(args[arg])))
 
 
 def fresh_approver_count(
@@ -169,7 +178,14 @@ def build_context(
     if type(max_age) is not int or max_age <= 0:
         raise ValueError("approval_max_age_seconds must be a positive integer")
     session = live_session(state, principal, session_id) or _EMPTY_SESSION
-    approvals = approvals_for(state, request_id(principal, tool, args))
+    approvals = approvals_for_call(
+        state,
+        request_id(principal, tool, args),
+        entity_string(principal),
+        tool,
+        call_resource(catalog, tool, args),
+        sha256_json(dict(args)),
+    )
     return ToolContext(
         now=now,
         fresh_approver_count=fresh_approver_count(approvals, principal, now, max_age),

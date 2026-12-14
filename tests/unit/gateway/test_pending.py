@@ -6,11 +6,13 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from clausewall.bundle import Bundle
-from clausewall.canonical import utc_text
+from clausewall.canonical import sha256_json, utc_text
 from clausewall.catalog import PLATFORM, EntityUid
 from clausewall.gateway.engine import Decision
 from clausewall.gateway.pending import (
+    HEAD_CHARS,
     MAX_ARGS_CHARS,
+    TAIL_CHARS,
     args_preview,
     held_call,
     held_record,
@@ -29,16 +31,56 @@ TIERS = {"prod-checkout": "production"}
 
 
 def test_args_are_ascii_canonical_json() -> None:
-    text, cut = args_preview({"sql": "\x1b[2J‮evil", "env": "prod-checkout"})
+    text, omitted = args_preview({"sql": "\x1b[2J‮evil", "env": "prod-checkout"})
 
-    assert (text, cut) == ('{"env":"prod-checkout","sql":"\\u001b[2J\\u202eevil"}', False)
+    assert (text, omitted) == ('{"env":"prod-checkout","sql":"\\u001b[2J\\u202eevil"}', 0)
     assert text.isascii() and text.isprintable()
 
 
-def test_long_args_are_cut_and_say_so() -> None:
-    text, cut = args_preview({"sql": "x" * 10_000})
+def test_args_up_to_the_limit_are_shown_whole() -> None:
+    args = {"sql": "x" * (MAX_ARGS_CHARS - len('{"sql":""}'))}
+    text, omitted = args_preview(args)
 
-    assert cut and len(text) == MAX_ARGS_CHARS and text.endswith("...")
+    assert (len(text), omitted) == (MAX_ARGS_CHARS, 0)
+
+
+def test_long_args_show_head_and_tail_and_say_how_much_is_omitted() -> None:
+    """Red-team finding: args were cut at 400 characters, so a padded CTE pushed the DELETE out
+    of the approver's view. Now nothing is cut silently: head, an explicit marker with the
+    count, and the tail, where a statement's end (its WHERE, or its lack) stands."""
+    sql = "WITH pad AS (SELECT '" + "x" * 10_000 + "') DELETE FROM orders"
+    full = json.dumps({"sql": sql}, separators=(",", ":"))
+    text, omitted = args_preview({"sql": sql})
+
+    assert omitted == len(full) - HEAD_CHARS - TAIL_CHARS
+    assert text == full[:HEAD_CHARS] + f"...({omitted} chars omitted)..." + full[-TAIL_CHARS:]
+    assert text.endswith('DELETE FROM orders"}')
+
+
+def test_a_held_sql_call_says_what_it_is_evaluated_as_and_why() -> None:
+    sql = "WITH pad AS (SELECT '" + "x" * 10_000 + "') DELETE FROM orders"
+    args = {"env": "prod-checkout", "sql": sql}
+    held = held_call(
+        AGENT, "db_write", PROD, args, TIERS, HOLD, NOW, "drop_database", "DELETE with no WHERE"
+    )
+    record = held_record("r1", Pending(held))
+
+    assert (record["tool"], record["evaluated_as"], record["evaluated_because"]) == (
+        "db_write",
+        "drop_database",
+        "DELETE with no WHERE",
+    )
+    assert record["args_truncated"] is True
+    assert record["args_omitted_chars"] == held.args_omitted_chars > 0
+    assert record["args_sha256"] == sha256_json(args)  # the full args, not what is shown
+
+
+def test_a_call_evaluated_as_itself_has_no_evaluated_as() -> None:
+    held = held_call(
+        AGENT, "db_write", PROD, {"env": "e", "sql": "x"}, TIERS, HOLD, NOW, "db_write"
+    )
+
+    assert (held.evaluated_as, held.evaluated_because) == (None, None)
 
 
 def test_held_record_is_what_the_gateway_validated() -> None:

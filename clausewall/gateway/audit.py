@@ -58,7 +58,7 @@ EXTRA_KEYS: Mapping[str, frozenset[str]] = MappingProxyType(
 # call evaluated as another tool names that tool (CONTRACTS.md 6.1). Absent everywhere else,
 # so every other line, and every log written before the key existed, is byte for byte unchanged.
 OPTIONAL_KEYS: Mapping[str, frozenset[str]] = MappingProxyType(
-    {"decision": frozenset({"unbacked_claims", "evaluated_as"})}
+    {"decision": frozenset({"unbacked_claims", "evaluated_as", "evaluated_because"})}
 )
 _SIGNED_OUT = frozenset({"hash", "sig"})
 
@@ -134,12 +134,16 @@ def decision_line(
     request_id: str | None,
     unbacked_claims: Sequence[Mapping[str, object]] = (),
     evaluated_as: str | None = None,
+    evaluated_because: str | None = None,
 ) -> AuditLine:
     """Every POST, before any side effect. Pre-Cedar denies carry empty policy_ids/clauses.
     ``unbacked_claims`` (a P4 denial's claim ids and fixed texts) is added only when given;
-    ``evaluated_as`` (the catalog tool Cedar evaluated a SQL call as, when not ``tool``) too."""
+    ``evaluated_as`` (the catalog tool Cedar evaluated a SQL call as, when not ``tool``) too, with
+    ``evaluated_because`` (the SQL keyword(s) that decided it) when known."""
     unbacked = {"unbacked_claims": [dict(d) for d in unbacked_claims]} if unbacked_claims else {}
-    evaluated = {} if evaluated_as is None else {"evaluated_as": evaluated_as}
+    evaluated: dict[str, str] = {} if evaluated_as is None else {"evaluated_as": evaluated_as}
+    if evaluated_as is not None and evaluated_because is not None:
+        evaluated["evaluated_because"] = evaluated_because
     return _event(
         "decision",
         stamp,
@@ -205,9 +209,19 @@ def approval_grant_line(
     issued_at: str,
     tool: str,
     resource: str,
+    args_sha256: str,
+    evaluated_as: str | None = None,
+    evaluated_because: str | None = None,
 ) -> AuditLine:
-    """After an allowed ``POST /approvals``. ``tool`` and ``resource`` are those of the held
-    request that was approved (the line's own ``tool`` is ``approve``)."""
+    """After an allowed ``POST /approvals``. ``tool``, ``resource`` and ``args_sha256`` are those
+    of the held request that was approved (the line's own ``tool`` is ``approve``), and for a SQL
+    call evaluated as another tool, ``evaluated_as`` and ``evaluated_because`` (CONTRACTS.md 6.1):
+    what the approver was shown it is."""
+    evaluated: AuditLine = {}
+    if evaluated_as is not None:
+        evaluated["evaluated_as"] = evaluated_as
+        if evaluated_because is not None:
+            evaluated["evaluated_because"] = evaluated_because
     grant: AuditLine = {
         "type": "approval",
         "request_id": request_id,
@@ -215,6 +229,8 @@ def approval_grant_line(
         "issued_at": issued_at,
         "tool": tool,
         "resource": resource,
+        "args_sha256": args_sha256,
+        **evaluated,
     }
     return _grant_line(stamp, decided, grant)
 

@@ -144,9 +144,10 @@ def test_args__config_as_a_json_string_is_invalid_args(rig: Rig) -> None:
 
 
 def test_args__request_id_has_no_room_for_a_collision(rig: Rig) -> None:
-    """Approval-gated calls are destructive tools on production, and their only argument is the
-    environment id, checked against the inventory: the agent has exactly six request ids, all
-    different. There is nothing to grind for a 64-bit prefix collision."""
+    """The destructive tools' only argument is the environment id, checked against the
+    inventory: six request ids, all different. (``db_write`` SQL is free text and can be held
+    too; for it, ids are 128 bits and approvals bind to the full args hash:
+    ``test_sql__a_colliding_request_id_does_not_carry_approvals_to_another_call``.)"""
     ids = {
         request_id(AGENT, tool, {"env": env})
         for tool in ("delete_environment", "recreate_environment", "drop_database")

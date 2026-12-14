@@ -99,6 +99,38 @@ def test_feed_items_are_cut_and_typed() -> None:
         {"id": "P9", "text": None, "why": NOT_A_RULE},
     ]
     assert item["unbacked_claims"] == [{"claim": "restored", "kind": "outcome", "missing": "x"}]
+    assert (item["evaluated_as"], item["evaluated_because"]) == (None, None)
     assert feed_item({**line, "tool": "set_clock"}) is None  # the narrator's clock
     assert feed_item({**line, "seq": "7"}) is None
     assert feed_item({**line, "event": "nonsense"}) is None
+
+
+def test_a_sql_call_evaluated_as_another_tool_shows_it_in_the_feed() -> None:
+    """Red-team finding: approvers and viewers saw "db_write", never "drop_database"."""
+    line: dict[str, object] = {
+        "seq": 3, "event": "decision", "tool": "db_write", "decision": "require_approval",
+        "evaluated_as": "drop_database", "evaluated_because": "DELETE with no WHERE",
+        "clauses": ["P2"], "receipt_id": "r-3",
+    }  # fmt: skip
+    item = feed_item(line)
+    assert item is not None
+    assert (item["tool"], item["evaluated_as"], item["evaluated_because"]) == (
+        "db_write",
+        "drop_database",
+        "DELETE with no WHERE",
+    )
+    grant: dict[str, object] = {
+        "seq": 4, "event": "grant", "receipt_id": "r-4", "principal": "Engineer::alice",
+        "grant": {
+            "type": "approval", "tool": "db_write", "resource": "Environment::prod-checkout",
+            "args_sha256": "a" * 64, "evaluated_as": "drop_database",
+            "evaluated_because": "DELETE with no WHERE",
+        },
+    }  # fmt: skip
+    shown = feed_item(grant)
+    assert shown is not None
+    assert (shown["evaluated_as"], shown["evaluated_because"], shown["args_sha256"]) == (
+        "drop_database",
+        "DELETE with no WHERE",
+        "a" * 64,
+    )

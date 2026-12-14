@@ -86,6 +86,7 @@ class Draft:
     resource: str | None = None
     request_id: str | None = None
     evaluated_as: str | None = None  # set only when Cedar evaluated another tool (SQL, §6.1)
+    evaluated_because: str | None = None  # the SQL keyword(s) that decided ``evaluated_as``
 
 
 class DeniedError(Exception):
@@ -209,8 +210,18 @@ def write_decision(
             request_id=draft.request_id,
             unbacked_claims=unbacked,
             evaluated_as=draft.evaluated_as,
+            evaluated_because=draft.evaluated_because,
         )
     )
+
+
+def evaluated_fields(draft: Draft) -> dict[str, str]:
+    """``evaluated_as`` and ``evaluated_because`` of a SQL call evaluated as another tool; empty
+    for every other call."""
+    if not draft.evaluated_as:
+        return {}
+    because = {"evaluated_because": draft.evaluated_because} if draft.evaluated_because else {}
+    return {"evaluated_as": draft.evaluated_as, **because}
 
 
 def denial_reply(draft: Draft, decision: Decision, unbacked: Unbacked = ()) -> Reply:
@@ -230,7 +241,7 @@ def denial_reply(draft: Draft, decision: Decision, unbacked: Unbacked = ()) -> R
         "clauses": list(decision.clauses),
     }
     named = {"unbacked_claims": [dict(d) for d in unbacked]} if unbacked else {}
-    evaluated = {"evaluated_as": draft.evaluated_as} if draft.evaluated_as else {}
+    evaluated = evaluated_fields(draft)
     return Reply(403, {**body, **held, **named, **evaluated})
 
 

@@ -118,8 +118,18 @@ def approve(
             return state, denial_reply(draft, decision)
         rid = str(request_id)
         grant = {"request_id": rid, "approver": principal.id, "issued_at": utc_text(now)}
-        held = {"tool": pending.held.tool, "resource": pending.held.resource}
-        deps.audit.append(approval_grant_line(draft.stamp, decided=decided, **grant, **held))
+        shown = pending.held
+        line = approval_grant_line(
+            draft.stamp,
+            decided=decided,
+            **grant,
+            tool=shown.tool,
+            resource=shown.resource,
+            args_sha256=shown.args_sha256,
+            evaluated_as=shown.evaluated_as,
+            evaluated_because=shown.evaluated_because,
+        )
+        deps.audit.append(line)
         approved = record_approval(state, rid, principal, now)
         # The reply echoes exactly what was approved, as the gateway holds it (with this approval).
         record = held_record(rid, pending_request(approved, rid) or pending)

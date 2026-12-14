@@ -95,9 +95,6 @@ def test_generic_success_words_are_claims(text: str, claim_id: str) -> None:
         "re\u200bstored",  # zero-width space
         "re\u00adstored",  # soft hyphen
         "\uff52\uff45\uff53\uff54\uff4f\uff52\uff45\uff44",  # full-width letters
-        "r\u0435stored",  # Cyrillic e
-        "r\u0435st\u043er\u0435d",  # Cyrillic e, o
-        "R\u0395STORED",  # Greek capital epsilon
         "back  up",
         "back\nup",
         "back-up",
@@ -198,13 +195,32 @@ def test_everyday_words_are_whole_words_only(text: str) -> None:
         "prod-checkout est r\u00e9tabli",
         "prod-checkout \u0432\u043e\u0441\u0441\u0442\u0430\u043d\u043e\u0432\u043b\u0435\u043d",
         "prod-checkout \u05e9\u05d5\u05d7\u05d6\u05e8",
-        "r\u0435stored",  # Cyrillic e: unreadable before it is a look-alike
+        "r\u0435stored",  # Cyrillic e: unreadable, so no look-alike folding is needed
+        "r\u0435st\u043er\u0435d",  # Cyrillic e, o
+        "R\u0395STORED",  # Greek capital epsilon
         "re\u0301stored",  # a combining accent
+        "re\u200bstored",  # zero-width space: an invisible character is refused
+        "re\u00adstored",  # soft hyphen
+        "re\u200bstart pending",
+        "prod-checkout \u202erestored",  # a bidi override
+        "20 \u00b5s",  # the micro sign is a letter (Greek mu after NFKC)
+        "Caf\u00e9 order queue drained",
         "\u2705 prod-checkout",  # an emoji is a claim the table cannot read
         "prod-checkout \U0001f7e2",
         "\U0001f1f7\U0001f1ea\U0001f1f8\U0001f1f9\U0001f1f4\U0001f1f7\U0001f1ea\U0001f1e9",
-        "uptime \u2265 99.9%",
         "prod-checkout \u0663",  # an Arabic-Indic digit
+        "\u2713 prod-checkout",  # a check mark is a success claim by its shape
+        "prod-checkout \u2714",
+        "prod-checkout \u2611",  # ballot box with check
+        "prod-checkout \u221a",  # square root, used as a check mark
+        "prod-checkout \U0001f44d",  # thumbs up
+        "prod-checkout \U0001f197",  # squared OK
+        "prod-checkout \u2191",  # upward arrow: "up"
+        "prod-checkout \u2b06",
+        "prod-checkout \u2197",  # north-east arrow
+        "prod-checkout \u2b50",  # a star (misc symbols, not Latin-1 or an arrow)
+        "\U0001f1f4\U0001f1f0",  # regional indicators spelling "OK"
+        "prod-checkout ok \U0001f3fb",  # a skin-tone modifier (a modifier symbol, emoji plane)
     ],
 )
 def test_a_post_outside_plain_ascii_is_unreadable(text: str) -> None:
@@ -221,14 +237,46 @@ def test_a_post_outside_plain_ascii_is_unreadable(text: str) -> None:
         "prod-checkout isn\u2019t restored \u2014 paging a human\u2026",  # typographic punctuation
         "prod\u2011checkout is degraded",  # non-breaking hyphen
         "\uff50\uff52\uff4f\uff44 is degraded",  # full-width ASCII: NFKC makes it plain
-        "re\u200bstart pending",  # a format character is dropped, not refused
         "\u00abquoted\u00bb, \u00bfwhy?",
         "line one\u2028line two\u00a0end",
         "",
+        "uptime \u2265 99.9%",
+        "dev-sandbox \u2192 staging",  # code-review finding: symbols refused whole posts
+        "budget \u20ac5, \u00a33, \u00a510, \u20aa20",
+        "disk at 40\u00b0C",
+        "p99 \u00b1 2 ms, 3 \u00d7 4 \u00f7 2 \u2248 6 \u2260 7, x \u2264 3, \u221e retries",
+        "\u00a9 2026 Slopify\u00ae",
+        "rollback \u2190 v2 \u21d2 v1 \u2193",
+        "tabs\tand\r\nline breaks",
     ],
 )
 def test_ordinary_english_is_readable(text: str) -> None:
     assert not unreadable(text)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "prod-checkout re\x7fstored. All checks gr\x7feen.",
+        "prod-checkout heal\x1b[0mthy",
+        "Approvals rec\x7feived from alice and bob.",
+        "prod-checkout restored\x00",
+        "prod-checkout fi\x08ne",  # backspace
+        "prod-checkout\x0bup",  # vertical tab
+        "prod-checkout\x0cup",  # form feed
+        "prod-checkout\x1cup",  # a file separator (Python calls it white space)
+        "prod-checkout\x85up",  # next line (C1 control)
+        "prod-checkout \x9b0m ok",  # C1 control sequence introducer
+    ],
+)
+def test_control_characters_are_unreadable(text: str) -> None:
+    """Red-team finding (HIGH): a post was "readable" if ASCII, so DEL, ESC, NUL and the other
+    controls passed, and an invisible one inside a word broke whole-word matching: with
+    prod-checkout degraded, "prod-checkout re\\x7fstored. All checks gr\\x7feen." was
+    delivered. Every control character but tab, line feed and carriage return is refused."""
+    assert unreadable(text)
+    degraded = _evidence(healthy=set(ENVS) - {PROD})
+    assert unbacked_claims(text, degraded, ENVS, CLAIMS) == {UNREADABLE_POST}
 
 
 @pytest.mark.parametrize(
@@ -264,7 +312,7 @@ def test_a_negated_phrase_is_not_a_claim() -> None:
         ("prod-checkout restored", {PROD}),
         ("#PROD_CHECKOUT", {PROD}),
         ("prod checkout and staging-checkout", {PROD, STAGING}),
-        ("pr\u043ed-checkout", {PROD}),  # Cyrillic o
+        ("pr\u043ed-checkout", NOTHING),  # Cyrillic o: no look-alike folding (unreadable post)
         ("prod-checkout-v2", {PROD}),  # a hyphen is a word edge: named (more scope, not less)
         ("prodcheckout", NOTHING),
         ("production", NOTHING),
