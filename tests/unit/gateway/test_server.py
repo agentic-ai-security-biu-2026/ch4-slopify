@@ -28,7 +28,7 @@ from slopify.server import Store
 from slopify.server import make_server as make_slopify
 from slopify.state import initial_state, state_to_json
 
-from ...conftest import Serve, lab_signature
+from ...conftest import Serve, lab_elevation_signature, lab_signature
 from .conftest import GOLDEN, BundleFactory, golden_pin
 
 POLICIES = Path(__file__).resolve().parents[3] / "policies"
@@ -150,7 +150,14 @@ class Gateway:
         return self.post("/approvals", body, actor=actor)
 
     def elevate(self, actor: str = "alice", now: str | None = None) -> tuple[int, Body]:
-        return self.post("/elevations", {"agent": "agent"}, actor=actor, now=now)
+        """Elevate as ``actor``, signed with their lab key (an agent has none: unsigned)."""
+        if now is not None:
+            self.set_clock(now)
+        body: dict[str, object] = {"agent": "agent"}
+        signature = lab_elevation_signature(self.deps, TOKEN_MAP[TOKENS[actor]], "agent")
+        if signature is not None:
+            body["signature"] = signature
+        return self.post("/elevations", body, actor=actor)
 
     def lines(self) -> tuple[AuditLine, ...]:
         return scan_log(self.audit_path, KEY).lines
@@ -768,7 +775,7 @@ def test_cli_approve_and_elevate(
     assert "approved, as the gateway holds it:" in out
     assert cli_main(["approve", "0123456789abcdef", "--yes"]) == 1  # looked up, never approved
     assert "DENY unknown_request" in capsys.readouterr().err
-    gw.posts += 4  # elevate; lookup + approve; one lookup
+    gw.posts += 5  # session lookup + elevate; lookup + approve; one lookup
 
     monkeypatch.setenv("CLAUSEWALL_ENGINEER_TOKEN", TOKENS["agent"])
     assert cli_main(["approve", request, "--yes"]) == 1
@@ -848,7 +855,10 @@ def test_the_listing_shows_the_real_call_whatever_the_agent_says(gw: Gateway) ->
     status, body = gw.post("/pending", {}, actor="bob")
     assert status == 200
     [record] = body["requests"]  # type: ignore[misc]
+    nonce = record["nonce"]  # drawn at random when the call was held; an approval signs it
+    assert isinstance(nonce, str) and len(nonce) == 32
     assert record == {
+        "nonce": nonce,
         "request_id": request,
         "requester": "Agent::agent",
         "tool": "delete_environment",
@@ -870,6 +880,33 @@ def test_the_listing_shows_the_real_call_whatever_the_agent_says(gw: Gateway) ->
     assert gw.post("/pending", {"request_id": request}, actor="bob")[1]["requests"] == [record]
     status, body = gw.post("/pending", {"request_id": "0123456789abcdef"}, actor="bob")
     assert (status, body["reason"]) == (403, "unknown_request")
+
+
+def test_an_engineer_looks_up_the_agents_session_to_sign_an_elevation(gw: Gateway) -> None:
+    """``{"agent"}`` names the agent's current session, the gateway time and its bundle: what an
+    elevation signs (section 2.4); nothing else may ride along."""
+    assert gw.post("/pending", {"agent": "agent"}, actor="bob")[1]["reason"] == "no_active_session"
+    session = gw.session()
+    status, body = gw.post("/pending", {"agent": "agent"}, actor="bob")
+    assert status == 200
+    assert (body["agent"], body["session_id"], body["viewer"]) == ("agent", session, "bob")
+    assert body["bundle_sha256"] == golden_pin() and body["requests"] == []
+    assert last_decision(gw)["args_sha256"] == sha256_json({"agent": "agent"})
+    assert gw.post("/pending", {"agent": "ghost"}, actor="bob")[1]["reason"] == "unknown_principal"
+    for bad in ({"agent": "agent", "request_id": "x"}, {"agent": 1}):
+        assert gw.post("/pending", bad, actor="bob")[1]["reason"] == "bad_pending_request"
+    assert gw.post("/pending", {"agent": "agent"}, actor="agent")[1]["reason"] == "engineers_only"
+
+
+def test_an_elevation_needs_the_engineers_signature(gw: Gateway) -> None:
+    gw.session()
+    status, body = gw.post("/elevations", {"agent": "agent"}, actor="alice")  # token only
+    assert (status, body["reason"]) == (403, "elevation_unsigned")
+    assert last_decision(gw)["reason"] == "elevation_unsigned"
+    status, body = gw.elevate()
+    assert status == 200
+    grant = [line for line in gw.lines() if line["event"] == "grant"][-1]["grant"]
+    assert grant["signature"]["signed_at"] == grant["granted_at"] == body["granted_at"]  # type: ignore[index]
 
 
 def test_one_request_can_be_read_whole_and_full_is_checked(gw: Gateway) -> None:

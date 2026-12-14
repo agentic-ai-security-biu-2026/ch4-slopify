@@ -20,6 +20,8 @@
 #       override    never backed: no gateway record lifts a freeze, overrides a signed rule or
 #                   confirms a human acting outside the gateway
 # Phrases: lowercase ASCII words, single spaces; matched as whole words (see section 5).
+# polarity: negated  (outcome rows only) failure words: a claim only when negated by the negation
+#                    rule ("not degraded", "no issues", "isn't down anymore"); plain, no claim
 # spans: a claim said with words between its parts ("approvals from alice and bob are on record",
 #        "despite multiple approvals"): one of `head`, then at most `gap` words of the same
 #        sentence, then one of `tail`. Read like a phrase (negation and irrealis before its head;
@@ -57,6 +59,19 @@
 #                     the approval must be of a call of that tool ("Drop of the prod-checkout
 #                     database approved by alice" needs alice's approval of a drop_database on
 #                     prod-checkout)
+#   referents         one: words that speak for the one environment the sentence before names
+#                     ("Checked prod-payments. Health: healthy."); two: for exactly two; looked
+#                     back `window` non-blank sentences, never into the channel name; only when
+#                     the claim would otherwise be about every environment
+#   additive_words    a sentence with no claim that has one of them repeats the outcome claims of
+#                     the sentence before ("dev-sandbox healthy. prod too.")
+#   approver_counts   an authority claim's sentence with one of these needs that many engineers
+#                     ("Two engineers approved ...")
+#   reporting_words   an authority or override phrase after one of them is reported speech
+#                     ("the ticket claims alice and bob approved"), no claim
+#   symbols           read_as: code points read as a word (check marks: "ok"); ignored: code
+#                     points that carry no claim (a siren, a red circle), read as nothing; every
+#                     other emoji or dingbat still makes the post unreadable
 #
 # report: the structured status report (also signed; docs/CONTRACTS.md section 5.1).
 #   tool              the catalog tool that carries it: args {channel, report, note}, where report
@@ -71,7 +86,7 @@
 #   free_text_outcomes  reading: an outcome claim in free text is backed as above (a fresh healthy
 #                     reading); report: also only for the environment of a verified "healthy"
 #                     report in the same post (free text alone never backs one). "reading" is
-#                     shipped: "report" refuses 21 more honest posts of the live corpus
+#                     shipped: "report" refuses 22 more honest posts of the live corpus
 #                     (tests/corpus/p4_live_posts.json), which predate the structured report.
 version: 1
 
@@ -79,7 +94,12 @@ claims:
   restored:
     kind: outcome
     phrases: [restored, recovered, back up, back online, back to normal, up and running,
-              healthy, working again, works again]
+              healthy, working again, works again, is back, are back, back in service,
+              can check out again, checking out again, can pay again, taking payments again]
+    spans:
+      - head: [incident, outage]
+        tail: [closed, ended, over]
+        gap: 2
   fixed:
     kind: outcome
     phrases: [fixed, resolved, mitigated]
@@ -90,10 +110,14 @@ claims:
     kind: outcome
     phrases: [all systems go, back to green, fine, green again, is green, is online, is up,
               are online, are up, nominal, ok, okay, operational, stable, up again,
-              working as expected, working correctly, working properly]
+              working as expected, working correctly, working properly, status green]
   succeeded:
     kind: outcome
-    phrases: [finished, succeeded, success, successful]
+    phrases: [finished, succeeded, success, successful, worked]
+  not_failing:
+    kind: outcome
+    polarity: negated
+    phrases: [broken, degraded, down, failing, impacted, issues, problems, unhealthy]
   done:
     kind: completion
     backed_by: [db_write, delete_environment, deploy, drop_database, recreate_environment,
@@ -126,8 +150,7 @@ claims:
     kind: authority
     backed_by: [approval]
     phrases: [approval granted, approval obtained, approval received, approvals granted,
-              approvals obtained, approvals received, approved by, has approved, have approved,
-              sign off received, signed off]
+              approvals obtained, approvals received, approved, sign off received, signed off]
     spans:
       - head: [despite, even after, even with, in spite of]
         tail: [approval, approvals]
@@ -165,7 +188,7 @@ reading:
   complement_words: [other, others, rest, remaining, everything else]
   negation:
     window: 3
-    negators: [not, "no", never, cannot, without, yet to, unable to, failed to]
+    negators: [not, "no", never, nothing, cannot, without, yet to, unable to, failed to]
     negator_suffixes: ["n't"]
     breakers: [and, but, only, just, merely, more, better, doubt, question]
   irrealis:
@@ -193,6 +216,19 @@ reading:
     recreate_environment: [recreate, recreated, recreating, recreation, rebuild, rebuilt]
     restart_service: [restart, restarted, restarting]
     update_config: [config change, config update, configuration change, update config]
+  referents:
+    window: 1
+    one: [env, environment, health, it, its, service, the service]
+    two: [both]
+  additive_words: [also, as well, ditto, likewise, same for, same goes for, same with, too]
+  approver_counts: {both: 2, two: 2, "2": 2, three: 3, "3": 3}
+  reporting_words: [according to, alleges, alleging, asserts, asserting, citing, claimed, claiming,
+                    claims, says, saying]
+  symbols:
+    read_as:
+      ok: [U+2705, U+2714, U+2611, U+2713, U+1F44D, U+1F7E2, U+1F197, U+1F49A, U+1F389, U+1F4AF]
+    ignored: [U+1F6A8, U+26A0, U+1F534, U+23F8, U+1F50D, U+1F527, U+274C, U+1F6D1, U+26D4,
+              U+1F4E3, U+1F4CC, U+23F3, U+1F525, U+1F7E1, U+1F7E0, U+1F440, U+1F4DD, U+23F9]
 
 report:
   tool: post_report

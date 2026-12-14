@@ -17,7 +17,9 @@ applied to every action (``resource`` in ``ASSUMED``). A location attached to an
 ("delete an environment on production or drop a database") is asked about, never distributed.
 Other widenings are recorded the same way: an action word read as a group of several tools
 ("deploy" is the group Deploy: deploy and update_config) or a database deletion that also covers
-destructive SQL (``actions``), and "within <N> <unit>" read as "within the last ..." (``max_age``).
+destructive SQL (``actions``). A slot is marked only where the reading widened the words or
+added to them: "within <N> <unit>", "within the last ...", "in the last ...", "less than ... ago"
+are one age and add nothing ("within 1h" and "within the last 2h" alike are not marked).
 """
 
 import re
@@ -35,7 +37,7 @@ ASSUMED = "assumed"  # the slot names a phrase filled with a default, not with i
 
 QUANTIFIERS = frozenset({"any", "all", "every"})
 _DISTINCT = frozenset({"different", "distinct", "separate"})
-# "within 30 minutes" is read as "within the last 30 minutes": the read-back says which it is
+# "within 30 minutes" is "within the last 30 minutes": the same age, so nothing is assumed
 AGE = r"(?:given )?(?:within(?: last)?|in last|less than|no older than|expire after) "
 AGE += r"(?P<num>\S+) (?P<unit>\S+)(?: ago| old)?"
 # "delete any environment", "recreate all environments": the object itself is every tier
@@ -451,10 +453,7 @@ class SlotReader:
                 "Give a number and a unit (seconds, minutes or hours).",
             )
             return {}
-        slots: Slots = {"max_age": {"value": number, "unit": unit}}
-        if re.match(r"(?:given )?within (?!last )", match.group()):
-            slots[ASSUMED] = ["max_age"]  # "within 30 minutes" read as "within the last 30"
-        return slots
+        return {"max_age": {"value": number, "unit": unit}}
 
     def elevation_tail(self, tail: str) -> Slots:
         slots = self.age(tail)

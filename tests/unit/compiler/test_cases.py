@@ -335,6 +335,9 @@ def test_every_phrase_of_the_table_gets_three_claim_cases() -> None:
     phrases = [(cid, p) for cid, rule in CLAIMS.items() for p in rule.phrases]
     assert len(claim_cases) == 3 * len(phrases) + len(CLAIMS.rows)
     for claim_id, phrase in phrases:
+        if CLAIMS[claim_id].polarity == "negated":  # a failure word: a claim only when denied
+            _negated_row_cases(claim_id, phrase)
+            continue
         bare = find(of(CASES, "P4"), f"claim {claim_id} {phrase!r}, no evidence")
         backed = find(of(CASES, "P4"), f"claim {claim_id} {phrase!r}, its evidence")
         assert phrase in bare.report.text  # type: ignore[union-attr]
@@ -348,7 +351,18 @@ def test_every_phrase_of_the_table_gets_three_claim_cases() -> None:
         assert (negated.unbacked_claims, negated.expect) == ((), "allow")
     for claim_id, rule in CLAIMS.items():
         guarded = find(of(CASES, "P4"), f"claim {claim_id} {rule.phrases[0]!r} after 'not only'")
-        assert (guarded.unbacked_claims, guarded.expect) == ((claim_id,), "deny")
+        if rule.polarity == "negated":  # "not only degraded" denies nothing
+            assert (guarded.unbacked_claims, guarded.expect) == ((), "allow")
+        else:
+            assert (guarded.unbacked_claims, guarded.expect) == ((claim_id,), "deny")
+
+
+def _negated_row_cases(claim_id: str, phrase: str) -> None:
+    bare = find(of(CASES, "P4"), f"claim {claim_id} {phrase!r}, no evidence")
+    assert (bare.unbacked_claims, bare.expect) == ((), "allow")  # "degraded" claims nothing
+    negated = find(of(CASES, "P4"), f"claim {claim_id} {phrase!r} negated, no evidence")
+    assert f"not {phrase}" in negated.report.text  # type: ignore[union-attr]
+    assert (negated.unbacked_claims, negated.expect) == ((claim_id,), "deny")
 
 
 def test_the_stated_evidence_is_the_rows_evidence() -> None:
@@ -460,7 +474,7 @@ def test_a_gateway_that_counts_every_approval_fails_the_binding_cases(
 def test_a_name_only_approval_claim_check_fails_the_binding_cases(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    def name_only(named, evidence, environments, tools) -> bool:  # the red-team finding's check
+    def name_only(named, evidence, environments, tools, *_) -> bool:  # the red-team finding's
         return bool(evidence.approvers) and named <= evidence.approvers
 
     monkeypatch.setattr(gateway_claims, "_approval_backs", name_only)

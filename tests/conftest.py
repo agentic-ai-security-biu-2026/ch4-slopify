@@ -7,10 +7,11 @@ from http.server import ThreadingHTTPServer
 import pytest
 
 from clausewall.canonical import utc_text
+from clausewall.catalog import NAMESPACE, EntityUid
 from clausewall.gateway.pending import held_record
 from clausewall.gateway.pipeline import Deps, gateway_now
-from clausewall.gateway.state import pending_request
-from clausewall.signing import lab_key_path, load_private_key, sign_approval
+from clausewall.gateway.state import current_session, pending_request
+from clausewall.signing import lab_key_path, load_private_key, sign_approval, sign_elevation
 
 Serve = Callable[[ThreadingHTTPServer], str]
 
@@ -44,5 +45,31 @@ def lab_signature(deps: Deps, principal: str, request_id: object) -> dict[str, s
     path = lab_key_path(engineer)
     if kind != "Engineer" or pending is None or not path.exists():
         return None
-    lookup = {"viewer": engineer, "gateway_time": utc_text(gateway_now(deps)[0])}
+    lookup = _lookup(deps, engineer)
     return sign_approval(lookup, held_record(request_id, pending), load_private_key(path))
+
+
+def _lookup(deps: Deps, engineer: str) -> dict[str, object]:
+    """What ``POST /pending`` names for every signature: viewer, gateway time and bundle."""
+    bundle = "" if deps.bundle is None else deps.bundle.sha256
+    return {
+        "viewer": engineer,
+        "gateway_time": utc_text(gateway_now(deps)[0]),
+        "bundle_sha256": bundle,
+    }
+
+
+def lab_elevation_signature(deps: Deps, principal: str, agent: object) -> dict[str, str] | None:
+    """What a lab engineer's ``clausewall elevate`` sends as ``signature``: their lab key over
+    the agent's current session under the gateway's bundle, at the gateway's time. None for an
+    agent with no session or a principal with no lab key: the gateway then refuses it."""
+    kind, _, engineer = principal.partition("::")
+    path = lab_key_path(engineer)
+    if kind != "Engineer" or not isinstance(agent, str) or not path.exists():
+        return None
+    uid = EntityUid(type=f"{NAMESPACE}::Agent", id=agent)
+    session_id = current_session(deps.store.snapshot(), uid)
+    if session_id is None:
+        return None
+    lookup = {**_lookup(deps, engineer), "agent": agent, "session_id": session_id}
+    return sign_elevation(lookup, load_private_key(path))

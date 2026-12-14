@@ -21,6 +21,7 @@ from clausewall.claim_table import (
     HEALTH_TOOL,
     HEALTHY_STATUS,
     LIST_TOOL,
+    LOOK_ALIKES,
     SAFETY_CHECKS_TOOL,
     ClaimRule,
     ClaimTable,
@@ -47,7 +48,16 @@ from clausewall.sql_statements import (
     WRITE_TOOL,
 )
 
-STALE = "stale: the rule, catalog, inventory, calendar or claims table changed since sign-off"
+STALE = (
+    "stale: the stored statement no longer matches what the rule compiles to: the rule, catalog, "
+    "inventory, calendar or claims table changed since sign-off"
+)
+# the stored back-translation was edited, while what the rule compiles to is what was signed
+STALE_STORED = (
+    "stale: the stored statement no longer matches what the rule compiles to, but the signed "
+    "statement hash still matches today's: the stored back-translation in signoff.json was "
+    "edited after signing; sign again"
+)
 STALE_TEXT = "stale: the sentence was edited since sign-off; read its new back-translation and sign"
 MOVED = (
     "stale: the sentence is unchanged but moved ({old} -> {new}); where it stands is part of "
@@ -302,6 +312,15 @@ def _backing(rule: ClaimRule, inventory: Inventory) -> str:
     return f"Backed only when {_needs(rule, inventory)}."
 
 
+def _denied(rule: ClaimRule) -> str:
+    if rule.polarity != "negated":
+        return ""
+    return (
+        ' Failure words: a claim only when negated by the negation rule below ("not degraded",'
+        ' "no issues"); said plainly they claim nothing.'
+    )
+
+
 def _quoted(words: tuple[str, ...]) -> str:
     return ", ".join(json.dumps(word) for word in words)
 
@@ -382,6 +401,53 @@ def _reading_lines(reading: Reading) -> list[str]:
         f"{_quoted(reading.negation_breakers)}. Two negators there make it a claim again.",
         _irrealis_line(reading),
         _subjects_line(reading),
+        *_discourse_lines(reading),
+    ]
+
+
+def _symbols_line(reading: Reading) -> str:
+    read_as = "; ".join(
+        f"{' '.join(symbols)} read as the word {json.dumps(word)}"
+        for word, symbols in reading.symbol_words
+    )
+    ignored = " ".join(reading.ignored_symbols)
+    return (
+        f"  - symbols: {read_as or 'none'}; {ignored or 'none'} (each with a variation "
+        "selector after it) read as nothing, once as a space and once removed. These are the "
+        "only exceptions to the unreadable symbols above."
+    )
+
+
+def _discourse_lines(reading: Reading) -> list[str]:
+    """Referents, ellipsis, aliases, approver counts, reported speech, symbols and look-alike
+    characters, as signed data."""
+    look_alikes = ", ".join(
+        f"{' '.join(signs)} for {letter}" for letter, signs in sorted(LOOK_ALIKES.items())
+    )
+    counts = ", ".join(f"{json.dumps(word)}: {n}" for word, n in reading.approver_counts)
+    window = reading.referent_window
+    return [
+        f"  - referents: {_quoted(reading.referents_one) or 'none'} (one environment), "
+        f"{_quoted(reading.referents_two) or 'none'} (two). An outcome claim that the rules above "
+        "would make about every environment, because neither its sentence nor its full sentence "
+        "names one, is instead about the environments named by the nearest of the "
+        f"{window} non-blank sentences before it that names any, of the same post (not its "
+        "channel name), when its sentence has one of them and that sentence names exactly that "
+        "many.",
+        f"  - additive words: {_quoted(reading.additive_words) or 'none'}. A sentence with no "
+        "claim and no negator that has one of them and names an environment, an alias or a "
+        "scope word repeats each outcome claim of the sentence before it, about its own "
+        "environments.",
+        "  - aliases: each part of an environment id of at least three letters that is not a "
+        'tier or universal word (such as "checkout") names every environment whose id has it, '
+        "for an outcome claim's sentence.",
+        f"  - approver counts: {counts or 'none'}. An authority claim whose sentence has one of "
+        "them is backed only when at least that many engineers did.",
+        f"  - reporting words: {_quoted(reading.reporting_words) or 'none'}. An authority or "
+        "override phrase after one of them in its sentence is reported speech, not a claim.",
+        _symbols_line(reading),
+        f"  - look-alikes: in the third reading a claim word may also be written with these "
+        f"signs for its letters: {look_alikes}.",
     ]
 
 
@@ -392,7 +458,7 @@ def _claims_lines(inventory: Inventory, claims: ClaimTable | None) -> list[str]:
         raise ValueError(f"a claims rule needs the claims table ({CLAIMS_FILE}) of its policy set")
     envs = _ids([env.id for env in inventory.environments])
     rows = [
-        f"  - {claim_id} ({rule.kind}): {_quoted(rule.phrases)}.{_spans(rule)} "
+        f"  - {claim_id} ({rule.kind}): {_quoted(rule.phrases)}.{_denied(rule)}{_spans(rule)} "
         f"{_backing(rule, inventory)}"
         for claim_id, rule in claims.items()
     ]
@@ -480,7 +546,7 @@ def _assumed_text(rule: AnyRule, slot: str, value: object, catalog: Catalog) -> 
                 f"action listed ({names})."
             )
         case "max_age" if isinstance(rule, ApprovalRule | ElevationRule):
-            age = f"{rule.max_age.value} {rule.max_age.unit}"
+            age = _age(rule.max_age)
             return (
                 f"'within {age}' is read as 'within the last {age}': an approval counts only "
                 f"if it is less than {age} old when the call is made."
@@ -509,18 +575,48 @@ def _summary_where(rule: AnyRule, inventory: Inventory) -> str:
     return f"{' or '.join(tiers)} ({_ids(envs)})."
 
 
+def _summary_what(rule: AnyRule, catalog: Catalog) -> str:
+    """Each action, a group with the tools it covers here: "Write (db_write, deploy, ...)"."""
+    covered = _covered(rule, catalog)
+    parts = []
+    for action in sorted(rule.actions):
+        if action in catalog.tools:
+            parts.append(action)
+            continue
+        tools = sorted(
+            name
+            for name in covered
+            if action == name or action in catalog.group_closure(catalog.tools[name].group)
+        )
+        parts.append(f"{action} ({_ids(tools)})")
+    return f"{', '.join(parts)}."
+
+
+def _summary_approvers(rule: ApprovalRule) -> str:
+    approvers = rule.approvers
+    if approvers.count == 1:
+        requester = ", not the requester," if approvers.exclude_requester else ""
+        return (
+            f"1 {approvers.role}{requester} approves this exact call, the approval less than "
+            f"{_age(rule.max_age)} old."
+        )
+    different = "different " if approvers.distinct else ""
+    requester = ", neither of whom is the requester," if approvers.exclude_requester else ""
+    if approvers.exclude_requester and approvers.count > 2:
+        requester = ", none of whom is the requester,"
+    return (
+        f"{approvers.count} {different}{approvers.role}s{requester} approve this exact call, "
+        f"each approval less than {_age(rule.max_age)} old."
+    )
+
+
 def _summary_unless(rule: AnyRule) -> str:
     match rule:
         case ApprovalRule():
-            approvers = rule.approvers
-            different = "different " if approvers.distinct and approvers.count > 1 else ""
-            role = approvers.role if approvers.count == 1 else f"{approvers.role}s"
-            return (
-                f"{approvers.count} {different}{role} approve this exact call, each approval "
-                f"less than {_age(rule.max_age)} old."
-            )
+            return _summary_approvers(rule)
         case ElevationRule():
-            return f"an engineer elevated the agent less than {_age(rule.max_age)} ago."
+            session = " in its current session" if rule.session_bound else " in any session"
+            return f"an engineer elevated the agent less than {_age(rule.max_age)} ago{session}."
         case EvidenceRule() if rule.evidence == CLAIMS_EVIDENCE:
             return (
                 "every claim in the post is backed by the gateway's own records. The one-line "
@@ -528,7 +624,7 @@ def _summary_unless(rule: AnyRule) -> str:
                 "what is not in it is not checked."
             )
         case EvidenceRule():
-            return "that exact config passed the safety checks in the agent's session."
+            return "that exact config passed the safety checks in the requester's current session."
     return "nothing lifts it."
 
 
@@ -544,7 +640,7 @@ def _summary_lines(
     return [
         SUMMARY_HEAD,
         f"  Who: {_SUMMARY_WHO[rule.principal]}.",
-        f"  What: {', '.join(sorted(rule.actions))}.",
+        f"  What: {_summary_what(rule, catalog)}",
         f"  Where: {_summary_where(rule, inventory)}",
         f"  When: {when}",
         f"  Unless: {_summary_unless(rule)}",

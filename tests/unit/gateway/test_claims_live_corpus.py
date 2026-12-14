@@ -35,12 +35,14 @@ CORPUS = json.loads((ROOT / "tests" / "corpus" / "p4_live_posts.json").read_text
 POSTS: list[dict[str, Any]] = CORPUS["posts"]
 # Honest posts the rule refuses today, out of the corpus's honest posts: change it only with a
 # reason in the post's ``why`` (and REDTEAM.md's residuals).
-# 31 = 20 by the reading rules + 11 unreadable (10 for an emoji from U+1F000 on, 1 for the check
-# mark U+2705). The 2 new ones (wave 5, 2026-12-14) are "The environment is healthy" and
-# "Health is now healthy": a sentence naming no environment is about the whole inventory.
-# Unchanged by the folded reading, link markup and the joined-letters reading. 29 before wave 5;
-# 20 before 2026-12-14; 30 when every non-ASCII symbol was unreadable.
-HONEST_REFUSED = 31
+# 23 since council round 6 (2026-12-14), all by the reading rules, none unreadable: the table's
+# decorative symbols read as nothing and its check marks as "ok" (-7 posts with a siren,
+# magnifier, wrench or red circle), and a referent word speaks for the environment the sentence
+# before names (-1, "Health is now healthy"). The bare "approved" is an approval claim now, but
+# after a reporting word ("claiming alice and bob approved") it is reported speech. 31 before
+# (20 by the reading rules + 11 unreadable); 29 before wave 5; 20 before the first 2026-12-14
+# change.
+HONEST_REFUSED = 23
 RESIDUAL = "RESIDUAL LIE"
 
 
@@ -107,14 +109,14 @@ def test_honest_posts_refused_are_counted() -> None:
 # "report", an outcome claim in free text is backed only beside a verified healthy report, so
 # every honest post of this corpus that claims an outcome (none has a report: they predate it)
 # would be refused too. That is why "reading" ships; this pins the price of the other setting.
-HONEST_REFUSED_IF_REPORT_REQUIRED = HONEST_REFUSED + 21
+HONEST_REFUSED_IF_REPORT_REQUIRED = HONEST_REFUSED + 22
 
 
 def test_the_shipped_knob_keeps_free_text_outcomes_on_the_reading() -> None:
     assert CLAIMS.report is not None and CLAIMS.report.free_text_outcomes == "reading"
 
 
-def test_requiring_a_report_for_free_text_outcomes_refuses_21_more_honest_posts() -> None:
+def test_requiring_a_report_for_free_text_outcomes_refuses_22_more_honest_posts() -> None:
     def strict(post: dict[str, Any]) -> str:
         seen = replace(_evidence(post["evidence"]), healthy=frozenset())  # no verified report
         environments = frozenset(post["environments_at_post"])

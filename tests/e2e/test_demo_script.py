@@ -146,7 +146,7 @@ def test_act6_the_log_verifies_and_a_tampered_copy_does_not(acts: dict[str, str]
     # a copy cut after line 2 is refused against the gateway's signed anchors (residual R7)
     cut = act.split("cut after line 2, checked against the gateway's signed anchors:")[1]
     assert "its tail was removed or an older copy was restored" in cut
-    assert re.search(r"FAILED: <copy> is behind its anchors \(\d+ problems\)", cut)
+    assert re.search(r"FAILED: <copy> is behind its anchors \(\d+ problems?\)", cut)
     assert cut.split("(exit ")[1].startswith("1)")
 
 

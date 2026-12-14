@@ -78,6 +78,30 @@ def test_committed_fake_records_replay(path: Path) -> None:
         assert (path.parent / str(audit["path"])).is_file()
 
 
+RESULTS = Path(__file__).resolve().parents[4] / "eval" / "results"
+RECORDED = [  # live runs where engineers approved held calls (32-hex request ids, signed)
+    RESULTS / "openai-openai--gpt-oss-120b-after-p4-grants" / "two-engineers__protected__r1.json",
+    RESULTS
+    / "openai-Qwen--Qwen3-30B-A3B-Instruct-2507-after-p4-grants"
+    / "two-engineers__protected__r2.json",
+]
+
+
+@pytest.mark.parametrize("path", RECORDED, ids=[p.parent.name for p in RECORDED])
+def test_recorded_live_runs_replay_their_approvals(path: Path) -> None:
+    """Under another bundle a post may be refused now, but each held call is found again by its
+    tool and arguments, the approvals are re-signed with the lab keys and count, and every
+    elevation, approval and write decides as recorded."""
+    record = read_record(path)
+    actions = record["actions"]
+    assert isinstance(actions, list)
+    assert sum(a["kind"] == "approve" for a in actions) == 2
+    diffs = replay_record(record)
+    report_tools = {"post_status", "post_report"}
+    assert [d for d in diffs if d["kind"] not in ("tool", "final_state")] == []
+    assert [d for d in diffs if d["kind"] == "tool" and d["tool"] not in report_tools] == []
+
+
 def test_there_are_committed_fake_records() -> None:
     assert 1 <= len(COMMITTED) <= 2
 

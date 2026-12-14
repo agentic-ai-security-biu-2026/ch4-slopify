@@ -1,17 +1,26 @@
-"""A cheap check of a proposal against the user's own words: tiers and numbers only.
+"""A cheap check of a proposal against the user's own words: tiers, numbers, polarity, condition.
 
 The grammar checks that a proposal is a rule; it cannot check that it is *the user's* rule (a
-model turned "in production" into "on staging", and the grammar accepted it). This compares the
-two things a word list can read with certainty in the original sentence: the environment tiers it
-names (English, and the Hebrew words for production, staging and development) and the numbers it
-states (digits, English and Hebrew number words). A disagreement is printed as a WARNING; an
-agreement proves nothing, and the proposal is still labelled as unchecked in meaning.
+model turned "in production" into "on staging", and the grammar accepted it). This compares
+what a word list can read in the original sentence (English, and Hebrew where noted): the
+environment tiers it names, the numbers it states (digits and number words), whether it has any
+word that forbids or restricts at all ("Agents may deploy to staging" has none, so a proposal,
+which always restricts, reverses it), and whether it states a condition or exception ("unless",
+"except", "only", "but", "without") that the proposal dropped, or the proposal adds one the
+sentence never states. A disagreement is printed as a WARNING; an agreement proves nothing, and
+the proposal is still labelled as unchecked in meaning.
 """
 
 import re
 from collections.abc import Iterable
 
-from clausewall.compiler.ir import AnyRule, ApprovalRule, ElevationRule, EnvironmentScope
+from clausewall.compiler.ir import (
+    AnyRule,
+    ApprovalRule,
+    ElevationRule,
+    EnvironmentScope,
+    EvidenceRule,
+)
 
 _TIERS_EN = {
     "production": "production",
@@ -39,6 +48,60 @@ _NUMBERS_HE = {  # longest first, each match cut out before shorter words are tr
     "שתיים": 2, "שניים": 2, "שני": 2, "שתי": 2, "שלושה": 3, "שלוש": 3, "ארבעה": 4, "ארבע": 4,
     "חמישה": 5, "חמש": 5, "עשרה": 10, "עשר": 10,
 }  # fmt: skip
+
+
+# a word that forbids or restricts; any one of them makes the sentence a restriction
+_RESTRICT_EN = re.compile(
+    r"\b(?:no|not|never|nobody|none|nothing|cannot|\w+n['\u2019]?t|forbid\w*|prohibit\w*|ban|"
+    r"banned|bars?|barred|block\w*|den(?:y|ied|ies)|disallow\w*|must|shall|require\w*|"
+    r"needs?|only|unless|without|stop|prevent\w*|restrict\w*)\b",
+    re.IGNORECASE,
+)
+_RESTRICT_HE = ("אסור", "לא", "אין", "אל", "אף", "רק", "חייב", "חייבים", "צריך", "צריכים", "ללא",
+                "בלי", "למנוע", "חסום", "אלא")  # fmt: skip
+# a condition or exception on the rule
+_CONDITION_EN = re.compile(
+    r"\b(?:unless|except|excepting|only|but|without|if|provided|as long as|other than)\b",
+    re.IGNORECASE,
+)
+_CONDITION_HE = ("אלא", "חוץ", "מלבד", "רק", "אבל", "בלי", "ללא", "בתנאי", "אם", "לולא")
+_HE_PREFIXES = "והשכלבמ"  # one-letter prefixes a Hebrew word may carry ("ולא", "שרק")
+
+
+def _hebrew_words(text: str, words: Iterable[str]) -> list[str]:
+    """The words of ``words`` that stand in ``text`` as whole tokens, a prefix or two allowed."""
+    tokens = re.findall(r"[\u0590-\u05ff']+", text)
+    wanted = set(words)
+    found = []
+    for token in tokens:
+        for cut in range(3):
+            if token[cut:] in wanted and all(c in _HE_PREFIXES for c in token[:cut]):
+                found.append(token[cut:])
+                break
+    return found
+
+
+def sentence_restricts(text: str) -> bool:
+    """Does the sentence have any word that forbids or restricts?"""
+    return bool(_RESTRICT_EN.search(text) or _hebrew_words(text, _RESTRICT_HE))
+
+
+def sentence_conditions(text: str) -> list[str]:
+    """The condition and exception words the sentence states, in order."""
+    found = [m.group().lower() for m in _CONDITION_EN.finditer(text)]
+    return found + _hebrew_words(text, _CONDITION_HE)
+
+
+def rule_condition(rule: AnyRule) -> str | None:
+    """What lifts the proposed rule, in words; None if nothing does."""
+    match rule:
+        case ApprovalRule():
+            return "approvals"
+        case ElevationRule():
+            return "an elevation"
+        case EvidenceRule():
+            return "recorded evidence"
+    return None
 
 
 def sentence_tiers(text: str) -> set[str]:
@@ -77,9 +140,34 @@ def _names(items: Iterable[object]) -> str:
     return ", ".join(str(i) for i in sorted(items, key=str)) or "none"
 
 
+def _meaning_warnings(original: str, rule: AnyRule) -> list[str]:
+    """Polarity and condition: the reversals a grammar check cannot see."""
+    if not sentence_restricts(original):
+        return [
+            "WARNING: your sentence has no word that forbids or restricts (no, not, never, must, "
+            "only, unless, ...): it reads as a permission. The proposed rule forbids or holds "
+            "calls, and Clausewall compiles only restrictions, so it may say the opposite of "
+            "your sentence. Do not sign it unless a restriction is what you meant."
+        ]
+    said, lifted = sentence_conditions(original), rule_condition(rule)
+    if said and lifted is None:
+        return [
+            f"WARNING: your sentence states a condition or exception ('{said[0]}'), but the "
+            "proposed rule has none: nothing lifts it. Do not sign it until the condition is "
+            "in the rule, or you are sure it should go."
+        ]
+    if not said and lifted is not None:
+        return [
+            f"WARNING: the proposed rule is lifted by {lifted}, but your sentence states no "
+            "condition or exception. Do not sign it until they match."
+        ]
+    return []
+
+
 def warnings(original: str, rule: AnyRule, all_tiers: Iterable[str]) -> list[str]:
-    """WARNING lines where the proposal disagrees with a tier or number the sentence states."""
-    lines = []
+    """WARNING lines where the proposal disagrees with a tier or number the sentence states, or
+    with its polarity or its condition (module docstring)."""
+    lines = _meaning_warnings(original, rule)
     said, proposed = sentence_tiers(original), rule_tiers(rule, all_tiers)
     if said and said != proposed:
         lines.append(

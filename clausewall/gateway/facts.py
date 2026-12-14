@@ -187,7 +187,7 @@ def session_unbacked_claims(
     evidence = evidence_for(state, principal, session, now)
     if claims.report is not None and claims.report.free_text_outcomes == "report":
         evidence = replace(evidence, healthy=evidence.healthy & reported_healthy)
-    return unbacked_claims(report, evidence, environment_ids, claims, tiers)
+    return unbacked_claims(report, evidence, environment_ids, claims, tiers, channel=True)
 
 
 def build_context(

@@ -26,9 +26,11 @@ from clausewall.gateway.sql_reading import (
         ('SELECT "delete" FROM t', "read"),  # a quoted name is a name
         ("SELECT 'it''s'", "read"),
         ("INSERT INTO t VALUES (1)", "write"),
-        ("UPDATE orders SET a = 1", "write"),  # a mass update is a write (stated limit)
+        ("UPDATE orders SET a = 1 WHERE id = 42", "write"),
+        ("UPDATE orders SET a = 1", "destructive"),  # a mass update (council round 6)
         ("DELETE FROM orders WHERE id = 7", "write"),
-        ("DELETE FROM orders WHERE 1 = 1", "write"),  # a WHERE always true (stated limit)
+        ("DELETE FROM orders WHERE id > 0", "write"),  # not provably every row (stated limit)
+        ("DELETE FROM orders WHERE 1 = 1", "destructive"),  # provably always true (round 6)
         ("CREATE TABLE t (id int)", "write"),
         ("ALTER TABLE t ADD COLUMN c int", "write"),
         ("SELECT * INTO backup FROM orders", "write"),
@@ -194,9 +196,12 @@ def test_db_query_reads_with_vetted_functions_and_keywords(sql: str) -> None:
     assert evaluation("db_query", {"env": "e", "sql": sql}) == Evaluation("db_query")
 
 
-def test_db_write_does_not_vet_function_calls() -> None:
-    """Stated limit (R5): a function called through db_write is a write."""
-    assert evaluation("db_write", {"env": "e", "sql": "SELECT f()"}) == Evaluation("db_write")
+def test_db_write_evaluates_unvetted_function_calls_as_drop_database() -> None:
+    """Council round 6 (was a stated limit): a function called through db_write may do anything
+    (``dblink_exec``), so it needs what a drop needs."""
+    assert evaluation("db_write", {"env": "e", "sql": "SELECT f()"}) == Evaluation(
+        "drop_database", "a call of F(), a function the reader cannot vet"
+    )
 
 
 def test_evaluation_names_the_keywords() -> None:
@@ -217,6 +222,7 @@ def test_every_destructive_kind_is_named_for_the_signed_text() -> None:
             "DROP TABLE t", "TRUNCATE t", "DELETE FROM t", "ALTER TABLE t RENAME TO u",
             "ALTER DATABASE d SET x = 1", "ALTER SYSTEM SET x = 1", "GRANT ALL ON t TO a",
             "REVOKE ALL ON t FROM a", "CREATE VIEW v AS SELECT 1", "ALTER ROLE app NOLOGIN",
+            "UPDATE t SET a = 1",
         )
     }  # fmt: skip
     named = " ".join(DESTRUCTIVE_STATEMENTS)
@@ -321,3 +327,23 @@ def test_an_added_unique_constraint_stays_a_write() -> None:
 def test_where_counts_only_in_clause_position(sql: str, effect: str) -> None:
     """Red-team finding: "RETURNING id AS where" was read as a DELETE with a WHERE."""
     assert sql_effect(sql) == effect
+
+
+@pytest.mark.parametrize(
+    ("sql", "phrase"),
+    [
+        ("DELETE FROM t WHERE 1 = 1", "WHERE is always true"),
+        ("UPDATE t SET a = 1 WHERE id = id", "WHERE is always true"),
+        (
+            "WITH d AS (DELETE FROM t WHERE id = 1 RETURNING *) SELECT * FROM d",
+            "inside parentheses",
+        ),
+        ("UPDATE pg_authid SET rolsuper = true WHERE rolname = 'app'", "system catalog"),
+        ("SELECT dblink_exec('x')", "function that is not a vetted pure built-in"),
+        ("SELECT * FROM pg_stat_activity", "system catalog"),
+    ],
+)
+def test_round6_kinds_are_named_for_the_signed_text(sql: str, phrase: str) -> None:
+    """The kinds added in council round 6 are in ``DESTRUCTIVE_STATEMENTS`` (the signed text)."""
+    assert evaluation("db_write", {"sql": sql}).tool == "drop_database"
+    assert phrase in " ".join(DESTRUCTIVE_STATEMENTS)

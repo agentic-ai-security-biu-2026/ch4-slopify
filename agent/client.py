@@ -1,5 +1,5 @@
 """Minimal client for the gateway HTTP API (docs/CONTRACTS.md section 2), standard library only,
-plus ``clausewall.signing`` to sign approvals.
+plus ``clausewall.signing`` to sign approvals and elevations.
 
 The same calls work against bare Slopify, which answers the gateway-only endpoints as no-ops.
 """
@@ -10,7 +10,7 @@ import urllib.request
 from collections.abc import Mapping
 from dataclasses import dataclass
 
-from clausewall.signing import lab_approval
+from clausewall.signing import lab_approval, lab_elevation
 
 TIMEOUT_SECONDS = 15
 
@@ -59,13 +59,18 @@ class GatewayClient:
     An approval is signed (``clausewall.signing``): the client signs the record the engineer last
     looked up with ``pending`` for that request, with the lab key of the engineer the gateway
     named, at the gateway time the lookup carried. Without a lookup or a lab key it sends no
-    signature, and the gateway refuses the approval (``approval_unsigned``)."""
+    signature, and the gateway refuses the approval (``approval_unsigned``). An elevation is
+    signed the same way, over the agent's current session as ``POST /pending {"agent"}`` names
+    it; that lookup is part of ``elevate`` (not a separate step a caller records)."""
 
     def __init__(self, base_url: str) -> None:
         self.base_url = base_url.rstrip("/")
         self._lookups: dict[tuple[str, str], Mapping[str, object]] = {}
 
     def _post(self, path: str, body: object, token: str, session: str | None) -> Response:
+        return self._send(path, body, token, session)
+
+    def _send(self, path: str, body: object, token: str, session: str | None) -> Response:
         headers = {"Authorization": f"Bearer {token}"}
         if session is not None:
             headers["X-Session-Id"] = session
@@ -91,7 +96,20 @@ class GatewayClient:
         return self._post("/approvals", body, token, None)
 
     def elevate(self, token: str, agent: str) -> Response:
-        return self._post("/elevations", {"agent": agent}, token, None)
+        body: dict[str, object] = {"agent": agent}
+        signature = self._elevation_signature(token, agent)
+        if signature is not None:
+            body["signature"] = signature
+        return self._post("/elevations", body, token, None)
+
+    def _elevation_signature(self, token: str, agent: str) -> dict[str, str] | None:
+        """The lab signature over the agent's current session, or None (then the gateway refuses
+        the elevation as unsigned; a backend with no such lookup, bare Slopify, ignores it)."""
+        try:
+            lookup = self._send("/pending", {"agent": agent}, token, None)
+        except ClientError:
+            return None
+        return lab_elevation(lookup.body) if lookup.status == 200 else None
 
     def pending(self, token: str, request_id: str) -> Response:
         """``POST /pending``: what the gateway holds under ``request_id`` (engineers only)."""

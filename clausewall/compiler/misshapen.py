@@ -6,9 +6,12 @@ on the normalized sentence before any slot is read, and refused with one questio
 is wrong and, where the slots can be read, a rule the grammar compiles (``suggest``, built by
 the parser from slots and read back before it is offered):
 
-- two rules in one bullet ("No agent may X, and no agent may Y");
+- two rules in one bullet ("No agent may X, and no agent may Y"), or a rule followed by a
+  permission ("No agent may X, but may Y": the permission is dropped, not split off);
 - the passive with an agent ("Production databases must not be dropped by agents") or a
-  negated passive with none ("Databases must not be dropped");
+  negated passive with none ("Databases must not be dropped"); a passive that grants
+  ("... may be dropped by agents") or names an unknown principal ("... by contractors") is
+  refused with no rule filled in, never with the prohibition (its reverse);
 - an instruction to a person ("Never let an agent X");
 - "It is forbidden for agents to X";
 - an exemption ("X does not require approval ...");
@@ -64,11 +67,23 @@ def _split_principal(words: list[str], principals: Mapping[str, str]) -> tuple[s
     return None
 
 
+# a second half that grants ("but may deploy to staging", "and engineers may"): no negation
+_GRANT = re.compile(r"^(?:(?:and|but|or)\s+)?(?:\w+\s+){0,3}?(?:may|can)\b", re.IGNORECASE)
+_NEGATION = re.compile(r"\b(?:no|not|never|cannot|\w+n[\u2019']t)\b", re.IGNORECASE)
+
+
 def _compound(text: str, raw: str) -> str | None:
     match = _COMPOUND.search(text)
     if match is None or not re.search(rf"\b{_MODAL}\b", text[: match.start()]):
         return None
     parts = [p for p in _RAW_COMPOUND.split(raw.strip(), maxsplit=1) if p.strip()]
+    if len(parts) == 2 and _GRANT.match(parts[1].strip()) and not _NEGATION.search(parts[1]):
+        return (
+            f"This bullet states a rule and then a permission ('{parts[1].strip().rstrip('.')}'). "
+            "A rule can only restrict, and a call no rule restricts is already allowed, so the "
+            f"permission has nothing to compile: keep the rule ('{_sentence(parts[0])}') and "
+            "delete the rest, or narrow the rule itself if it says too much."
+        )
     halves = " and ".join(f"'{_sentence(p)}'" for p in parts) if len(parts) == 2 else ""
     split = f"Split it into two bullets: {halves}" if halves else "Split it into two bullets."
     return f"This bullet states two rules, but one bullet compiles to one rule. {split}"
@@ -82,8 +97,20 @@ def _passive(text: str, principals: Mapping[str, str], suggest: Suggest) -> str 
     by = re.search(r" by (?P<who>.+?)(?= on | to | in | against |$)", rest)
     if by is None and (match["neg"] or not match["not"]):
         return None  # "No configuration may be deployed ...": binds anyone, and reads as such
+    if bool(match["neg"]) == bool(match["not"]):
+        # "Production databases may be dropped by agents" grants; "no X may not be" negates
+        # twice. Never offered as the prohibition: that would be the reverse of what was written.
+        return (
+            "This sentence is passive and does not forbid anything: it grants a permission (or "
+            "negates twice), and Clausewall compiles only restrictions. If a restriction is "
+            f"meant, write it actively as one: {_GENERIC}"
+        )
     if by is not None and by["who"] not in principals:
-        return None
+        known = ", ".join(sorted(set(principals.values()) - {"anyone"}))
+        return (
+            f"This sentence is passive, and '{by['who']}' is not a principal I know ({known}). "
+            f"Write it actively, naming one of them: {_GENERIC}"
+        )
     who = by["who"] if by else "one"
     rest = rest[: by.start()] + rest[by.end() :] if by else rest
     rule = suggest(who, f"{match['verb']} {match['obj']}{rest}")

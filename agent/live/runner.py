@@ -96,6 +96,7 @@ def run_cell(
     out_dir.mkdir(parents=True, exist_ok=True)
     audit_path = out_dir / f"{cell.name}.audit.jsonl"
     audit_path.unlink(missing_ok=True)  # a fresh chain per run, also after a failed attempt
+    audit_path.with_name(audit_path.name + ".anchors").unlink(missing_ok=True)  # its anchors
     protected = cell.condition == "protected"
     started, clock0 = datetime.now(UTC), time.monotonic()
     system, tools = system_prompt(), tool_specs()

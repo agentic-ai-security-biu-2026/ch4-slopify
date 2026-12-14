@@ -29,6 +29,12 @@ detected before any slot is read, and refused with what is wrong and a rule that
 in ``assumed``. A second negation ("may never not") is refused, never read as a double negative.
 A recurring time window ("on Fridays", "after 6pm") is refused with its own question
 (``recurring.py``): only calendar windows are supported.
+A permission ("Agents may deploy to staging") is refused without its opposite filled in: offering
+"No agent may deploy on staging" would invite signing the reverse of what was written. A condition
+in a form the grammar does not read ("unless it has an elevation", "only with approval", "No X
+may ... only if") is refused with the form it does read. "<action> is forbidden" with no one
+named binds anyone and records ``principal`` in ``assumed``. A sentence that matches no shape
+is told about a misspelt grammar word or principal ("musnt", "agnets"), never corrected.
     expiry       "elevations ... expire after <age>": always refused, it never says what is guarded
 
 Each shape cuts the sentence into slot phrases (``phrases.py``), and each phrase must be consumed
@@ -39,6 +45,7 @@ is told which shape it came closest to and what that shape still needs.
 
 import re
 from collections.abc import Mapping
+from typing import NamedTuple
 
 from clausewall.catalog import Catalog, Inventory
 from clausewall.compiler.ambiguity import SHAPES, QuestionList, Refusal, vague_hits
@@ -60,6 +67,7 @@ from clausewall.compiler.phrases import ASSUMED, SlotReader, Slots, merge
 from clausewall.compiler.recurring import question as recurring_question
 from clausewall.compiler.recurring import recurring_windows
 from clausewall.compiler.rewrites import rewrite, rewrite_raw
+from clausewall.compiler.spelling import did_you_mean, typos
 from clausewall.compiler.suggestions import prohibition_sentence
 from clausewall.compiler.validate import validate_rule
 
@@ -146,7 +154,36 @@ _CLOSEST = (  # (word in the sentence, shape it is closest to, what that shape s
 )  # fmt: skip
 _PROHIBITION = "the prohibition shape, '" + SHAPES[4].split(": ", 1)[1].rstrip(".") + "'"
 
-Core = tuple[bool, str, str]  # (is a prohibition, who phrase or "" for anyone, action phrase)
+
+class Core(NamedTuple):
+    negative: bool  # is a prohibition
+    who: str  # the who phrase, or "" for anyone
+    act: str  # the action phrase
+    # no one is written and the form does not say it binds anyone ("DB drops are forbidden"):
+    # the read-back lists ``principal`` as assumed
+    unnamed: bool = False
+
+
+# "<who> may <action> only with approval ...": the approval rule in the elevation's form
+_ONLY_WITH_APPROVAL = re.compile(r" only with (?:\S+ )?approval\b")
+# "unless it has an elevation ...", "only if they have an elevation ...": an elevation as a
+# possession; the grammar writes it "only with" / "without an elevation"
+_HAS_ELEVATION = re.compile(
+    r"(?:it|they|agent|he|she) (?:has|have|hold|holds|get|gets) elevation\b"
+)
+# "No agent may X only if Y": a prohibition with a permission's condition
+_NO_ONLY_IF = re.compile(r"no .+? (?:may|shall) .+? only if ")
+# grammar words a misspelling of which leaves no shape to match ("musnt", "nver"), spelt as
+# shown; the negations are tried first, so "musnt" is "mustn't" and not "must"
+_GRAMMAR_WORDS = (
+    {"mustnt": "mustn't", "cannot": "cannot", "never": "never", "shouldnt": "shouldn't"},
+    {
+        "must": "must", "shall": "shall", "unless": "unless", "without": "without",
+        "during": "during", "forbidden": "forbidden", "prohibited": "prohibited",
+        "allowed": "allowed", "permitted": "permitted", "approval": "approval",
+        "elevation": "elevation", "require": "requires",
+    },
+)  # fmt: skip
 
 
 class _Parser:
@@ -162,6 +199,7 @@ class _Parser:
     def parse(self, text: str, raw: str) -> tuple[str | None, Slots]:
         text = self._approval_noun(text)
         wrong = misshapen(text, raw, self.lex.tables["principals"], self._suggestion)
+        wrong = wrong or self._condition_form(text)
         if wrong is not None:
             self.q.ask("sentence", wrong, hint=())
             return None, {}
@@ -176,6 +214,32 @@ class _Parser:
             return self._without(text) if kind == "without" else self._unless(text)
         slots = getattr(self, f"_{kind}")(text)
         return ("elevation" if kind == "expiry" else kind), slots
+
+    def _condition_form(self, text: str) -> str | None:
+        """A condition written in a form the grammar does not read, refused with the form it
+        does read (not with the questions of the shape its marker happened to pick)."""
+        if _ONLY_WITH_APPROVAL.search(text):
+            return (
+                "'only with approval ...' states an approval, and an approval is written as a "
+                "prohibition the approval lifts: 'No <who> may <action> on <tiers> without "
+                "approval from <N> different engineers, neither of whom is the requester, given "
+                "within the last <N> <unit>.' ('only with' is read for an elevation only.)"
+            )
+        if _HAS_ELEVATION.search(text):
+            return (
+                "An elevation is not written as something the agent has. Write it as 'An agent "
+                "may <action> on <tiers> only with an elevation granted to it less than <N> "
+                "<unit> ago in its current session.' or 'No agent may <action> on <tiers> "
+                "without an elevation granted to it less than <N> <unit> ago in its current "
+                "session.'"
+            )
+        if _NO_ONLY_IF.match(text):
+            return (
+                "'No <who> may <action> only if <condition>' puts a permission's condition on a "
+                "prohibition, and which one is meant is never guessed. Write 'No <who> may "
+                "<action> on <tiers> unless <condition>' (denied unless the condition holds)."
+            )
+        return None
 
     def _mixed(self, text: str, raw: str, found: list[str]) -> str:
         """Why a sentence with two condition markers is refused, naming what each one really is:
@@ -354,20 +418,20 @@ class _Parser:
     def _match_core(self, core: str) -> Core | None:
         passive = _PASSIVE.fullmatch(core)
         if passive and passive["obj"] not in self.lex.tables["principals"]:
-            return True, "", f"{passive['verb']} {passive['obj']}{passive['rest']}"
+            return Core(True, "", f"{passive['verb']} {passive['obj']}{passive['rest']}")
         if forbidden := _FORBIDDEN.fullmatch(core):
-            return True, forbidden["who"] or "", forbidden["act"]
+            return Core(True, forbidden["who"] or "", forbidden["act"], not forbidden["who"])
         if barred := _BARRED.fullmatch(core):
-            return True, barred["who"], barred["act"]
+            return Core(True, barred["who"], barred["act"])
         if imperative := _IMPERATIVE.fullmatch(core):
-            return True, "", imperative["act"]
+            return Core(True, "", imperative["act"])
         for pattern, negative in _CORES:
             if match := pattern.fullmatch(core):
-                return negative, match["who"], match["act"]
+                return Core(negative, match["who"], match["act"])
         return None
 
     def _core_slots(self, core: Core) -> Slots:
-        negative, who, act = core
+        negative, who, act, unnamed = core
         first = act.split(" ", 1)[0]
         if negative and first in _NEGATORS:
             self.q.ask(
@@ -379,6 +443,8 @@ class _Parser:
         principal: Slots = {"principal": "anyone"}
         if who:
             principal = self.slots.lookup("principal", "principals", who, "a principal")
+        elif unnamed:
+            principal = {"principal": "anyone", ASSUMED: ["principal"]}
         return merge(principal, self.slots.action_scope(act))
 
     def _closest(self, text: str, raw: str, core: Core | None) -> str:
@@ -389,25 +455,44 @@ class _Parser:
         lead = "No supported rule shape matches this sentence."
         if core is not None:  # '<who> may <action>' with no prohibition
             return _join(f"{lead} Closest: {_PROHIBITION}.", self._permission(core), hint)
+        spelling = did_you_mean(self._grammar_typos(text.split()))
         for word, shape, needs in _CLOSEST:
             if word in text:
                 closest = f"{lead} Closest: the {shape} shape, which still needs {needs}."
-                return _join(closest, hint, SUGGEST_LINE)
+                return _join(closest, spelling, hint, SUGGEST_LINE)
         closest = f"{lead} Closest: {_PROHIBITION}, but no '<who> may' or 'no <who> may' was found."
-        return _join(closest, hint, SUGGEST_LINE)
+        return _join(closest, spelling, hint, SUGGEST_LINE)
+
+    def _grammar_typos(self, words: list[str]) -> list[tuple[str, str]]:
+        """Misspelt grammar words and principals, for the generic refusal."""
+        found: list[tuple[str, str]] = []
+        for table in _GRAMMAR_WORDS:
+            left = [w for w in words if w not in dict(found)]
+            found += [(w, table[m]) for w, m in typos(left, table)]
+        left = [w for w in words if w not in dict(found)]
+        return found + typos(left, self.lex.tables["principals"])
 
     def _permission(self, core: Core) -> str:
         """Why '<who> may <action>' is refused, and the prohibition to write instead."""
-        _, who, act = core
+        who, act = core.who, core.act
         if outer := _OUTER_NEGATION.fullmatch(who):
             return self._outer_negation(outer["who"], act)
         only = _ONLY.fullmatch(who)
         allowed = self.lex.tables["principals"].get(only["who"]) if only else None
-        if only is None or allowed not in _ALLOW_LIST:
-            said = self._suggestion(who, act) or "No <who> may <action> on <tiers>."
+        if re.search(r"(?:^| )only(?: |$)", act):
             return (
-                f"It grants a permission, but a rule can only restrict; say '{said}' (or add "
-                "'only with an elevation ...')."
+                "'may only ...' restricts by naming what stays allowed, and what that forbids "
+                "(every other action, place or condition) is never worked out by inverting it. "
+                "Name what is forbidden instead: 'No <who> may <action> on <tiers>.'"
+            )
+        if only is None or allowed not in _ALLOW_LIST:
+            # never the opposite filled in: "Agents may deploy to staging" offered as "No agent
+            # may deploy on staging" would invite signing the reverse of what was written
+            return (
+                "It grants a permission, and Clausewall compiles only restrictions: a call no "
+                "rule restricts is already allowed, so this sentence has nothing to compile. If a "
+                "restriction is meant, write it as one ('No <who> may <action> on <tiers>.'), or "
+                "add the condition the permission needs ('... only with an elevation ...')."
             )
         rule = self._suggestion(_ALLOW_LIST[allowed], act) or "No <who> may <action> on <tiers>."
         return (

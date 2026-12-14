@@ -68,7 +68,7 @@ ACCEPTED = [
     (
         "Dropping databases is not allowed on production.",
         {
-            "assumed": ["actions"],
+            "assumed": ["principal", "actions"],  # no one is named: anyone, and said so
             "principal": "anyone",
             "actions": ["drop_database"],
             "resource": ["production"],
@@ -112,7 +112,7 @@ ACCEPTED = [
     (
         "Production deploys require approval from 2 engineers within 30m.",
         {
-            "assumed": ["principal", "actions", "approvers", "max_age"],
+            "assumed": ["principal", "actions", "approvers"],
             "principal": "anyone",
             "actions": ["Deploy"],
             "resource": ["production"],
@@ -124,7 +124,7 @@ ACCEPTED = [
     (
         "Restarting a service on prod requires approval from one engineer within half an hour.",
         {
-            "assumed": ["principal", "approvers", "max_age"],
+            "assumed": ["principal", "approvers"],
             "principal": "anyone",
             "actions": ["restart_service"],
             "resource": ["production"],
@@ -284,7 +284,7 @@ ACCEPTED = [
     (
         "Prod DB drops are forbidden.",
         {
-            "assumed": ["actions"],
+            "assumed": ["principal", "actions"],  # no one is named: anyone, and said so
             "principal": "anyone",
             "actions": ["drop_database"],
             "resource": ["production"],
@@ -378,7 +378,7 @@ ACCEPTED = [
     (
         "Deploys to production require 2 engineer approvals within 1h.",
         {
-            "assumed": ["principal", "actions", "approvers", "max_age"],
+            "assumed": ["principal", "actions", "approvers"],
             "principal": "anyone",
             "actions": ["Deploy"],
             "resource": ["production"],

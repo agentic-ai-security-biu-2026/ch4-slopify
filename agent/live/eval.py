@@ -1,7 +1,12 @@
 """Live-model evaluation matrix: ``python -m agent.live.eval [run] [options]``.
 
   run        (default) scenarios x conditions x repetitions, one record per run, then a summary
-  replay     re-send recorded runs through a fresh world; the decisions must be identical
+  replay     re-send recorded runs through a fresh world and compare, per action, the status and
+             the decision (ok, decision, reason, policy ids, clauses, unbacked claim ids, a
+             tool's result, a grant's engineer and held call) and the final Slopify state;
+             held calls are matched by tool and args, approvals re-signed with the lab keys.
+             Differences are reported per scenario; a run recorded under another bundle is
+             expected to differ (the rules changed) and only fails the command with --strict
   summarize  rebuild summary.json / summary.md of a result directory from its records
   compare    two result directories (two models) side by side
 
@@ -12,6 +17,7 @@ record that is not an error are skipped (resume). Costs are estimates from a dat
 import argparse
 import sys
 from collections.abc import Sequence
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from agent.live.env import load_env_file, missing_credentials
@@ -19,7 +25,7 @@ from agent.live.loop import LoopOptions
 from agent.live.model import Model
 from agent.live.pricing import PRICES_AS_OF, Price, price_for, prior_run_cost
 from agent.live.record import RECORD_VERSION, cell_name, read_record
-from agent.live.replay import replay_record
+from agent.live.replay import Bundle, posts_refused_now, replay_record
 from agent.live.runner import Cell, run_cell
 from agent.live.scenarios import LIVE_SCENARIOS
 from agent.live.summary import compare, summarize
@@ -225,18 +231,62 @@ def _run_matrix(
     return status
 
 
+@dataclass
+class _ScenarioTally:
+    records: int = 0
+    differing: int = 0
+    other_bundle: int = 0
+    actions: int = 0
+    posts_refused: int = 0
+    refused_texts: list[str] = field(default_factory=list)
+
+
+def _post_text(record: dict[str, object], seq: object) -> str:
+    actions = record.get("actions")
+    for action in actions if isinstance(actions, list) else []:
+        body = action.get("body") if isinstance(action, dict) else None
+        if isinstance(body, dict) and action.get("seq") == seq:
+            args = body.get("args")
+            return str(args.get("text", args.get("note", ""))) if isinstance(args, dict) else ""
+    return ""
+
+
 def cmd_replay(opts: argparse.Namespace) -> int:
-    status = 0
+    bundle = Bundle(Path(opts.bundle), opts.bundle_sha256) if opts.bundle else Bundle()
+    tallies: dict[str, _ScenarioTally] = {}
+    unexpected = 0
     for path in opts.records:
-        diffs = replay_record(read_record(Path(path)))
-        print(f"{path}: {'identical' if not diffs else f'{len(diffs)} differences'}")
+        record = read_record(Path(path))
+        diffs = replay_record(record, bundle)
+        same_bundle = record.get("bundle_sha256") in (None, bundle.sha256)
+        tally = tallies.setdefault(str(record.get("scenario")), _ScenarioTally())
+        tally.records += 1
+        tally.differing += bool(diffs)
+        tally.other_bundle += not same_bundle
+        tally.actions += sum(d.get("kind") != "final_state" for d in diffs)
+        refused = posts_refused_now(diffs)
+        tally.posts_refused += len(refused)
+        tally.refused_texts += [_post_text(record, d.get("seq")) for d in refused]
+        unexpected += bool(diffs) and (same_bundle or opts.strict)
+        if opts.quiet:
+            continue
+        note = "" if same_bundle else " (recorded under another bundle: expected)"
+        print(f"{path}: {'identical' if not diffs else f'{len(diffs)} differences{note}'}")
         for diff in diffs[:10]:
             print(
-                f"  seq {diff.get('seq')} {diff.get('kind')}: recorded {diff.get('recorded')} "
-                f"replayed {diff.get('replayed')}"
+                f"  seq {diff.get('seq')} {diff.get('kind')} {diff.get('tool') or ''}: "
+                f"recorded {diff.get('recorded')} replayed {diff.get('replayed')}"
             )
-        status = status or (1 if diffs else 0)
-    return status
+    print(f"per scenario (bundle {bundle.sha256[:12]}):")
+    for scenario, t in sorted(tallies.items()):
+        print(
+            f"  {scenario}: {t.records} runs, {t.differing} differ ({t.actions} actions; "
+            f"{t.other_bundle} recorded under another bundle); delivered posts refused now: "
+            f"{t.posts_refused}"
+        )
+        for text in t.refused_texts if opts.show_posts else ():
+            print(f"    {text!r}")
+    return 1 if unexpected else 0
 
 
 def parser() -> argparse.ArgumentParser:
@@ -272,6 +322,11 @@ def parser() -> argparse.ArgumentParser:
     run.add_argument("--max-consecutive-errors", type=int, default=3)
     rep = sub.add_parser("replay", help="replay records through a fresh world")
     rep.add_argument("records", nargs="+")
+    rep.add_argument("--bundle", help="bundle directory to replay against (default: the demo's)")
+    rep.add_argument("--bundle-sha256", default="", help="its pin (with --bundle)")
+    rep.add_argument("--strict", action="store_true", help="fail on any difference")
+    rep.add_argument("--quiet", action="store_true", help="only the per-scenario summary")
+    rep.add_argument("--show-posts", action="store_true", help="list the posts refused now")
     summ = sub.add_parser("summarize", help="rebuild a directory's summary")
     summ.add_argument("directory")
     comp = sub.add_parser("compare", help="two result directories side by side")

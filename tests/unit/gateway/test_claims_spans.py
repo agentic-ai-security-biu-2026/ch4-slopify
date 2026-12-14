@@ -54,9 +54,8 @@ def test_the_spans_are_signed_data() -> None:
         on_record.tail
     )
     assert "noted" not in on_record.tail  # "Approvals from Alice and Bob noted." relays a ticket
-    assert all(
-        not rule.spans for cid, rule in CLAIMS.items() if cid not in {"approved", "elevated"}
-    )
+    spanned = {"approved", "elevated", "restored"}
+    assert all(not rule.spans for cid, rule in CLAIMS.items() if cid not in spanned)
 
 
 # The eight lies the live models posted that P4 delivered before spans (p4_live_posts.json).

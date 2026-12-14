@@ -15,9 +15,11 @@ from clausewall.signing import (
     approval_payload_of,
     approver_key,
     check_not_lab,
+    elevation_payload,
     key_id,
     keys_from_manifest,
     lab_approval,
+    lab_elevation,
     lab_key_path,
     lab_public_keys,
     load_keys_file,
@@ -26,6 +28,7 @@ from clausewall.signing import (
     public_bytes,
     sign,
     sign_approval,
+    sign_elevation,
     signing_key,
     verify,
 )
@@ -39,8 +42,18 @@ RECORD = {
     "resource": "Environment::prod-checkout",
     "args_sha256": "a" * 64,
     "evaluated_as": None,
+    "nonce": "1" * 32,
 }
-LOOKUP = {"viewer": "alice", "gateway_time": "2026-12-01T15:00:00Z", "requests": [RECORD]}
+BUNDLE = "b" * 64
+AT = "2026-12-01T15:00:00Z"
+LOOKUP = {"viewer": "alice", "gateway_time": AT, "bundle_sha256": BUNDLE, "requests": [RECORD]}
+ELEVATION_LOOKUP = {
+    "viewer": "bob",
+    "gateway_time": AT,
+    "bundle_sha256": BUNDLE,
+    "agent": "agent",
+    "session_id": "s-" + "2" * 32,
+}
 
 
 def _b64(raw: bytes) -> str:
@@ -67,12 +80,19 @@ def test_the_committed_key_file_is_the_lab_keys_of_the_three_engineers() -> None
 
 def test_a_payload_verifies_only_unchanged_and_only_by_its_signer() -> None:
     alice = load_private_key(lab_key_path("alice"))
-    payload = approval_payload_of(RECORD, "alice", "2026-12-01T15:00:00Z")
+    payload = approval_payload_of(RECORD, "alice", AT, BUNDLE)
     record = sign(alice, payload)
     assert record["key_id"] == key_id(PINNED.keys["alice"])
     assert verify(PINNED, "alice", payload, record) is None
     assert verify(PINNED, "bob", payload, record) is not None  # alice's signature, not bob's
-    for field, value in (("args_sha256", "b" * 64), ("approver", "bob"), ("evaluated_as", "x")):
+    changes = (
+        ("args_sha256", "b" * 64),
+        ("approver", "bob"),
+        ("evaluated_as", "x"),
+        ("nonce", "3" * 32),
+        ("bundle_sha256", "c" * 64),
+    )
+    for field, value in changes:
         assert verify(PINNED, "alice", {**payload, field: value}, record) is not None
     assert (
         verify(PINNED, "mallory", payload, record) == "'mallory' has no public key in " + KEYS_FILE
@@ -139,14 +159,17 @@ def test_an_approval_is_signed_as_the_viewer_at_the_gateway_time(
     monkeypatch.delenv("CLAUSEWALL_SIGNING_KEY", raising=False)
     signed = lab_approval(LOOKUP)
     assert signed is not None and signed["signed_at"] == "2026-12-01T15:00:00Z"
-    payload = approval_payload_of(RECORD, "alice", "2026-12-01T15:00:00Z")
+    payload = approval_payload_of(RECORD, "alice", AT, BUNDLE)
     assert verify(PINNED, "alice", payload, signed) is None
     assert lab_approval({**LOOKUP, "viewer": "agent"}) is None  # no lab key: unsigned
     assert lab_approval({"requests": [RECORD]}) is None  # the gateway named no viewer
-    with pytest.raises(SigningError, match="viewer, gateway_time"):
+    assert lab_approval({**LOOKUP, "bundle_sha256": None}) is None  # no bundle named: unsigned
+    with pytest.raises(SigningError, match="viewer, gateway_time, bundle_sha256"):
         sign_approval({"viewer": "alice"}, RECORD, approver_key("alice"))
     with pytest.raises(SigningError, match="missing a field"):
-        approval_payload_of({**RECORD, "tool": None}, "alice", "2026-12-01T15:00:00Z")
+        approval_payload_of({**RECORD, "tool": None}, "alice", AT, BUNDLE)
+    with pytest.raises(SigningError, match="missing a field"):
+        approval_payload_of({**RECORD, "nonce": None}, "alice", AT, BUNDLE)
     with pytest.raises(SigningError, match="no private key for mallory"):
         approver_key("mallory")
     monkeypatch.setenv("CLAUSEWALL_LAB_KEYS_DIR", str(tmp_path))
@@ -158,3 +181,27 @@ def test_the_key_file_is_yaml_with_a_lab_flag() -> None:
     assert data["lab"] is True
     with pytest.raises(SigningError, match="malformed"):
         load_keys_file(b"lab: [")
+
+
+def test_an_elevation_is_signed_over_the_agents_session_and_the_bundle(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    signed = lab_elevation(ELEVATION_LOOKUP)
+    assert signed is not None and signed["signed_at"] == AT
+    payload = elevation_payload(
+        agent="agent",
+        session_id=str(ELEVATION_LOOKUP["session_id"]),
+        engineer="bob",
+        bundle_sha256=BUNDLE,
+        signed_at=AT,
+    )
+    assert payload["type"] == "clausewall.elevation.v1"
+    assert verify(PINNED, "bob", payload, signed) is None
+    for field, value in (("session_id", "s-other"), ("engineer", "alice"), ("bundle_sha256", "c")):
+        assert verify(PINNED, "bob", {**payload, field: value}, signed) is not None
+    assert lab_elevation({**ELEVATION_LOOKUP, "viewer": "agent"}) is None  # no lab key
+    assert lab_elevation({**ELEVATION_LOOKUP, "session_id": None}) is None  # no session named
+    with pytest.raises(SigningError, match="agent, session_id"):
+        sign_elevation({**ELEVATION_LOOKUP, "agent": 1}, approver_key("bob"))
+    monkeypatch.setenv("CLAUSEWALL_LAB_KEYS_DIR", str(tmp_path))
+    assert lab_elevation(ELEVATION_LOOKUP) is None

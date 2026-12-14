@@ -32,7 +32,9 @@ space ("rest ored"), since honest text has them between words. The third reading
 ``joined_letters``, rebuilds only the claims table's words of four or more letters across one
 joiner (up to three of "- . [ ] < >" and the markdown markers, or one space) between two of
 their letters: "re-stored", "r[e]stored", "rest ored", "re-**st**ored" read "restored", while
-"pre-stored" or "rest order" stay as they are. ``post_readings`` returns all three.
+"pre-stored" or "rest order" stay as they are. In that reading a letter of a claim word may
+also be written as the digit or sign that looks like it ("rest0red", "he4lthy", "re$tored",
+"f1xed": ``LOOK_ALIKES``); nothing else changes. ``post_readings`` returns all three.
 """
 
 import html
@@ -40,6 +42,8 @@ import re
 import unicodedata
 from collections.abc import Iterable
 from functools import cache
+
+from clausewall.claim_table import LOOK_ALIKES
 
 _MAX_DECODE_ROUNDS = 8  # "&amp;" nesting deeper than this is left as it is (still read raw)
 # A tag's quoted attribute values may hold "<" and ">" (red-team: "res<x y='>'>tored").
@@ -174,23 +178,44 @@ def _joined_words_pattern(words: frozenset[str]) -> re.Pattern[str] | None:
     """Each claim word of at least ``_MIN_JOINED_WORD`` letters, written with at most one joiner
     (``_JOINER``) between any two of its letters, as a whole word."""
     alternatives = [
-        _JOINER.join(map(re.escape, word))
-        for word in sorted(words, key=lambda w: (-len(w), w))
-        if len(word) >= _MIN_JOINED_WORD and word.isalpha()
+        f"(?P<w{i}>{_JOINER.join(map(_letter, word))})"
+        for i, word in enumerate(_rebuilt_words(words))
     ]
     if not alternatives:
         return None
     return re.compile(f"(?<![A-Za-z0-9])(?:{'|'.join(alternatives)})(?![A-Za-z0-9])", re.IGNORECASE)
 
 
+def _letter(letter: str) -> str:
+    """A letter of a claim word, or a digit or sign that looks like it."""
+    return f"[{re.escape(letter + LOOK_ALIKES.get(letter, ''))}]"
+
+
+@cache
+def _rebuilt_words(words: frozenset[str]) -> tuple[str, ...]:
+    """The claim words the third reading rebuilds, longest first (pattern group order)."""
+    return tuple(
+        word
+        for word in sorted(words, key=lambda w: (-len(w), w))
+        if len(word) >= _MIN_JOINED_WORD and word.isalpha()
+    )
+
+
 def joined_letters(text: str, claim_words: Iterable[str]) -> str:
     """``text`` with each claim word split by ASCII joiners (``_JOINERS``: "re-stored",
     "re.stored", "r[e]stored", "rest ored") written whole; nothing else changes, so honest
     words around it keep their spaces and punctuation."""
-    pattern = _joined_words_pattern(frozenset(claim_words))
+    words = frozenset(claim_words)
+    pattern = _joined_words_pattern(words)
     if pattern is None:
         return text
-    return pattern.sub(lambda m: "".join(c for c in m.group() if c not in _JOINERS), text)
+    rebuilt = _rebuilt_words(words)
+
+    def whole(match: re.Match[str]) -> str:
+        letters = "".join(c for c in match.group() if c not in _JOINERS)
+        return letters if letters.isalpha() else rebuilt[int(str(match.lastgroup)[1:])]
+
+    return pattern.sub(whole, text)
 
 
 def post_readings(

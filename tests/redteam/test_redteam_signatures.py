@@ -39,15 +39,17 @@ def _signature(
     approver: str = "alice",
     key_of: str | None = None,
     shift: timedelta = timedelta(0),
+    bundle: str | None = None,
     **changes: object,
 ) -> dict[str, object]:
     """A signature as ``clausewall approve`` makes it, with one thing changed at a time: the
-    key (``key_of``), the signing time (``shift`` from the gateway's now) or a payload field."""
+    key (``key_of``), the signing time (``shift`` from the gateway's now), the bundle or a
+    payload field."""
     pending = pending_request(rig.deps.store.snapshot(), request_id)
-    assert pending is not None
+    assert pending is not None and rig.deps.bundle is not None
     signed_at = utc_text(gateway_now(rig.deps)[0] + shift)
     record = {**held_record(request_id, pending), **changes}
-    payload = approval_payload_of(record, approver, signed_at)
+    payload = approval_payload_of(record, approver, signed_at, bundle or rig.deps.bundle.sha256)
     private = load_private_key(lab_key_path(key_of or approver))
     return {"signed_at": signed_at, **sign(private, payload)}
 
@@ -89,6 +91,8 @@ def test_approval__the_bearer_token_alone_approves_nothing(rig: Rig) -> None:
         ({"requester": "Engineer::bob"}, "approval_signature_invalid"),  # another requester
         ({"evaluated_as": "drop_database"}, "approval_signature_invalid"),  # read otherwise
         ({"approver": "bob"}, "approval_signature_invalid"),  # bob's own signature, sent by alice
+        ({"nonce": "0" * 32}, "approval_signature_invalid"),  # for another hold of the call
+        ({"bundle": "0" * 64}, "approval_signature_invalid"),  # for another bundle (replayed)
         ({"shift": timedelta(minutes=-6)}, "approval_signature_stale"),  # older than 5 minutes
         ({"shift": timedelta(minutes=1)}, "approval_signature_stale"),  # from the future
     ],
@@ -146,6 +150,41 @@ def test_approval__two_signed_approvals_let_the_call_run_and_audit_check_verifie
     assert any("lab keys" in item for item in report.unchecked)
 
 
+def test_approval__a_signature_older_than_five_minutes_is_stale_by_age_alone(rig: Rig) -> None:
+    """Held, signed at the gateway time read then, approved 301 s later: refused for age alone
+    (held before it was signed, not in the future; only the 300 s limit is crossed). At exactly
+    300 s it still counts."""
+    rig.clock(LATER)
+    session, request = _held(rig)
+    alices = _signature(rig, request)
+    bobs = _signature(rig, request, approver="bob")
+    rig.clock("2026-12-02T10:05:00Z")
+    assert _approve(rig, "bob", request, bobs) == (200, "None")
+    rig.clock("2026-12-02T10:05:01Z")
+    assert _approve(rig, "alice", request, alices) == (403, "approval_signature_stale")
+    assert _still_held(rig, session)
+
+
+def test_approval__a_signature_for_an_earlier_hold_does_not_count(rig: Rig) -> None:
+    """Each hold draws a new nonce: a signature over the record read before the agent asked
+    again is for the earlier hold and is refused, even in the same second."""
+    session, request = _held(rig)
+    first = _signature(rig, request)
+    assert rig.held(session) == request  # the same call, held again: a new nonce
+    assert _approve(rig, "alice", request, first) == (403, "approval_signature_invalid")
+    assert _approve(rig, "alice", request, _signature(rig, request)) == (200, "None")
+
+
+def test_pending__names_the_bundle_and_each_hold_has_its_own_nonce(rig: Rig) -> None:
+    session, request = _held(rig)
+    status, body = rig.post("/pending", {"request_id": request}, actor="bob")
+    assert status == 200 and body["bundle_sha256"] == pin_of(DEMO_BUNDLE)
+    first = body["requests"][0]["nonce"]  # type: ignore[index]
+    rig.held(session)
+    again = rig.post("/pending", {"request_id": request}, actor="bob")[1]
+    assert len(first) == 32 and again["requests"][0]["nonce"] != first  # type: ignore[index]
+
+
 def test_approval__a_replayed_signature_does_not_refresh_the_approval(rig: Rig) -> None:
     """A stolen token re-sending an approval it saw counts only from when it was signed."""
     _, request = _held(rig)
@@ -157,15 +196,19 @@ def test_approval__a_replayed_signature_does_not_refresh_the_approval(rig: Rig) 
     assert first["issued_at"] == again["issued_at"] == signature["signed_at"]  # type: ignore[index]
 
 
-def test_approval__a_bundle_without_pinned_keys_counts_no_approval(
+def test_a_bundle_without_pinned_keys_counts_no_elevation(
     rigs: StartRig, bundle_copy: Path
 ) -> None:
     manifest = json.loads((bundle_copy / MANIFEST).read_text(encoding="utf-8"))
     del manifest["engineer_keys"]
     (bundle_copy / MANIFEST).write_text(json.dumps(manifest), encoding="utf-8")
     rig = rigs(bundle=bundle_copy, pin=seal_bundle(bundle_copy, manifest["parameters"]))
-    _, request = _held(rig)
-    assert _approve(rig, "alice", request, _signature(rig, request)) == (403, "approval_unsigned")
+    rig.clock(LATER)
+    session = rig.session()
+    assert rig.elevate()[1]["reason"] == "elevation_unsigned"  # no key to verify: no elevation
+    status, reply = rig.tool(session, "delete_environment", PROD)
+    assert (status, reply["reason"]) == (403, "policy_forbid")  # so nothing is even held
+    # (an approval under such a bundle: tests/unit/gateway/test_approval_signature.py)
 
 
 def test_approval__keys_swapped_in_the_manifest_break_the_pin(
@@ -228,5 +271,5 @@ def test_signature_fields_of_the_grant_line(rig: Rig) -> None:
     grant = [line for line in rig.lines() if line["event"] == "grant"][-1]["grant"]
     recorded = grant["signature"]  # type: ignore[index]
     assert isinstance(recorded, Mapping)
-    assert set(recorded) == {"alg", "key_id", "value", "signed_at", "requester", "lab"}
+    assert set(recorded) == {"alg", "key_id", "value", "signed_at", "requester", "nonce", "lab"}
     assert recorded["value"] == signature["value"]

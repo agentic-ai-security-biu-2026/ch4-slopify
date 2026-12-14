@@ -1,4 +1,10 @@
-"""`clausewall audit verify|show|check`: verify, print or re-check an audit log (key: env)."""
+"""`clausewall audit verify|show|check|adopt`: verify, print, re-check or adopt an audit log.
+
+The key comes from the environment. ``verify`` and ``check`` compare the log with its signed
+anchors (residual R7): by default the gateway's anchor file for that log when it exists (the one
+beside it, ``<log>.anchors``, or ``CLAUSEWALL_AUDIT_ANCHOR_PATH`` when the log is the gateway's
+own ``CLAUSEWALL_AUDIT_PATH``); ``--anchor FILE`` names a copy kept elsewhere, ``--no-anchor``
+skips them."""
 
 import argparse
 import os
@@ -11,6 +17,8 @@ from clausewall.gateway.audit import AuditError, AuditLine, ChainScan, scan_log
 from clausewall.printable import printable
 
 RECEIPT_KEY_ENV = "CLAUSEWALL_RECEIPT_KEY"
+AUDIT_PATH_ENV = "CLAUSEWALL_AUDIT_PATH"
+ANCHOR_PATH_ENV = "CLAUSEWALL_AUDIT_ANCHOR_PATH"
 _DECISION_LABELS = {"allow": "ALLOW", "deny": "DENY", "require_approval": "HOLD"}
 _ROW = "{:>4} {:8} {:8} {:6} {:20} {:13} {}"
 
@@ -34,35 +42,108 @@ def _scan_with_env_key(path: Path) -> ChainScan | None:
     return scan
 
 
-def _anchor_problems(scan: ChainScan, path: Path) -> tuple[tuple[str, ...], anchors.Anchor | None]:
-    """Why the verified log is behind the anchors in ``path`` (an empty file is a problem)."""
+def _same_file(a: Path, b: Path) -> bool:
+    try:
+        return a.resolve() == b.resolve()
+    except OSError:
+        return False
+
+
+def default_anchor_path(log: Path) -> Path:
+    """The gateway's anchor file for ``log``: ``CLAUSEWALL_AUDIT_ANCHOR_PATH`` when ``log`` is
+    ``CLAUSEWALL_AUDIT_PATH`` (compose keeps them on separate volumes), else ``<log>.anchors``."""
+    audit, anchor = os.environ.get(AUDIT_PATH_ENV), os.environ.get(ANCHOR_PATH_ENV)
+    if audit and anchor and _same_file(log, Path(audit)):
+        return Path(anchor)
+    return anchors.default_anchor_path(log)
+
+
+def _choose_anchor(args: argparse.Namespace) -> tuple[Path | None, str | None]:
+    """The anchor file to check against, and a note saying where it came from (None: --anchor)."""
+    if args.no_anchor:
+        return None, "anchors: not checked (--no-anchor); a cut log cannot be detected (R7)"
+    if args.anchor is not None:
+        return args.anchor, None
+    found = default_anchor_path(args.path)
+    if found.exists():
+        return found, (
+            f"anchors: {found} (the gateway's anchor file for this log, used by default; "
+            "--anchor FILE for a copy kept elsewhere, --no-anchor to skip)"
+        )
+    return None, f"anchors: none at {found}; a cut log cannot be detected (R7): pass --anchor FILE"
+
+
+def _read_anchors(path: Path) -> anchors.AnchorScan | str:
+    """Read before the log, so an anchor written meanwhile never covers lines not yet read."""
     key = os.environ.get(RECEIPT_KEY_ENV, "").encode("utf-8")
     try:
-        found = anchors.read_anchors(path, key, required=True)
+        return anchors.read_anchors(path, key, required=True)
     except OSError as exc:
-        return (f"anchor file unreadable: {exc}",), None
+        return f"anchor file unreadable: {exc}"
+
+
+def _anchor_problems(scan: ChainScan, found: anchors.AnchorScan | str) -> tuple[str, ...]:
+    """Why the verified log is behind ``found`` (an empty anchor file is a problem)."""
+    if isinstance(found, str):
+        return (found,)
     empty = () if found.anchors or found.problems else ("the anchor file holds no anchors",)
     heads = [str(line["hash"]) for line in scan.lines]
-    return (*found.problems, *empty, *anchors.behind(found.anchors, heads)), found.newest
+    return (*found.problems, *empty, *anchors.behind(found.anchors, heads))
+
+
+def _plural(count: int, word: str) -> str:
+    return f"{count} {word}" if count == 1 else f"{count} {word}s"
 
 
 def _audit_verify(args: argparse.Namespace) -> int:
+    anchor_path, note = _choose_anchor(args)
+    found = None if anchor_path is None else _read_anchors(anchor_path)
     scan = _scan_with_env_key(args.path)
     if scan is None:
         return 1
-    if args.anchor is None:
-        print(f"OK: {len(scan.lines)} lines, head {scan.head}")
-        return 0
-    problems, newest = _anchor_problems(scan, args.anchor)
+    problems = () if found is None else _anchor_problems(scan, found)
     for problem in problems:
         print(printable(problem))
     if problems:
-        print(f"FAILED: {args.path} is behind its anchors ({len(problems)} problems)")
+        print(f"FAILED: {args.path} is behind its anchors ({_plural(len(problems), 'problem')})")
+    elif isinstance(found, anchors.AnchorScan) and found.newest is not None:
+        newest = found.newest
+        print(
+            f"OK: {len(scan.lines)} lines, head {scan.head}; "
+            f"anchored up to line {newest.line_count} ({newest.ts})"
+        )
+    else:
+        print(f"OK: {len(scan.lines)} lines, head {scan.head}")
+    if note:
+        print(printable(note))
+    return 1 if problems else 0
+
+
+def _audit_adopt(args: argparse.Namespace) -> int:
+    """Accept a non-empty log that has no anchors as it is: write its first anchor."""
+    target: Path = args.anchor or default_anchor_path(args.path)
+    found = _read_anchors(target) if target.exists() else anchors.AnchorScan((), ())
+    if isinstance(found, str) or found.anchors or found.problems:
+        why = found if isinstance(found, str) else "it already holds anchor lines"
+        print(f"refused: {target}: {why}; nothing to adopt", file=sys.stderr)
         return 1
-    assert newest is not None
+    scan = _scan_with_env_key(args.path)
+    if scan is None:
+        return 1
+    bundle = scan.lines[-1].get("bundle_sha256") if scan.lines else None
+    made = anchors.Anchor(
+        len(scan.lines), scan.head, anchors.now_text(), bundle if isinstance(bundle, str) else None
+    )
+    key = os.environ.get(RECEIPT_KEY_ENV, "").encode("utf-8")
+    try:
+        anchors.append_anchor(target, made, key)
+    except OSError as exc:
+        print(f"cannot write anchor file {target}: {exc}", file=sys.stderr)
+        return 1
     print(
-        f"OK: {len(scan.lines)} lines, head {scan.head}; "
-        f"anchored up to line {newest.line_count} ({newest.ts})"
+        f"ADOPTED: {args.path} as it is ({len(scan.lines)} lines, head {scan.head}); first "
+        f"anchor written to {target} at {made.ts}. Anything removed from this log before now "
+        "cannot be detected; record this anchor where the gateway host cannot write."
     )
     return 0
 
@@ -130,9 +211,11 @@ def _audit_show(args: argparse.Namespace) -> int:
 
 DEFAULT_BUNDLE = Path("build/demo-bundle")
 ANCHOR_HELP = (
-    "the gateway's anchor file (<log>.anchors) or a copy kept elsewhere: refuse a log that is "
-    "shorter than, or different from, what any anchor records"
+    "an anchor file to check against, e.g. a copy kept off the gateway host (default: the "
+    "gateway's own for this log, <log>.anchors, when it exists): refuse a log that is shorter "
+    "than, or different from, what any anchor records"
 )
+NO_ANCHOR_HELP = "do not check anchors, even the gateway's own beside the log"
 
 
 def _audit_check(args: argparse.Namespace) -> int:
@@ -143,13 +226,22 @@ def _audit_check(args: argparse.Namespace) -> int:
         return 2
     bundle: Path = args.bundle
     evidence: Path = args.evidence or bundle.with_name(bundle.name + ".evidence")
+    anchor_path, note = _choose_anchor(args)
     try:
-        report = check_log(args.path, key.encode("utf-8"), bundle, evidence, args.anchor)
+        report = check_log(args.path, key.encode("utf-8"), bundle, evidence, anchor_path)
     except AuditCheckInputError as exc:
         print(f"cannot check: {exc}", file=sys.stderr)
         return 2
     print(render(report, args.path))
+    if note:
+        print(printable(note))
     return 0 if report.ok else 1
+
+
+def _anchor_options(parser: argparse.ArgumentParser) -> None:
+    group = parser.add_mutually_exclusive_group()
+    group.add_argument("--anchor", type=Path, help=ANCHOR_HELP)
+    group.add_argument("--no-anchor", action="store_true", help=NO_ANCHOR_HELP)
 
 
 def add_audit_commands(commands: "argparse._SubParsersAction[argparse.ArgumentParser]") -> None:
@@ -157,7 +249,7 @@ def add_audit_commands(commands: "argparse._SubParsersAction[argparse.ArgumentPa
     actions = audit.add_subparsers(dest="audit_command", metavar="ACTION", required=True)
     verify = actions.add_parser("verify", help="check hashes, links, seq and signatures")
     verify.add_argument("path", type=Path)
-    verify.add_argument("--anchor", type=Path, help=ANCHOR_HELP)
+    _anchor_options(verify)
     verify.set_defaults(run=_audit_verify)
     show = actions.add_parser("show", help="print a verified log, one event per line")
     show.add_argument("path", type=Path)
@@ -171,5 +263,15 @@ def add_audit_commands(commands: "argparse._SubParsersAction[argparse.ArgumentPa
     check.add_argument(
         "--evidence", type=Path, help="compiled IR directory (default: <bundle>.evidence)"
     )
-    check.add_argument("--anchor", type=Path, help=ANCHOR_HELP)
+    _anchor_options(check)
     check.set_defaults(run=_audit_check)
+    adopt = actions.add_parser(
+        "adopt",
+        help="accept a log that has no anchors (older than anchors, or its anchor file lost) "
+        "as it is: write its first anchor (stop the gateway first)",
+    )
+    adopt.add_argument("path", type=Path)
+    adopt.add_argument(
+        "--anchor", type=Path, help="anchor file to start (default: the gateway's for this log)"
+    )
+    adopt.set_defaults(run=_audit_adopt)

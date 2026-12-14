@@ -9,6 +9,7 @@ line's ``hash``), ``hash = sha256_json(line without hash and sig)`` and
 import hashlib
 import hmac
 import json
+import logging
 import os
 import secrets
 import threading
@@ -66,6 +67,12 @@ OPTIONAL_KEYS: Mapping[str, frozenset[str]] = MappingProxyType(
     }
 )
 _SIGNED_OUT = frozenset({"hash", "sig"})
+# Set to 1 for one start to accept a non-empty log that has no anchor file (one written before
+# anchors existed, or whose anchor file was lost): the gateway logs a warning and anchors it as
+# it is. Anything already cut from it before then cannot be detected. ``clausewall audit adopt``
+# does the same offline, without the environment variable staying set.
+ADOPT_ENV = "CLAUSEWALL_AUDIT_ADOPT_UNANCHORED"
+_LOG = logging.getLogger("clausewall.audit")
 
 
 class AuditError(RuntimeError):
@@ -380,7 +387,8 @@ def scan_log(path: Path, key: str) -> ChainScan:
     Not detectable from the file alone: removing the last N complete lines (or emptying the
     file) leaves a shorter chain that still verifies, and anyone holding the key can rewrite the
     whole log. ``AuditLog`` therefore checkpoints its head to an anchor file (``anchor.py``) and
-    refuses to open a log behind it; ``clausewall audit verify --anchor`` checks a copy.
+    refuses to open a log behind it, or a non-empty log without one; ``clausewall audit verify``
+    checks the anchor file beside the log by default, or a copy kept elsewhere (``--anchor``).
     """
     key_bytes = _key_bytes(key)
     try:
@@ -420,16 +428,26 @@ def is_commitment(line: Mapping[str, object]) -> bool:
 class Anchoring:
     """Where and when the writer checkpoints its head (``anchor.py``, residual R7).
 
-    ``path`` None: ``<log>.anchors`` beside the log. A checkpoint is written at open (when the
-    log has lines the newest anchor does not cover), after every line ``after`` selects, after
-    ``every`` lines without one, and by ``checkpoint()`` (at shutdown)."""
+    ``path`` None: ``<log>.anchors`` beside the log. A checkpoint is written at open (of an
+    empty log: a genesis anchor at 0 lines, so the anchor file exists from the start; else when
+    the log has lines the newest anchor does not cover), after every line ``after`` selects,
+    after ``every`` lines without one, and by ``checkpoint()`` (at shutdown).
+
+    A non-empty log with no anchors (file missing or empty) is refused: deleting the anchor
+    file would otherwise let a cut log restart. ``adopt_unanchored`` (or ``ADOPT_ENV=1``)
+    accepts it once, with a warning, and anchors it as it is."""
 
     path: Path | None = None
     every: int = 32
     after: Callable[[Mapping[str, object]], bool] = is_commitment
+    adopt_unanchored: bool = False
 
 
 DEFAULT_ANCHORING = Anchoring()
+
+
+def _adopting(anchoring: Anchoring) -> bool:
+    return anchoring.adopt_unanchored or os.environ.get(ADOPT_ENV, "") == "1"
 
 
 class AuditLog:
@@ -468,9 +486,9 @@ class AuditLog:
             None if anchoring is None else anchoring.path or anchors.default_anchor_path(path)
         )
         self._anchored: anchors.Anchor | None = None
-        if self._anchor_path is not None:
-            self._anchored = self._check_anchors(scan)
-            if self._unanchored():
+        if anchoring is not None and self._anchor_path is not None:
+            self._anchored = self._check_anchors(scan, _adopting(anchoring))
+            if self._anchored is None or self._unanchored():
                 with self._lock:
                     self._anchor()
 
@@ -498,7 +516,7 @@ class AuditLog:
         """Lines on disk that no anchor covers yet."""
         return self._tip.seq > (0 if self._anchored is None else self._anchored.line_count)
 
-    def _check_anchors(self, scan: ChainScan) -> anchors.Anchor | None:
+    def _check_anchors(self, scan: ChainScan, adopt: bool) -> anchors.Anchor | None:
         assert self._anchor_path is not None
         try:
             found = anchors.read_anchors(self._anchor_path, _key_bytes(self._key), required=False)
@@ -511,7 +529,25 @@ class AuditLog:
             raise AuditError(
                 f"audit log {self._path} is behind its anchors {self._anchor_path} ({shown})"
             )
+        if heads and not found.anchors:
+            self._unanchored_log(len(heads), adopt)
         return found.newest
+
+    def _unanchored_log(self, lines: int, adopt: bool) -> None:
+        """A non-empty log without anchors: refuse it, or adopt it as it is (with a warning)."""
+        if not adopt:
+            raise AuditError(
+                f"audit log {self._path} has {lines} lines but no anchors in "
+                f"{self._anchor_path} (deleted or emptied?): a log cut together with its "
+                "anchor file would look the same, so it is not trusted on first use. If this "
+                "log predates anchors or its anchor file was lost, adopt it as it is: "
+                f"`clausewall audit adopt {self._path}` or {ADOPT_ENV}=1 for one start"
+            )
+        _LOG.warning(
+            "ADOPTED unanchored audit log %s (%d lines) as it is (%s): anything removed from "
+            "it before now cannot be detected; first anchor written to %s",
+            self._path, lines, ADOPT_ENV, self._anchor_path,
+        )  # fmt: skip
 
     def _anchor(self) -> None:
         """Write a checkpoint of the tip; on failure disable the log (lock held)."""

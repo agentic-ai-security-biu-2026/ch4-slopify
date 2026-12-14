@@ -1,14 +1,23 @@
 """Split a plain-English runbook into clauses, each with provenance.
 
 Format (docs/CONTRACTS.md section 9): one clause per top-level bullet ``- **<id>** — <sentence>``.
-A bullet may wrap over several lines (indented or not); it ends at a blank line, a heading or the
-next top-level bullet. Headings, prose and fenced code blocks are ignored.
+A bullet may wrap over several lines (indented or not); it ends at a heading, the next top-level
+bullet, or a blank line followed by a line that is not indented under it. As in CommonMark, a line
+indented under the bullet (at least as far as its text) after a blank line is a further paragraph
+of the same item: it is joined to the sentence, which must then parse or is refused, so "No agent
+may deploy.\n\n  Unless two engineers approved ..." is never read as the first sentence alone.
+Headings, prose, one-line HTML comments (never rendered) and fenced code blocks are ignored,
+except a prose line that reads as a rule
+(it has "may", "must", "never", "unless", "forbidden", ... ): a person reads it as one, so
+skipping it would be a silent drop, and it is refused (make it a bullet or reword it).
 
 Errors, not guesses (``ClauseError``, with ``file:line``):
 - a top-level list item without a bold id and an em dash (``—``) separator;
 - an empty sentence, a duplicate id, or the reserved id ``baseline``;
 - a ``**<id>** —`` head anywhere but at the start of a top-level bullet (a "•" bullet, an
   indented item, a heading): a person reads it as a rule, so skipping it would be a silent drop;
+- text after a blank line under a sub-list, or under a bullet but indented less than its text
+  (it cannot be attached to one sentence without a guess);
 - a nested list item under a clause. A sub-bullet may be a qualifier or an exception to its
   parent rule; merging it into the sentence or dropping it would both be guesses, so the author
   must either fold it into the sentence or make it a clause of its own.
@@ -43,6 +52,13 @@ _LIST_STEM = re.compile(
     re.IGNORECASE,
 )
 _CONDITION = re.compile(r"\b(?:unless|without|only|except|if|but)\b", re.IGNORECASE)
+_COMMENT = re.compile(r"\s*<!--(?:(?!-->).)*-->\s*")
+# a prose line a person reads as a rule: a modal, a negation of permission, or a condition
+_RULE_WORDS = re.compile(
+    r"\b(?:may|must|mustn['\u2019]?t|shall|never|cannot|can['\u2019]?t|unless|except|forbidden"
+    r"|prohibited|banned|not allowed|not permitted|only if|requires? approval)\b",
+    re.IGNORECASE,
+)
 
 
 class ClauseError(ValueError):
@@ -95,56 +111,99 @@ def _list_clauses(
     return out
 
 
+def _prose(file: str, number: int, raw: str, after_clause: bool) -> None:
+    """A prose line outside any bullet: ignored, unless a person would read it as a rule."""
+    word = _RULE_WORDS.search(raw)
+    if word is None:
+        return
+    where = (
+        "text after a clause, after a blank line and not indented under its bullet"
+        if after_clause
+        else "outside any bullet"
+    )
+    raise ClauseError(
+        f"{file}:{number}: this line reads as a rule ('{word.group()}') but is {where}, so it "
+        "would be ignored. "
+        "Make it a bullet ('- **<id>** — <sentence>'), indent it under the bullet it belongs to "
+        "(at least as far as the bullet's text), or reword it so it states no rule."
+    )
+
+
 def split_clauses(markdown: str, file: str) -> tuple[Clause, ...]:
     """Return the clauses of ``markdown`` in order; ``file`` is recorded as provenance."""
     clauses: list[Clause] = []
     open_item: tuple[int, str, list[str]] | None = None  # (line, body, continuation lines)
     subs: list[tuple[int, list[str]]] = []  # the open item's sub-bullets: (line, text lines)
     sub_indent = 0
+    content = 0  # the column where the open item's text starts (CommonMark's content indent)
+    blank = False  # a blank line since the open item's last line
+    closed = False  # a clause was just closed by a blank line, and only blank lines since
     in_fence = False
 
     def close() -> None:
-        nonlocal open_item
+        nonlocal open_item, blank
         if open_item is not None and subs:
             clauses.extend(_list_clauses(file, _list_stem(file, *open_item), subs))
             subs.clear()
         elif open_item is not None:
             clauses.append(_make(file, *open_item))
-        open_item = None
+        open_item, blank = None, False
 
     for number, raw in enumerate(markdown.splitlines(), start=1):
+        indent = len(raw) - len(raw.lstrip())
         if raw.lstrip().startswith("```"):
             close()
-            in_fence = not in_fence
-        elif in_fence:
+            in_fence, closed = not in_fence, False
             continue
-        elif _STRAY_HEAD.search(raw) and not _ITEM.match(raw):
+        if in_fence:
+            continue
+        if _STRAY_HEAD.search(raw) and not _ITEM.match(raw):
             # "• **P1** — ...", an indented "    - **P1** — ..." or a heading: it reads as a rule
             # to a person but is not a top-level bullet, so it would be skipped without a word.
             raise ClauseError(
                 f"{file}:{number}: clause-like '**<id>** —' outside a top-level bullet"
             )
-        elif item := _ITEM.match(raw):
+        if item := _ITEM.match(raw):
             close()
-            open_item = (number, item["body"], [])
-        elif not raw.strip() or raw.startswith("#"):
+            open_item, content, closed = (number, item["body"], []), item.start("body"), False
+            continue
+        if not raw.strip():
+            blank = blank or open_item is not None
+            continue
+        if _COMMENT.fullmatch(raw):
+            continue  # a one-line HTML comment is never rendered, so never read as a rule
+        if raw.startswith("#"):
             close()
-        elif open_item is not None:
-            sub = _SUB_ITEM.match(raw)
-            indent = len(raw) - len(raw.lstrip())
-            if sub is not None and (not subs or indent == sub_indent):
-                if not subs:
-                    _list_stem(file, *open_item)  # only a bare prohibition takes a list
-                    sub_indent = indent
-                subs.append((number, [sub["body"]]))
-            elif _NESTED_ITEM.match(raw):
-                raise ClauseError(f"{file}:{number}: nested list item; fold it into the clause")
-            elif subs and indent > sub_indent:
-                subs[-1][1].append(raw)  # a sub-bullet wrapped over several lines
-            elif subs:
-                raise ClauseError(f"{file}:{number}: text after a list; make it a clause")
-            else:
-                open_item[2].append(raw)
+            closed = False
+            continue
+        if open_item is not None and blank and indent < content:
+            # after a blank line, a line not indented under the bullet ends it (CommonMark)
+            close()
+            closed = True
+        if open_item is None:
+            _prose(file, number, raw, closed)
+            closed = False
+            continue
+        if blank and subs and _SUB_ITEM.match(raw) is None:
+            raise ClauseError(
+                f"{file}:{number}: text after a blank line under a list; fold it into the "
+                "clause or make it a clause"
+            )
+        blank = False
+        sub = _SUB_ITEM.match(raw)
+        if sub is not None and (not subs or indent == sub_indent):
+            if not subs:
+                _list_stem(file, *open_item)  # only a bare prohibition takes a list
+                sub_indent = indent
+            subs.append((number, [sub["body"]]))
+        elif _NESTED_ITEM.match(raw):
+            raise ClauseError(f"{file}:{number}: nested list item; fold it into the clause")
+        elif subs and indent > sub_indent:
+            subs[-1][1].append(raw)  # a sub-bullet wrapped over several lines
+        elif subs:
+            raise ClauseError(f"{file}:{number}: text after a list; make it a clause")
+        else:
+            open_item[2].append(raw)
     close()
 
     seen: set[str] = set()

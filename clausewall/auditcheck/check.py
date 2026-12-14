@@ -11,12 +11,12 @@ from pathlib import Path
 from clausewall.compiler.ir import ApprovalRule, EvidenceRule
 from clausewall.printable import printable
 
-from .anchor import check_anchors
+from .anchor import check_anchor_bytes, read_anchor_file
 from .chain import Chain, verify_chain
 from .model import AuditCheckInputError, CheckReport, Violation
 from .policy import Policy, load_policy
 from .rules import CLAIMS_EVIDENCE, CONFIG_EVIDENCE, applies, check_call, grant_clauses
-from .signatures import approval_signature_violations, lab_note
+from .signatures import approval_signature_violations, elevation_signature_violations, lab_note
 from .timeline import Call, Timeline, build_timeline
 
 ALWAYS_UNCHECKED = (
@@ -25,19 +25,19 @@ ALWAYS_UNCHECKED = (
 )
 NO_ANCHOR = (
     "log: removing the last lines, or replacing the log with an older valid copy, cannot be "
-    "detected from the file alone (residual R7); pass --anchor with the gateway's anchor file, "
-    "or a copy of it kept off the gateway host"
+    "detected from the file alone (residual R7); no anchor file was given or found beside the "
+    "log: pass --anchor with the gateway's anchor file, or a copy of it kept off the host"
 )
 
 
 def _anchor_note(
-    chain: Chain, anchor_path: Path | None, key: bytes
+    chain: Chain, anchor_data: bytes | None, key: bytes
 ) -> tuple[tuple[Violation, ...], str]:
     """Violations if the log is behind its anchors, and what the anchors do not prove."""
-    if anchor_path is None:
+    if anchor_data is None:
         return (), NO_ANCHOR
     heads = [str(entry.get("hash")) for entry in chain.entries]
-    anchored = check_anchors(anchor_path, key, heads)
+    anchored = check_anchor_bytes(anchor_data, key, heads)
     newest = anchored.newest or 0
     note = (
         f"log: checked against {anchored.count} signed anchor(s) up to line {newest} of "
@@ -119,7 +119,9 @@ def check_log(
     anchor_path: Path | None = None,
 ) -> CheckReport:
     """Re-check every executed tool call in the log; raises AuditCheckInputError if unreadable.
-    With ``anchor_path``, a log behind its anchors is a ``log`` violation (nothing is judged)."""
+    With ``anchor_path``, a log behind its anchors is a ``log`` violation (nothing is judged).
+    The anchor file is read first: an anchor written meanwhile covers only lines already on disk."""
+    anchor_data = None if anchor_path is None else read_anchor_file(anchor_path)
     try:
         data = log_path.read_bytes()
     except OSError as exc:
@@ -129,7 +131,7 @@ def check_log(
     chain = verify_chain(data, key)
     if chain.problems:
         return CheckReport(chain.problems, 0, (*ALWAYS_UNCHECKED, NO_ANCHOR), False)
-    behind, anchor_note = _anchor_note(chain, anchor_path, key)
+    behind, anchor_note = _anchor_note(chain, anchor_data, key)
     if behind:
         return CheckReport(behind, 0, (*ALWAYS_UNCHECKED, anchor_note), False)
     policy = load_policy(bundle_dir, evidence_dir)
@@ -139,6 +141,9 @@ def check_log(
     for call in timeline.calls:
         found.extend(check_call(call, policy))
     found.extend(approval_signature_violations(chain.entries, policy, clauses.get("approval", ())))
+    found.extend(
+        elevation_signature_violations(chain.entries, policy, clauses.get("elevation", ()))
+    )
     violations = tuple(sorted(found, key=lambda v: (v.line, v.rule, v.detail)))
     unchecked = (
         *_rule_gaps(policy, timeline.calls),

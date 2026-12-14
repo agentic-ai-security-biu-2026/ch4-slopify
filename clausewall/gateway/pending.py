@@ -18,6 +18,7 @@ from collections.abc import Mapping
 from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
+from secrets import token_hex
 
 from clausewall.bundle import ENTITIES, MANIFEST, Bundle
 from clausewall.canonical import sha256_hex, sha256_json, utc_text
@@ -45,11 +46,13 @@ from clausewall.gateway.state import (
     GatewayState,
     HeldCall,
     Pending,
+    current_session,
     pending_newest_first,
     pending_request,
 )
 
 ENGINEER_TYPE = f"{NAMESPACE}::Engineer"
+AGENT_TYPE = f"{NAMESPACE}::Agent"
 ENVIRONMENT_TYPE = f"{NAMESPACE}::Environment"
 LIST_TOOL = "list_pending"
 MAX_ARGS_CHARS = 2000
@@ -106,6 +109,7 @@ def held_call(
         evaluated_because=evaluated_because if evaluated_as not in (None, tool) else None,
         args_omitted_chars=omitted,
         args_full=full if omitted else "",
+        nonce=token_hex(16),  # a fresh one at every hold: an approval signs it
     )
 
 
@@ -129,6 +133,7 @@ def held_record(request_id: str, pending: Pending, full: bool = False) -> dict[s
         "args_truncated": cut,
         "args_omitted_chars": held.args_omitted_chars if cut else 0,
         "args_sha256": held.args_sha256,
+        "nonce": held.nonce,
         "held_at": utc_text(held.held_at),
         "policy_ids": list(held.policy_ids),
         "clauses": list(held.clauses),
@@ -168,25 +173,51 @@ def read_tiers(bundle_dir: Path, bundle: Bundle | None) -> Mapping[str, str]:
         return {}
 
 
+def _body_of(payload: Payload) -> dict[str, object] | None:
+    """The lookup asked for (what ``args_sha256`` covers), or None when it is malformed: ``{}``,
+    ``{"request_id"[, "full"]}`` or ``{"agent"}``, nothing else."""
+    body = {k: payload[k] for k in ("request_id", "full", "agent") if k in payload}
+    full, agent = body.get("full"), body.get("agent")
+    if full not in (None, True, False) or (full is True and "request_id" not in body):
+        return None
+    if agent is not None and (not isinstance(agent, str) or len(body) != 1):
+        return None
+    return body
+
+
+def _agent_session(
+    state: GatewayState, bundle: Bundle, agent_id: str
+) -> tuple[Decision, dict[str, object]]:
+    """``{"agent"}``: the agent's current session, what an elevation signs (POST /elevations)."""
+    agent = EntityUid(type=AGENT_TYPE, id=agent_id)
+    session_id = current_session(state, agent) if agent in bundle.principals else None
+    if agent not in bundle.principals:
+        return deny("unknown_principal"), {}
+    if session_id is None:
+        return deny("no_active_session"), {}
+    return ALLOW, {"agent": agent_id, "session_id": session_id}
+
+
 def list_pending(
     deps: Deps, draft: Draft, principal: EntityUid, payload: Payload, request: Request
 ) -> Reply:
     """``POST /pending``: engineers read what is held (newest first, at most ``MAX_LISTED``), or
     one request with ``{"request_id"}``. Audited like every POST: one decision line, tool
     ``list_pending``. Agents are refused: the queue is the engineers' view, not the agent's.
-    The reply names the engineer looking (``viewer``) and the gateway's time (``gateway_time``):
-    an approval signs both (``POST /approvals``, ``clausewall.signing``).
-    ``{"request_id", "full": true}`` shows that one request's args whole, however long."""
-    request_id = payload.get("request_id")
-    full = payload.get("full")
-    body: dict[str, object] = {} if request_id is None else {"request_id": request_id}
-    if full is not None:
-        body["full"] = full
+    The reply names the engineer looking (``viewer``), the gateway's time (``gateway_time``) and
+    the bundle it runs (``bundle_sha256``): an approval signs all three, and each held record's
+    ``nonce`` (``POST /approvals``, ``clausewall.signing``).
+    ``{"request_id", "full": true}`` shows that one request's args whole, however long.
+    ``{"agent"}`` names that agent's current session instead, for an elevation to sign."""
+    body = _body_of(payload)
+    request_id = None if body is None else body.get("request_id")
+    full = None if body is None else body.get("full")
+    agent = None if body is None else body.get("agent")
     draft = replace(
         draft,
         tool=LIST_TOOL,
         resource=entity_string(PLATFORM),
-        args_sha256=hash_or_none(body),
+        args_sha256=hash_or_none(dict(payload) if body is None else body),
     )
     try:
         bundle = valid_bundle(deps)
@@ -195,13 +226,17 @@ def list_pending(
             raise DeniedError(deny("engineers_only"))
         if principal not in bundle.principals:
             raise DeniedError(deny("unknown_principal"))
-        if full not in (None, True, False) or (full is True and request_id is None):
+        if body is None:
             raise DeniedError(deny("bad_pending_request"))
     except DeniedError as refusal:
         return refuse(deps, draft, refusal.decision)
 
     def step(state: GatewayState) -> tuple[GatewayState, Reply]:
-        if request_id is None:
+        extra: dict[str, object] = {}
+        listed: tuple[tuple[str, Pending], ...] = ()
+        if isinstance(agent, str):
+            decision, extra = _agent_session(state, bundle, agent)
+        elif request_id is None:
             listed = pending_newest_first(state)[:MAX_LISTED]
             decision = ALLOW
         else:
@@ -213,9 +248,13 @@ def list_pending(
             return state, denial_reply(draft, decision)
         records = [held_record(rid, pending, full is True) for rid, pending in listed]
         reply = {"ok": True, "decision": "allow", "receipt_id": draft.receipt_id}
-        # who is looking and the gateway's time: what an approval signs (clausewall.signing)
-        seen = {"viewer": principal.id, "gateway_time": utc_text(now)}
-        return state, Reply(200, {**reply, **seen, "requests": records})
+        # who is looking, the gateway's time and bundle: what a signature names (clausewall.signing)
+        seen = {
+            "viewer": principal.id,
+            "gateway_time": utc_text(now),
+            "bundle_sha256": bundle.sha256,
+        }
+        return state, Reply(200, {**reply, **seen, **extra, "requests": records})
 
     try:
         return deps.store.update(step)

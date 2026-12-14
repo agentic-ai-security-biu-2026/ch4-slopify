@@ -197,6 +197,28 @@ def _first_sentence(line: str, limit: int = 76) -> str:
     return head if len(head) <= limit else head[: limit - 1].rstrip(" ,") + "…"
 
 
+def _keyed(lines: Sequence[str]) -> dict[tuple[str, str], str]:
+    """Each line by (section, label): the section is "Summary" until a ``Detail`` heading, then
+    "Detail"; the label is the text before the line's first colon ("Unless", "Where")."""
+    keyed: dict[tuple[str, str], str] = {}
+    section = "Summary"
+    for raw in lines:
+        line = raw.strip()
+        if line.startswith("Detail"):
+            section = "Detail"
+        label, colon, _ = line.partition(":")
+        if colon and not line.startswith("Clause "):
+            keyed.setdefault((section, label), line)
+    return keyed
+
+
+def changed_lines(signed: Sequence[str], now: Sequence[str]) -> list[tuple[str, str]]:
+    """(signed line, line compiled now) for each line of the same section and label whose
+    text changed: a summary line beside a summary line, a detail line beside a detail line."""
+    old, new = _keyed(signed), _keyed(now)
+    return [(old[key], new[key]) for key in old if key in new and old[key] != new[key]]
+
+
 def show_stale(emit: Emit, tmp: Path, verbose: bool) -> None:
     root = _copy_policies(tmp / "stale")
     runbook = root / RUNBOOK
@@ -217,11 +239,7 @@ def show_stale(emit: Emit, tmp: Path, verbose: bool) -> None:
     else:
         new = [line.strip() for line in block[1:] if not line.strip().startswith("sign-off:")]
         signer, signed = _signed_text(STALE_CLAUSE)
-        changed = [
-            (old, now)
-            for old, now in zip(signed, new, strict=False)
-            if old != now and not old.startswith("Clause ")
-        ]
+        changed = changed_lines(signed, new)
         for old, now in changed:
             emit(f"  {'signed by ' + signer + ':':<20}{_first_sentence(old)}")
             emit(f"  {'compiles now to:':<20}{_first_sentence(now)}")

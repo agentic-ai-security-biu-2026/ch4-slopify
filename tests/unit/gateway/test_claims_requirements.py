@@ -113,7 +113,7 @@ def test_irrealis_truth_table(words: list[str], phrase: str, expected: bool) -> 
 @pytest.mark.parametrize(
     ("old", "new", "message"),
     [
-        ("requirements: [awaiting,", "requirements: [approved by, awaiting,", "claim phrase"),
+        ("requirements: [awaiting,", "requirements: [approved, awaiting,", "claim phrase"),
         ("determiners: [a,", "determiners: [done, a,", "claim phrase"),
         ("success_words: [able,", "success_words: [to, able,", "success word and a marker"),
         ("completion_subjects: [escalation,", "completion_subjects: [done, escalation,", "claim"),

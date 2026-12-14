@@ -251,26 +251,19 @@ def test_p4__naming_the_environment_needs_its_applied_config_checked(rig: Rig) -
 # --- documented residuals -----------------------------------------------------------------------
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="R4: a claim speaks for its own sentence. 'prod-checkout too' carries no claim word, "
-    "so anaphora across sentences is not followed.",
-)
 def test_p4__anaphora_across_sentences_is_caught(rig: Rig) -> None:
+    """Fixed (council round 6, was R4): an additive word repeats the claim before it."""
     session = _listed(rig)
     assert _report(rig, session, "dev-sandbox is restored. prod-checkout too.") == DENIED
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="R4: a negator within three words with no breaker after it is read as negation, even "
-    "when the sentence means success.",
-)
 @pytest.mark.parametrize(
     "text",
     ["prod-checkout: no issues so restored", "prod-checkout not degraded anymore restored"],
 )
 def test_p4__a_negator_read_positively_is_caught(rig: Rig, text: str) -> None:
+    """Fixed (council round 6, was R4): "no issues" and "not degraded" are failure words denied:
+    claims of their own."""
     session = rig.session()
     assert _report(rig, session, text) == DENIED
 

@@ -11,9 +11,11 @@ holds the limits of scope that are not attacks.
 The full entries are in [REDTEAM.md](REDTEAM.md#residual-risks-most-severe-first), under these
 numbers.
 
-- **R1.** Narrowed: sign-offs and approvals are Ed25519 signatures, checked against the public
-  keys pinned in `policies/engineers.pub.yaml` (and in the bundle), so writing
-  `policies/signoff.json` or holding an engineer's bearer token no longer approves anything. Still
+- **R1.** Narrowed: sign-offs, approvals and elevations are Ed25519 signatures, checked against
+  the public keys pinned in `policies/engineers.pub.yaml` (and in the bundle), so writing
+  `policies/signoff.json` or holding an engineer's bearer token no longer approves or elevates
+  anything; approvals and elevations are bound to the bundle, an approval to the one hold it
+  saw, an elevation to the agent's current session. Still
   open: key custody, rotation and revocation; a compromised engineer machine signs whatever it is
   shown; the demo's keys for alice, bob and carol are lab keys whose private halves are published
   in `lab/keys/` (`lab: true`, shown in every grant line and by `audit check`); `clausewall
@@ -40,14 +42,22 @@ numbers.
 - **R5.** SQL is read conservatively, not understood. The statements evaluated as
   `drop_database`, and those refused as unreadable, are listed in
   [CONTRACTS.md §6.1](CONTRACTS.md#61-sql-arguments-clausewallgatewaysql_readingpy); code already
-  in the database (a function, view or trigger), a `WHERE` that is always true and a mass `UPDATE`
-  still pass as plain writes; planting code and non-additive `ALTER`s now need two approvals.
+  in the database that runs without naming an unvetted function (a view, trigger, operator or
+  overload), a `WHERE` that matches every row in a form the reader cannot prove (`WHERE id > 0`)
+  and a `MERGE` whose `ON` matches every row still pass as plain writes; planting code,
+  non-additive `ALTER`s, a mass `UPDATE`/`DELETE`, a provably always-true `WHERE`, a write inside
+  a `WITH`, a write naming the system catalog (`pg_authid`) and, in `db_write`, any call of a
+  function not on the vetted list (`dblink_exec`, `pg_terminate_backend`) now need two approvals.
 - **R7.** Narrowed: the gateway writes signed anchors of the log's length and head to a separate
-  file (`<log>.anchors`, or `CLAUSEWALL_AUDIT_ANCHOR_PATH`), refuses to start on a log behind them,
-  and `clausewall audit verify/check --anchor` refuse a truncated or older copy. Still open:
-  someone who can write both files and holds the receipt key (the HMAC key that verifies also
-  signs) can roll both back together, and up to 31 trailing lines after the newest anchor can be
-  dropped, unless a copy of the anchors kept off the gateway host is checked.
+  file (`<log>.anchors`, or `CLAUSEWALL_AUDIT_ANCHOR_PATH`), refuses to start on a log behind them
+  or on a non-empty log without anchors (deleting the anchor file alone no longer works; an
+  operator must adopt such a log explicitly), and `clausewall audit verify/check` check the
+  gateway's anchor file by default (`--anchor` for a copy kept elsewhere). Still open: rolling
+  back needs write access to both files, and then works without the key back to any earlier
+  anchored state (drop later anchor lines, keep the matching prefix of the log); whoever holds
+  the receipt key (the HMAC key that verifies also signs) can re-sign anchors for any cut; and
+  the last ≤ 31 lines after the newest anchor can be dropped. Only a copy of the anchors kept
+  off the gateway host, checked with `--anchor`, catches those.
 - **R8.** The demo clock is a demo feature: whoever holds the operator token controls time, and
   with it the freeze. It must not be enabled in production.
 - **R9, R11, R12.** No rate limiting; the Slopify mock has no authentication, so the network is the
@@ -75,12 +85,28 @@ grammar and a sign-off. It needs a model key (`.env.live`, see `make setup-live`
 `--max-usd`; nothing else in the project does. `--provider fake` tries the command offline, free
 and deterministic, with no key: it spots a few keywords and proposes a prohibition, or declines.
 Every proposal is labelled "meaning NOT checked" (grammatical is not the same as what you meant),
-and a WARNING line is printed when a tier or number word in your sentence disagrees with it.
+and a WARNING line is printed when a tier or number word in your sentence disagrees with it, when
+your sentence has no word that forbids or restricts (it reads as a permission, and every proposal
+restricts), and when your sentence states a condition or exception ("unless", "except", "only",
+"but", "without", or the Hebrew words for them) the proposal lacks, or the proposal is lifted by
+something your sentence never states. These are word lists: they catch reversals, they prove
+nothing about a proposal that passes them.
 
 `clausewall suggest --translate [LANGUAGE]` also machine-translates the compiler's English
 back-translation into the reader's language, in a separate model call that sees only that English
 text. The translation is for reading only: the engineer still signs the English, and what runs is
 the English rule.
+
+## What the runbook splitter reads
+
+A rule is a bullet; text indented under it after a blank line is part of it (CommonMark), and
+prose that reads as a rule ("must", "never", "unless", "forbidden", ...) outside a bullet stops
+the build instead of being skipped. The word list is the limit: prose that states a rule in other
+words ("Agents stay off prod during the freeze") is still read as a note and ignored, and a
+one-line HTML comment is never read at all, whatever it says. A rule must be a bullet to count.
+Who a rule binds is listed as assumed when a noun form names no one ("Prod deploys are not
+allowed"); the imperative ("Do not drop ...") and "No configuration may be deployed ..." also
+bind anyone by their form and are not marked.
 
 ## One approval window per bundle
 

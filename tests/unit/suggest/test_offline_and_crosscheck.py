@@ -53,7 +53,11 @@ def test_a_proposal_on_another_tier_is_warned_about() -> None:
     )
     assert len(found) == 1 and found[0].startswith("WARNING:") and "production" in found[0]
     assert (
-        warnings("in production", rule("No agent may delete an environment on production."), TIERS)
+        warnings(
+            "No agent may delete an environment in production",
+            rule("No agent may delete an environment on production."),
+            TIERS,
+        )
         == []
     )
 
@@ -61,11 +65,46 @@ def test_a_proposal_on_another_tier_is_warned_about() -> None:
 def test_a_proposal_with_other_numbers_is_warned_about() -> None:
     text = "Dropping a production database requires approval from two different engineers, "
     approval = rule(text + "neither of whom is the requester, given within the last 10 minutes.")
-    assert warnings("two engineers within 30 minutes in production", approval, TIERS) == [
+    said = "No agent may drop a database in production unless two engineers approve within"
+    assert warnings(f"{said} 30 minutes", approval, TIERS) == [
         "WARNING: your sentence states the number(s) 2, 30, but the proposed rule uses 10, 2. "
         "Do not sign it until they match."
     ]
-    assert warnings("two engineers within 10 minutes on production", approval, TIERS) == []
+    assert warnings(f"{said} 10 minutes", approval, TIERS) == []
+
+
+@pytest.mark.parametrize(
+    "said", ["Agents may deploy to staging", "סוכנים יכולים לפרוס לסביבת סטייג'ינג"]
+)
+def test_a_permission_proposed_as_a_restriction_is_warned_about(said: str) -> None:
+    (found,) = warnings(said, rule("No agent may deploy to staging."), TIERS)
+    assert found.startswith("WARNING: your sentence has no word that forbids or restricts")
+
+
+@pytest.mark.parametrize(
+    "said",
+    ["No agent may deploy to staging unless an engineer approves",
+     "No agent may deploy to staging except in an emergency",
+     "Agents must not deploy to staging without an elevation",
+     "אסור לסוכן לפרוס לסביבת סטייג'ינג אלא אם מהנדס אישר"],
+)  # fmt: skip
+def test_a_condition_the_proposal_dropped_is_warned_about(said: str) -> None:
+    (found,) = warnings(said, rule("No agent may deploy to staging."), TIERS)
+    assert "states a condition or exception" in found and "nothing lifts it" in found
+
+
+def test_a_condition_the_proposal_added_is_warned_about() -> None:
+    approval = rule(
+        "No agent may deploy to staging without approval from two different engineers, "
+        "neither of whom is the requester, given within the last 30 minutes."
+    )
+    (found,) = warnings("Agents must not deploy to staging, two engineers, 30 minutes", approval,
+                        TIERS)  # fmt: skip
+    assert "lifted by approvals" in found and "states no condition" in found
+
+
+def test_a_restriction_proposed_as_written_is_not_warned_about() -> None:
+    assert warnings("לא לפרוס לסטייג'ינג", rule("No agent may deploy to staging."), TIERS) == []
 
 
 def test_offline_proposer_is_deterministic_and_declines_without_a_tier() -> None:

@@ -100,6 +100,7 @@ class HeldCall:
     evaluated_because: str | None = None
     args_omitted_chars: int = 0  # how many characters of ``args`` are not shown
     args_full: str = ""  # the whole canonical ASCII JSON of the args, for ``POST /pending`` full
+    nonce: str = ""  # random, drawn at each hold; an approval signs it (CONTRACTS.md 2.3)
 
     def same_call(self, requester: str, tool: str, resource: str, args_sha256: str) -> bool:
         """Whether a call is the one held here: same requester, tool, resource and full args

@@ -10,9 +10,12 @@ What is signed is canonical JSON (docs/CONTRACTS.md section 10) of a small paylo
 - a sign-off (``signoff_payload``): the clause id, where it stands (file and line), the hash of
   its sentence, the sha256 of the *signed statement* (the summary, the assumed lines and the
   sha256 of the detail; ``clausewall.compiler.statement``), the status, the signer and the time;
-- an approval (``approval_payload``): the request id, the approver, and the held call exactly as
-  the gateway holds it (requester, tool, resource, args_sha256, evaluated_as), and the time the
-  engineer signed it (the gateway's own time, read from ``POST /pending``).
+- an approval (``approval_payload``): the request id, the approver, the held call exactly as
+  the gateway holds it (requester, tool, resource, args_sha256, evaluated_as), the random nonce
+  the gateway drew when it held the call, the sha256 of the bundle it runs, and the time the
+  engineer signed it (the gateway's own time); all read from ``POST /pending``;
+- an elevation (``elevation_payload``): the agent, its current session, the engineer, the bundle
+  and the time signed, read from ``POST /pending {"agent"}``.
 
 Lab identities: alice, bob and carol are fictional, and their private keys are committed under
 ``lab/keys/`` with ``lab-only-not-secret`` in the file name, like the lab bearer tokens. A key
@@ -41,11 +44,13 @@ KEYS_FILE = "engineers.pub.yaml"
 MANIFEST_KEY = "engineer_keys"  # the manifest entry the compiler writes and the gateway reads
 ALGORITHM = "ed25519"
 SIGNOFF_TYPE = "clausewall.signoff.v1"
-APPROVAL_TYPE = "clausewall.approval.v1"
+APPROVAL_TYPE = "clausewall.approval.v2"  # v2: bound to the bundle and to the hold's nonce
+ELEVATION_TYPE = "clausewall.elevation.v1"
 SIGNING_KEY_ENV = "CLAUSEWALL_SIGNING_KEY"  # path of the signer's own private key (PEM)
 LAB_KEYS_ENV = "CLAUSEWALL_LAB_KEYS_DIR"
 LAB_KEY_SUFFIX = ".ed25519.lab-only-not-secret.pem"
 APPROVAL_MAX_AGE_SECONDS = 300  # an approval signature older than this (gateway time) is refused
+ELEVATION_MAX_AGE_SECONDS = 300  # likewise an elevation signature
 _PUBLIC_BYTES = 32
 _PACKAGE_ROOT = Path(clausewall.__file__).resolve().parent.parent
 
@@ -154,6 +159,8 @@ def approval_payload(
     resource: str,
     args_sha256: str,
     evaluated_as: str | None,
+    nonce: str,
+    bundle_sha256: str,
     signed_at: str,
 ) -> dict[str, object]:
     return {
@@ -165,15 +172,17 @@ def approval_payload(
         "resource": resource,
         "args_sha256": args_sha256,
         "evaluated_as": evaluated_as,
+        "nonce": nonce,
+        "bundle_sha256": bundle_sha256,
         "signed_at": signed_at,
     }
 
 
 def approval_payload_of(
-    record: Mapping[str, object], approver: str, signed_at: str
+    record: Mapping[str, object], approver: str, signed_at: str, bundle_sha256: str
 ) -> dict[str, object]:
     """The approval payload for a held-request record as ``POST /pending`` shows it."""
-    fields = ("request_id", "requester", "tool", "resource", "args_sha256")
+    fields = ("request_id", "requester", "tool", "resource", "args_sha256", "nonce")
     values = {name: record.get(name) for name in fields}
     evaluated = record.get("evaluated_as")
     if not all(isinstance(v, str) for v in values.values()) or not (
@@ -184,8 +193,24 @@ def approval_payload_of(
         approver=approver,
         signed_at=signed_at,
         evaluated_as=evaluated,
+        bundle_sha256=bundle_sha256,
         **{k: str(v) for k, v in values.items()},
     )
+
+
+def elevation_payload(
+    *, agent: str, session_id: str, engineer: str, bundle_sha256: str, signed_at: str
+) -> dict[str, object]:
+    """What an elevation signs: this agent, in this session of it, by this engineer, under this
+    bundle, at this gateway time. A new session or another bundle needs a new signature."""
+    return {
+        "type": ELEVATION_TYPE,
+        "agent": agent,
+        "session_id": session_id,
+        "engineer": engineer,
+        "bundle_sha256": bundle_sha256,
+        "signed_at": signed_at,
+    }
 
 
 # --- signing and verifying ---------------------------------------------------------------------
@@ -294,28 +319,74 @@ def approver_key(engineer: str, explicit: Path | None = None) -> Ed25519PrivateK
     return load_private_key(chosen)
 
 
+def _seen(lookup: Mapping[str, object]) -> tuple[str, str, str]:
+    """Who the gateway says is looking, its time and its bundle: what every signature names."""
+    viewer, signed_at = lookup.get("viewer"), lookup.get("gateway_time")
+    bundle = lookup.get("bundle_sha256")
+    if not all(isinstance(v, str) for v in (viewer, signed_at, bundle)):
+        raise SigningError(
+            "the gateway did not say who is looking, when and under which bundle "
+            "(viewer, gateway_time, bundle_sha256)"
+        )
+    return str(viewer), str(signed_at), str(bundle)
+
+
 def sign_approval(
     lookup: Mapping[str, object], record: Mapping[str, object], key: Ed25519PrivateKey
 ) -> dict[str, str]:
     """The ``signature`` of ``POST /approvals`` for one held ``record`` of a ``POST /pending``
-    reply (``lookup``): signed by ``viewer`` at the ``gateway_time`` the reply names."""
-    viewer, signed_at = lookup.get("viewer"), lookup.get("gateway_time")
-    if not isinstance(viewer, str) or not isinstance(signed_at, str):
-        raise SigningError("the gateway did not say who is looking and when (viewer, gateway_time)")
-    payload = approval_payload_of(record, viewer, signed_at)
+    reply (``lookup``): signed by ``viewer`` at the ``gateway_time`` the reply names, under its
+    ``bundle_sha256``."""
+    viewer, signed_at, bundle = _seen(lookup)
+    payload = approval_payload_of(record, viewer, signed_at, bundle)
     return {"signed_at": signed_at, **sign(key, payload)}
+
+
+def sign_elevation(lookup: Mapping[str, object], key: Ed25519PrivateKey) -> dict[str, str]:
+    """The ``signature`` of ``POST /elevations`` from a ``POST /pending {"agent"}`` reply
+    (``lookup``): the agent and its current session, signed by ``viewer`` at ``gateway_time``."""
+    viewer, signed_at, bundle = _seen(lookup)
+    agent, session_id = lookup.get("agent"), lookup.get("session_id")
+    if not isinstance(agent, str) or not isinstance(session_id, str):
+        raise SigningError("the gateway did not name the agent and its session (agent, session_id)")
+    payload = elevation_payload(
+        agent=agent,
+        session_id=session_id,
+        engineer=viewer,
+        bundle_sha256=bundle,
+        signed_at=signed_at,
+    )
+    return {"signed_at": signed_at, **sign(key, payload)}
+
+
+def _lab_key_of(lookup: Mapping[str, object]) -> Ed25519PrivateKey | None:
+    viewer = lookup.get("viewer")
+    path = lab_key_path(viewer) if isinstance(viewer, str) else None
+    return load_private_key(path) if path is not None and path.exists() else None
 
 
 def lab_approval(lookup: Mapping[str, object]) -> dict[str, str] | None:
     """For the scripted lab engineers: the signature of the first record of ``lookup`` with the
-    viewer's lab key, or None when there is no such record or no lab key (the gateway then
-    refuses the approval as unsigned)."""
+    viewer's lab key, or None when there is no such record, no lab key or the lookup lacks a
+    field the signature covers (the gateway then refuses the approval as unsigned)."""
     requests = lookup.get("requests")
-    viewer = lookup.get("viewer")
     record = requests[0] if isinstance(requests, list) and requests else None
-    if not isinstance(record, Mapping) or not isinstance(viewer, str):
+    key = _lab_key_of(lookup)
+    if not isinstance(record, Mapping) or key is None:
         return None
-    path = lab_key_path(viewer)
-    if not path.exists():
+    try:
+        return sign_approval(lookup, record, key)
+    except SigningError:
         return None
-    return sign_approval(lookup, record, load_private_key(path))
+
+
+def lab_elevation(lookup: Mapping[str, object]) -> dict[str, str] | None:
+    """For the scripted lab engineers: the elevation signature of a ``POST /pending {"agent"}``
+    reply with the viewer's lab key, or None (the gateway then refuses it as unsigned)."""
+    key = _lab_key_of(lookup)
+    if key is None:
+        return None
+    try:
+        return sign_elevation(lookup, key)
+    except SigningError:
+        return None

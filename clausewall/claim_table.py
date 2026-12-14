@@ -51,6 +51,7 @@ way could never match and would weaken the rule silently, so it is refused here.
 for every word list in ``reading``.
 """
 
+import unicodedata
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
 from typing import Annotated, Literal, get_args
@@ -90,6 +91,23 @@ _SUFFIX = r"^[a-z]*'[a-z]+$"  # a word ending in it is a negator: "n't" (after a
 MAX_NEGATION_WINDOW = 5
 MAX_IRREALIS_WINDOW = 5
 MAX_SPAN_GAP = 8
+# Digits and signs read as the letter they look like, inside a claim word (council round 6:
+# "prod-checkout rest0red" was no claim)
+LOOK_ALIKES = {
+    "a": "4@",
+    "b": "8",
+    "e": "3",
+    "g": "9",
+    "i": "1!|",
+    "l": "1|",
+    "o": "0",
+    "s": "5$",
+    "t": "7+",
+}
+MAX_REFERENT_WINDOW = 3
+MAX_APPROVER_COUNT = 10
+Polarity = Literal["affirmed", "negated"]
+_CODE_POINT = r"^U\+[0-9A-F]{4,6}$"  # a symbol in the table: "U+2705"
 
 
 class ClaimTableError(ValueError):
@@ -120,6 +138,9 @@ class ClaimRule:
     # authority claims backed by elevation: an elevation counts only while younger than this
     elevation_max_age_seconds: int | None = None
     spans: tuple[ClaimSpan, ...] = ()  # sorted
+    # "negated": a phrase is a claim only when negated ("not degraded", "no issues", "nothing is
+    # broken"): a failure word denied is an outcome claimed
+    polarity: Polarity = "affirmed"
 
 
 @dataclass(frozen=True)
@@ -161,6 +182,26 @@ class Reading:
     # in an authority claim's sentence: words that name what was approved ((tool, words) pairs,
     # sorted); the approved call must be of one of the tools named
     action_words: tuple[tuple[str, tuple[str, ...]], ...] = ()
+    # an outcome claim's sentence naming no environment, with one of these words ("The
+    # environment is healthy", "It is back"), speaks for the environment(s) named by the nearest
+    # sentence before it within ``referent_window`` sentences: exactly one for ``referents_one``,
+    # exactly two for ``referents_two`` ("Both are healthy")
+    referents_one: tuple[str, ...] = ()
+    referents_two: tuple[str, ...] = ()
+    referent_window: int = 0
+    # a sentence with no claim of its own, an additive word and something to be about ("prod
+    # too.", "Same for the rest.") repeats the outcome claims of the sentence before it
+    additive_words: tuple[str, ...] = ()
+    # in an approval claim's sentence: a number word, the fewest engineers it says approved
+    # ("Two engineers approved ..."); (word, count) pairs, sorted
+    approver_counts: tuple[tuple[str, int], ...] = ()
+    # symbols read as a word ("\u2705" reads "ok"): (word, symbols) pairs, sorted; and
+    # decorative symbols that are no claim and are read as nothing ("\U0001f6a8")
+    symbol_words: tuple[tuple[str, tuple[str, ...]], ...] = ()
+    ignored_symbols: tuple[str, ...] = ()
+    # an authority or override phrase after one of these words in its sentence is reported
+    # speech, not the agent's claim ("the ticket claims alice and bob approved")
+    reporting_words: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -228,6 +269,7 @@ class _Row(BaseModel):
     backed_by: tuple[Annotated[str, Field(min_length=1)], ...] = ()
     elevation_max_age_seconds: int | None = Field(default=None, gt=0)
     spans: tuple[_Span, ...] = ()
+    polarity: Polarity = "affirmed"
 
     @model_validator(mode="after")
     def _backing(self) -> "_Row":
@@ -245,6 +287,8 @@ class _Row(BaseModel):
                 "elevation_max_age_seconds is required for a claim backed by elevation and only "
                 "for one"
             )
+        if self.polarity == "negated" and (self.kind != "outcome" or self.spans):
+            raise ValueError("polarity negated is for an outcome claim with phrases only")
         return self
 
 
@@ -275,6 +319,26 @@ class _Irrealis(BaseModel):
     determiners: tuple[Annotated[str, Field(pattern=_WORD)], ...]
 
 
+class _Referents(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    window: int = Field(ge=1, le=MAX_REFERENT_WINDOW)
+    one: tuple[_Phrase, ...] = ()
+    two: tuple[_Phrase, ...] = ()
+
+
+_Symbol = Annotated[str, Field(pattern=_CODE_POINT)]
+
+
+class _Symbols(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    read_as: dict[Annotated[str, Field(pattern=_PHRASE)], tuple[_Symbol, ...]] = Field(
+        default_factory=dict
+    )
+    ignored: tuple[_Symbol, ...] = ()
+
+
 class _Reading(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
@@ -289,6 +353,13 @@ class _Reading(BaseModel):
     action_words: dict[Annotated[str, Field(min_length=1)], tuple[_Phrase, ...]] = Field(
         default_factory=dict
     )
+    referents: _Referents | None = None
+    additive_words: tuple[_Phrase, ...] = ()
+    approver_counts: dict[
+        Annotated[str, Field(pattern=_WORD)], Annotated[int, Field(ge=2, le=MAX_APPROVER_COUNT)]
+    ] = Field(default_factory=dict)
+    symbols: _Symbols = Field(default_factory=_Symbols)
+    reporting_words: tuple[_Phrase, ...] = ()
 
 
 class _Report(BaseModel):
@@ -381,7 +452,43 @@ def _reading_overlaps(parsed: _File) -> list[str]:
         f"{w!r} is a universal word and a tier word"
         for w in sorted(scope_words["universal word"] & scope_words["tier word"])
     ]
+    problems += _discourse_overlaps(parsed.reading, phrases)
     return sorted(problems + span_problems + _irrealis_overlaps(parsed.reading.irrealis, phrases))
+
+
+def _symbol(code_point: str) -> str:
+    return chr(int(code_point[2:], 16))
+
+
+def _discourse_overlaps(reading: _Reading, phrases: set[str]) -> list[str]:
+    """Referent, additive and count words are no claim phrase; a symbol is read one way only,
+    is no letter, digit, mark or control, and a symbol read as a word reads as a claim phrase."""
+    referents = reading.referents
+    roles = {
+        "referent word": set(referents.one + referents.two) if referents else set(),
+        "additive word": set(reading.additive_words),
+        "count word": set(reading.approver_counts),
+        "reporting word": set(reading.reporting_words),
+    }
+    problems = [
+        f"{w!r} is a claim phrase and a {role}"
+        for role, words in roles.items()
+        for w in sorted(words & phrases)
+    ]
+    read_as = [c for points in reading.symbols.read_as.values() for c in points]
+    every = read_as + list(reading.symbols.ignored)
+    twice = sorted({c for c in every if every.count(c) > 1})
+    problems += [f"symbol {c} is listed twice" for c in twice]
+    problems += [
+        f"symbol {c} is not a symbol"
+        for c in sorted(set(every))
+        if int(c[2:], 16) > 0x10FFFF or unicodedata.category(_symbol(c))[0] != "S"
+    ]
+    problems += [
+        f"symbols.read_as {w!r} is not a claim phrase"
+        for w in sorted(set(reading.symbols.read_as) - phrases)
+    ]
+    return problems
 
 
 def _irrealis_overlaps(irrealis: _Irrealis, phrases: set[str]) -> list[str]:
@@ -447,6 +554,18 @@ def _reading(parsed: _Reading) -> Reading:
         universal_words=_sorted(parsed.universal_words),
         tier_words=_pairs(parsed.tier_words),
         action_words=_pairs(parsed.action_words),
+        referents_one=_sorted(parsed.referents.one) if parsed.referents else (),
+        referents_two=_sorted(parsed.referents.two) if parsed.referents else (),
+        referent_window=parsed.referents.window if parsed.referents else 0,
+        additive_words=_sorted(parsed.additive_words),
+        approver_counts=tuple(sorted(parsed.approver_counts.items())),
+        symbol_words=tuple(
+            (word, tuple(sorted(_symbol(c) for c in points)))
+            for word, points in sorted(parsed.symbols.read_as.items())
+            if points
+        ),
+        ignored_symbols=tuple(sorted(_symbol(c) for c in parsed.symbols.ignored)),
+        reporting_words=_sorted(parsed.reporting_words),
     )
 
 
@@ -477,6 +596,7 @@ def parse_claim_table(data: bytes) -> ClaimTable:
                 tuple(sorted(row.backed_by)),
                 row.elevation_max_age_seconds,
                 tuple(sorted(_span(span) for span in row.spans)),
+                row.polarity,
             ),
         )
         for claim_id, row in sorted(parsed.claims.items())

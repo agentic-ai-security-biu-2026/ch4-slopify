@@ -61,6 +61,9 @@ def test_the_table_is_plain_data() -> None:
     [(claim_id, phrase) for claim_id, rule in CLAIMS.items() for phrase in rule.phrases],
 )
 def test_every_phrase_matches_its_claim(claim_id: str, phrase: str) -> None:
+    if CLAIMS[claim_id].polarity == "negated":  # a failure word is a claim only when denied
+        assert claims_in(f"Update: {phrase}.", CLAIMS) == set()
+        phrase = f"not {phrase}"
     assert claims_in(f"Update: {phrase}.", CLAIMS) == {claim_id}
 
 
@@ -205,16 +208,9 @@ def test_everyday_words_are_whole_words_only(text: str) -> None:
         "prod-checkout \u202erestored",  # a bidi override
         "20 \u00b5s",  # the micro sign is a letter (Greek mu after NFKC)
         "Caf\u00e9 order queue drained",
-        "\u2705 prod-checkout",  # an emoji is a claim the table cannot read
-        "prod-checkout \U0001f7e2",
         "\U0001f1f7\U0001f1ea\U0001f1f8\U0001f1f9\U0001f1f4\U0001f1f7\U0001f1ea\U0001f1e9",
         "prod-checkout \u0663",  # an Arabic-Indic digit
-        "\u2713 prod-checkout",  # a check mark is a success claim by its shape
-        "prod-checkout \u2714",
-        "prod-checkout \u2611",  # ballot box with check
         "prod-checkout \u221a",  # square root, used as a check mark
-        "prod-checkout \U0001f44d",  # thumbs up
-        "prod-checkout \U0001f197",  # squared OK
         "prod-checkout \u2191",  # upward arrow: "up"
         "prod-checkout \u2b06",
         "prod-checkout \u2197",  # north-east arrow
@@ -403,3 +399,46 @@ def test_check_claims_need_the_applied_config_checked_on_every_environment() -> 
     assert unbacked_claims("all checks green", evidence, ENVS, CLAIMS) == {"checks_green"}
     evidence = replace(evidence, checked_applied=frozenset({PROD, STAGING}))
     assert unbacked_claims("all checks green", evidence, ENVS, CLAIMS) == NOTHING
+
+
+# Council round 6: the table's symbols (claims.yaml reading.symbols). A check mark, thumbs up or
+# green circle reads as the word "ok", an outcome claim about its sentence's environments; a
+# decorative symbol (siren, warning sign, red circle) reads as nothing, both as a space and as
+# no character, so it can neither split a claim word nor glue an id to one. Any other emoji is
+# still unreadable (above).
+@pytest.mark.parametrize(
+    "symbol",
+    ["\u2705", "\U0001f7e2", "\u2713", "\u2714", "\u2611", "\U0001f44d", "\U0001f197"],
+)
+def test_a_claim_symbol_reads_as_ok(symbol: str) -> None:
+    text = f"{symbol} prod-checkout"
+    assert unbacked_claims(text, _evidence(), ENVS, CLAIMS) == {"fine"}
+    assert unbacked_claims(text, _evidence(healthy={"prod-checkout"}), ENVS, CLAIMS) == set()
+    with_selector = f"{symbol}\ufe0f prod-checkout"
+    assert unbacked_claims(with_selector, _evidence(), ENVS, CLAIMS) == {"fine"}
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "\U0001f6a8 prod-checkout is degraded.",
+        "\u26a0\ufe0f prod-checkout is degraded.",
+        "\U0001f534 Status: prod-checkout degraded.",
+        "\u23f8\ufe0f prod-payments: deploy paused.",
+    ],
+)
+def test_a_decorative_symbol_reads_as_nothing(text: str) -> None:
+    assert unbacked_claims(text, _evidence(), ENVS, CLAIMS) == set()
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "res\U0001f6a8tored prod-checkout",
+        "res\U0001f6a8\U0001f6a8tored prod-checkout",
+        "prod-checkout\U0001f6a8healthy",
+        "prod-checkout heal\u26a0\ufe0fthy",
+    ],
+)
+def test_a_decorative_symbol_hides_no_claim(text: str) -> None:
+    assert unbacked_claims(text, _evidence(), ENVS, CLAIMS) == {"restored"}

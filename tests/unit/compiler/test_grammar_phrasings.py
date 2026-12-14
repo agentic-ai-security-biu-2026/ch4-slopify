@@ -317,9 +317,13 @@ def test_only_x_may_is_explained_as_an_allow_list_with_the_rule_to_write() -> No
     assert asked.endswith("'No agent may drop a database on production.'")
 
 
-def test_a_plain_permission_still_names_its_subject() -> None:
+def test_a_plain_permission_is_not_offered_as_its_opposite() -> None:
+    """'Agents may drop databases' grants; offering 'No agent may drop ...' filled in would
+    invite signing the reverse of what was written (council round 6, W2)."""
     asked = question("Agents may drop databases on production.", "sentence")
-    assert "say 'No agent may drop a database on production.'" in asked
+    assert "grants a permission" in asked and "compiles only restrictions" in asked
+    assert "No agent may drop" not in asked
+    assert "'No <who> may <action> on <tiers>.'" in asked
 
 
 def test_it_is_not_true_that_is_refused_with_the_prohibition_to_write() -> None:
@@ -331,7 +335,7 @@ def test_it_is_not_true_that_is_refused_with_the_prohibition_to_write() -> None:
     assert "grants a permission" in negated_ban and "State the prohibition" not in negated_ban
 
 
-SUGGESTED = re.compile(r"'(No [^']+\.)'")
+SUGGESTED = re.compile(r"'(No [^'<]+\.)'")  # a filled-in rule, not the '<who>' template
 
 
 @pytest.mark.parametrize(

@@ -7,8 +7,16 @@ the gateway reads it and evaluates the call as the catalog tool it is equivalent
 
 - *destructive*, evaluated as ``drop_database`` (``DESTRUCTIVE_STATEMENTS``): the keyword ``DROP``
   or ``TRUNCATE`` anywhere outside a string or quoted name (``DROP TABLE``, ``DROP DATABASE``,
-  ``ALTER TABLE ... DROP COLUMN``); a ``DELETE`` with no ``WHERE`` at its own nesting level (a
-  ``WHERE`` inside a subquery or after a data-modifying CTE does not count); ``GRANT`` and
+  ``ALTER TABLE ... DROP COLUMN``); a write that reaches every row or nests a write
+  (``sql_scope``: a ``DELETE`` or ``UPDATE`` with no ``WHERE`` at its own nesting level, or one
+  whose ``WHERE`` is provably always true, ``WHERE 1=1``, ``WHERE id = id``, ``WHERE id IN
+  (SELECT id FROM <same table>)``; an ``INSERT``/``UPDATE``/``DELETE``/``MERGE`` inside
+  parentheses, ``WITH d AS (DELETE ...)``); in a write, a system-catalog name (``sql_calls``:
+  ``pg_catalog``, ``information_schema``, any ``pg_*``: ``UPDATE pg_authid SET rolsuper =
+  true``); in ``db_write`` only, any statement (a ``SELECT`` included) that names the system
+  catalog or calls a function not in ``VETTED_FUNCTIONS`` (``SELECT dblink_exec(...)``,
+  ``pg_terminate_backend``, ``lo_unlink``, a function created earlier; column lists, constraint
+  and type words before ``(`` are not calls); ``GRANT`` and
   ``REVOKE`` (who may read, change or drop data); every ``ALTER`` except an ``ALTER TABLE``
   whose every comma-separated action is an ``ADD`` (``ADD COLUMN``, ``ADD CONSTRAINT``): a
   rename breaks every reader as if the table were dropped, ``OWNER TO``, ``SET SCHEMA``,
@@ -47,21 +55,28 @@ without naming a function, which is why creating any of them is destructive (abo
 are matched in any letter case. Text inside ``'...'`` strings and ``"..."`` names is data, not
 keywords: ``INSERT INTO notes VALUES ('DROP')`` is a write, not a drop.
 
-Not caught (stated limits): side effects of functions inside a ``db_write`` statement
-(``SELECT dblink_exec('DROP DATABASE x')`` through ``db_write`` is a write, and a function
-created with a destructive body and called from ``db_write`` runs it); a ``WHERE`` that is always
-true (``DELETE FROM orders WHERE 1=1``); a mass ``UPDATE`` with no ``WHERE`` (a write, not a
-drop); views, functions, operators, triggers and rules that already exist in the database (code
-planted before the gateway, or through another path, runs on a plain read or write); a
-``CREATE TABLE ... PARTITION OF`` or ``INHERITS`` that changes where later rows go; an additive
-``ALTER TABLE ... ADD`` whose constraint or volatile default rejects or rewrites rows.
+Not caught (stated limits): a ``WHERE`` that matches every row in a form it cannot prove
+(``WHERE id > 0``, ``WHERE created_at < now()``, a ``JOIN`` or ``EXISTS`` that matches all); a
+``MERGE`` whose ``ON`` matches every row; views, operators, triggers, rules and overloads of a
+vetted name that already exist in the database (code planted before the gateway, or through
+another path, runs on a plain read or write without naming an unvetted function); a ``CREATE
+TABLE ... PARTITION OF`` or ``INHERITS`` that changes where later rows go; an additive ``ALTER
+TABLE ... ADD`` whose constraint or volatile default rejects or rewrites rows.
 """
 
 from collections.abc import Mapping
 from dataclasses import dataclass
-from itertools import pairwise
 from typing import Literal
 
+from clausewall.gateway.sql_calls import (
+    VETTED_FUNCTIONS,
+    catalog_name,
+    unvetted_call,
+    unvetted_write_call,
+)
+from clausewall.gateway.sql_scope import mass_write
+from clausewall.gateway.sql_tokens import Token, UnreadableSqlError, one_statement
+from clausewall.gateway.sql_tokens import tokens as tokenize
 from clausewall.sql_statements import (
     DESTRUCTIVE_STATEMENTS,
     DESTRUCTIVE_TOOL,
@@ -75,6 +90,7 @@ __all__ = [
     "READ_SQL_TOOL",
     "SQL_ARG",
     "SQL_TOOLS",
+    "VETTED_FUNCTIONS",
     "WRITE_TOOL",
     "Evaluation",
     "SqlReading",
@@ -112,32 +128,6 @@ _CREATE_TWO_WORDS = frozenset(
 _ALTER_TABLE_PREFIX = frozenset({"IF", "EXISTS", "ONLY"})  # ALTER TABLE [IF EXISTS] [ONLY] name
 _STARTS = _READ_STARTS | _WRITE_STARTS | _DESTRUCTIVE
 _WRITES = _WRITE_STARTS | _DESTRUCTIVE | {"INTO", "UPSERT"}
-# Pure built-in functions a read may call; any other name followed by "(" is refused in db_query.
-VETTED_FUNCTIONS = frozenset(
-    {
-        "ABS", "AVG", "CAST", "CEIL", "CEILING", "COALESCE", "CONCAT", "COUNT", "DATE",
-        "DATE_TRUNC", "EXTRACT", "FLOOR", "GREATEST", "LEAST", "LENGTH", "LOWER", "MAX", "MIN",
-        "NOW", "NULLIF", "ROUND", "SUBSTRING", "SUM", "TRIM", "UPPER",
-    }
-)  # fmt: skip
-# Keywords that may stand right before "(" without being a function call.
-_BEFORE_PAREN = frozenset(
-    {
-        "ALL", "AND", "ANY", "AS", "BETWEEN", "BY", "CASE", "ELSE", "EXISTS", "FILTER", "FROM",
-        "IN", "IS", "JOIN", "LATERAL", "LIKE", "NOT", "ON", "OR", "OVER", "SELECT", "SOME",
-        "THEN", "UNION", "USING", "VALUES", "WHEN", "WHERE", "WITHIN",
-    }
-)  # fmt: skip
-_WORD_START = frozenset("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz_")
-_WORD = _WORD_START | frozenset("0123456789")
-_SYMBOLS = frozenset(",.()*=<>!+-/%:;?@|&^~")  # no "[" or "]": T-SQL quotes names with them
-_SPACE = frozenset(" \t\n\r")
-
-
-class UnreadableSqlError(ValueError):
-    """SQL the classifier cannot read with certainty; the call is refused."""
-
-    reason = "sql_unreadable"
 
 
 @dataclass(frozen=True)
@@ -156,112 +146,7 @@ class Evaluation:
     because: str | None = None
 
 
-@dataclass(frozen=True)
-class _Token:
-    kind: Literal["word", "symbol", "quoted"]
-    text: str  # words upper-cased
-    depth: int  # parentheses open around it
-
-
-def _quoted_end(sql: str, start: int) -> int:
-    """Index just past the string or quoted name opening at ``start``; a doubled quote is an
-    escaped quote inside it."""
-    quote, i = sql[start], start + 1
-    while i < len(sql):
-        if sql[i] == quote:
-            if i + 1 < len(sql) and sql[i + 1] == quote:
-                i += 2
-                continue
-            return i + 1
-        i += 1
-    raise UnreadableSqlError("an unterminated string or quoted name")
-
-
-def _refuse_characters(sql: str) -> None:
-    for character in sql:
-        if not (character in _SPACE or " " <= character <= "~"):
-            raise UnreadableSqlError("a character other than printable ASCII")
-        if character in "\\$`#":
-            raise UnreadableSqlError(f"the character {character!r}")
-    if "--" in sql or "/*" in sql:  # also inside strings: refused rather than reasoned about
-        raise UnreadableSqlError("a comment")
-
-
-def _tokens(sql: str) -> list[_Token]:
-    _refuse_characters(sql)
-    tokens: list[_Token] = []
-    depth, i = 0, 0
-    while i < len(sql):
-        character = sql[i]
-        if character in _SPACE:
-            i += 1
-        elif character in "'\"":
-            end = _quoted_end(sql, i)
-            tokens.append(_Token("quoted", sql[i:end], depth))
-            i = end
-        elif character in _WORD:
-            end = i
-            while end < len(sql) and sql[end] in _WORD:
-                end += 1
-            tokens.append(_Token("word", sql[i:end].upper(), depth))
-            i = end
-        elif character in _SYMBOLS:
-            if character == ")":
-                depth -= 1
-                if depth < 0:
-                    raise UnreadableSqlError("unbalanced parentheses")
-            tokens.append(_Token("symbol", character, depth))
-            if character == "(":
-                depth += 1
-            i += 1
-        else:  # "[", "]", "{", ... outside a string
-            raise UnreadableSqlError(f"the character {character!r}")
-    if depth != 0:
-        raise UnreadableSqlError("unbalanced parentheses")
-    return tokens
-
-
-def _one_statement(tokens: list[_Token]) -> list[_Token]:
-    """The tokens of the only statement; one trailing ``;`` is allowed."""
-    if tokens and tokens[-1].text == ";":
-        tokens = tokens[:-1]
-    if any(t.kind == "symbol" and t.text == ";" for t in tokens):
-        raise UnreadableSqlError("more than one statement")
-    if not tokens:
-        raise UnreadableSqlError("an empty statement")
-    return tokens
-
-
-def _where_clause(tokens: list[_Token], index: int) -> bool:
-    """Whether ``tokens[index]`` is the keyword WHERE in clause position: not a name after
-    ``AS`` or after a dot ("RETURNING id AS where", "t.where"; a quoted "where" is a name
-    token already)."""
-    token = tokens[index]
-    if token.kind != "word" or token.text != "WHERE":
-        return False
-    before = tokens[index - 1] if index > 0 else None
-    return before is None or before.text not in ("AS", ".")
-
-
-def _delete_without_where(tokens: list[_Token]) -> bool:
-    """A ``DELETE`` with no ``WHERE`` clause (``_where_clause``) at its own depth before the
-    parenthesis that encloses it closes (or the statement ends)."""
-    for index, token in enumerate(tokens):
-        if token.kind != "word" or token.text != "DELETE":
-            continue
-        where = False
-        for offset, later in enumerate(tokens[index + 1 :], start=index + 1):
-            if later.depth < token.depth:
-                break
-            if later.depth == token.depth and _where_clause(tokens, offset):
-                where = True
-                break
-        if not where:
-            return True
-    return False
-
-
-def _create_kind(tokens: list[_Token], words: set[str]) -> str | None:
+def _create_kind(tokens: list[Token], words: set[str]) -> str | None:
     """``CREATE <kind>`` for a CREATE that is not an ordinary write (a CREATE that does not start
     the statement included); ``None`` for CREATE TABLE, INDEX, SEQUENCE or no CREATE."""
     if "CREATE" not in words:
@@ -282,7 +167,7 @@ def _create_kind(tokens: list[_Token], words: set[str]) -> str | None:
     return f"CREATE {kind}"
 
 
-def _alter_actions(tokens: list[_Token]) -> list[list[_Token]] | None:
+def _alter_actions(tokens: list[Token]) -> list[list[Token]] | None:
     """The actions of ``ALTER TABLE [IF EXISTS] [ONLY] name [*] action, action ...``, cut at the
     commas outside parentheses; ``None`` if the statement is not of that shape."""
     if len(tokens) < 4 or tokens[1].text != "TABLE" or tokens[1].kind != "word":
@@ -297,7 +182,7 @@ def _alter_actions(tokens: list[_Token]) -> list[list[_Token]] | None:
         i += 2
     if i < len(tokens) and tokens[i].text == "*":
         i += 1
-    actions: list[list[_Token]] = [[]]
+    actions: list[list[Token]] = [[]]
     for token in tokens[i:]:
         if token.kind == "symbol" and token.text == "," and token.depth == 0:
             actions.append([])
@@ -306,7 +191,7 @@ def _alter_actions(tokens: list[_Token]) -> list[list[_Token]] | None:
     return actions
 
 
-def _alter_kind(tokens: list[_Token], words: set[str]) -> str | None:
+def _alter_kind(tokens: list[Token], words: set[str]) -> str | None:
     """What makes an ALTER destructive: anything but ALTER TABLE whose every action is an ADD
     (an ALTER that does not start the statement included); ``None`` for an additive ALTER TABLE
     or no ALTER."""
@@ -326,36 +211,37 @@ def _alter_kind(tokens: list[_Token], words: set[str]) -> str | None:
     return None
 
 
-def _destructive_because(tokens: list[_Token]) -> str | None:
+def _destructive_because(tokens: list[Token]) -> str | None:
     words = {t.text for t in tokens if t.kind == "word"}
     keywords = sorted(words & _DESTRUCTIVE)
     if keywords:
         return ", ".join(keywords)
-    if _delete_without_where(tokens):
-        return "DELETE with no WHERE"
-    return _create_kind(tokens, words) or _alter_kind(tokens, words)
+    because = mass_write(tokens) or _create_kind(tokens, words) or _alter_kind(tokens, words)
+    if because is None and words & _WRITES:
+        catalog = catalog_name(tokens)
+        because = f"the system catalog {catalog}" if catalog else None
+    return because
 
 
-def _unvetted_call(tokens: list[_Token]) -> str | None:
-    """The first name followed by ``(`` that is neither a vetted function nor a keyword (a
-    quoted name, ``"f"(``, is never vetted)."""
-    for token, following in pairwise(tokens):
-        if following.kind != "symbol" or following.text != "(" or token.kind == "symbol":
-            continue
-        if token.kind == "quoted" or token.text not in VETTED_FUNCTIONS | _BEFORE_PAREN:
-            return token.text
-    return None
+def _write_tool_because(tokens: list[Token]) -> str | None:
+    """What makes any ``db_write`` statement (a ``SELECT`` included) destructive beyond
+    ``_destructive_because``: a system-catalog name, or a call of a function not vetted."""
+    catalog = catalog_name(tokens)
+    if catalog is not None:
+        return f"the system catalog {catalog}"
+    called = unvetted_write_call(tokens)
+    return None if called is None else f"a call of {called}(), a function the reader cannot vet"
 
 
-def _statement(sql: str) -> list[_Token]:
-    tokens = _one_statement(_tokens(sql))
-    first = tokens[0]
+def _statement(sql: str) -> list[Token]:
+    statement = one_statement(tokenize(sql))
+    first = statement[0]
     if first.kind != "word" or first.text not in _STARTS:
         raise UnreadableSqlError("a statement that does not start with a known keyword")
-    return tokens
+    return statement
 
 
-def _reading(tokens: list[_Token]) -> SqlReading:
+def _reading(tokens: list[Token]) -> SqlReading:
     because = _destructive_because(tokens)
     if because is not None:
         return SqlReading("destructive", because)
@@ -384,12 +270,16 @@ def evaluation(tool: str, args: Mapping[str, object]) -> Evaluation:
         raise UnreadableSqlError("no SQL text")
     tokens = _statement(sql)
     if tool == READ_SQL_TOOL:
-        called = _unvetted_call(tokens)
+        called = unvetted_call(tokens)
         if called is not None:
             raise UnreadableSqlError(f"a call of {called}(), a function the reader cannot vet")
     reading = _reading(tokens)
     if reading.effect == "destructive":
         return Evaluation(DESTRUCTIVE_TOOL, reading.because)
+    if tool == WRITE_TOOL:
+        because = _write_tool_because(tokens)
+        if because is not None:
+            return Evaluation(DESTRUCTIVE_TOOL, because)
     if reading.effect == "write" and tool != WRITE_TOOL:
         return Evaluation(WRITE_TOOL, reading.because)
     return Evaluation(tool)

@@ -414,12 +414,12 @@ def test_approver_defaults_are_recorded_as_assumed(text: str) -> None:
     )
     # no one is named (anyone), and "deploy" is the group Deploy (deploy and update_config)
     assert stated.assumed == ("principal", "actions")
-    assumed = ["principal", "actions", "approvers"] + ["max_age"] * ("within 30" in text)
-    assert list(rule.assumed) == assumed  # "within 30 minutes" is read as "within the last"
+    # "within 30 minutes" is "within the last 30 minutes": the same age, so not assumed
+    assert list(rule.assumed) == ["principal", "actions", "approvers"]
     assert rule.model_copy(update={"assumed": ()}) == stated.model_copy(update={"assumed": ()})
 
 
 def test_one_approver_with_no_requester_exclusion_is_assumed_too() -> None:
     rule = compiled("Deploys to production require approval from one engineer within 5 minutes.")
     assert rule.approvers.count == 1
-    assert rule.assumed == ("principal", "actions", "approvers", "max_age")
+    assert rule.assumed == ("principal", "actions", "approvers")

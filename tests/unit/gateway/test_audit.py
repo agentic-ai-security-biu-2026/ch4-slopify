@@ -421,7 +421,12 @@ def example_log(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 def test_cli_verify_ok(example_log: Path, capsys: pytest.CaptureFixture[str]) -> None:
     assert main(["audit", "verify", str(example_log)]) == 0
     head = json.loads(EXAMPLE[2])["hash"]
-    assert capsys.readouterr().out == f"OK: 3 lines, head {head}\n"
+    out = capsys.readouterr().out.splitlines()
+    assert out[0] == f"OK: 3 lines, head {head}"
+    assert out[1] == (
+        f"anchors: none at {example_log}.anchors; a cut log cannot be detected (R7): "
+        "pass --anchor FILE"
+    )
 
 
 def test_cli_verify_reports_problems(example_log: Path, capsys: pytest.CaptureFixture[str]) -> None:
@@ -528,4 +533,4 @@ def test_fsync_is_called_per_append(tmp_path: Path, monkeypatch: pytest.MonkeyPa
     assert len(calls) == 3
     calls.clear()
     _write_example(tmp_path / "anchored" / "audit.jsonl")
-    assert len(calls) == 4  # plus one anchor, written right after the allow decision line
+    assert len(calls) == 5  # plus the genesis anchor at open and one right after the allow line

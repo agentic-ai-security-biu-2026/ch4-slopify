@@ -10,25 +10,37 @@ approving; `--yes` skips the question for scripts, but never over args that were
 `--full` (also `clausewall pending <id> --full`) shows them whole. Everything the gateway sends
 back is printed with non-printable characters escaped. `approve` signs exactly the record it
 showed with the engineer's Ed25519 key (`--key`, else $CLAUSEWALL_SIGNING_KEY, else their lab
-key), at the gateway time the lookup named: the token alone approves nothing. Exit 0 on success,
-else 1.
+key), at the gateway time the lookup named: the token alone approves nothing. It signs only what
+it could check: args shown whole that hash to `args_sha256`, a resource that is the environment
+shown, and an `evaluated_as` it reads the same way itself (`clausewall.gateway.sql_reading`); a
+gateway that shows one call and asks for a signature over another is refused. `elevate` looks up
+the agent's current session (`POST /pending {"agent"}`) and signs it the same way. The token and
+signatures go only over https, or plain http to this machine or the compose service `gateway`
+(`--insecure-http` to override). Exit 0 on success, else 1.
 """
 
 import argparse
+import json
 import os
 import sys
 from collections.abc import Callable, Mapping
 from pathlib import Path
+from urllib.parse import urlsplit
 
+from clausewall.canonical import CanonicalJsonError, sha256_json
+from clausewall.gateway.sql_reading import UnreadableSqlError, evaluation
 from clausewall.gateway.upstream import UpstreamError, post_json
 from clausewall.printable import printable
-from clausewall.signing import SigningError, approver_key, sign_approval
+from clausewall.signing import SigningError, approver_key, sign_approval, sign_elevation
 
 URL_ENV = "CLAUSEWALL_URL"
 TOKEN_ENV = "CLAUSEWALL_ENGINEER_TOKEN"
 DEFAULT_URL = "http://127.0.0.1:8100"
 TIMEOUT_SECONDS = 15
 YES = frozenset({"y", "yes"})
+# Hosts plain http may reach: this machine, and the gateway's service name in compose.yaml.
+PLAIN_HTTP_HOSTS = frozenset({"localhost", "127.0.0.1", "::1", "gateway"})
+PLATFORM_RESOURCE = "Platform::slopify"
 
 
 def _safe(value: object) -> str:
@@ -131,8 +143,30 @@ class _Gateway:
         return post_json(f"{self.url}{path}", payload, headers, TIMEOUT_SECONDS)
 
 
+def url_problem(url: str, insecure_http: bool = False) -> str | None:
+    """Why a token must not be sent to ``url``: only https, or plain http to ``PLAIN_HTTP_HOSTS``
+    (or anywhere with ``insecure_http``)."""
+    parts = urlsplit(url)
+    if parts.scheme == "https" and parts.hostname:
+        return None
+    if (
+        parts.scheme == "http"
+        and parts.hostname
+        and (insecure_http or parts.hostname in PLAIN_HTTP_HOSTS)
+    ):
+        return None
+    return (
+        f"{_safe(url)} is not https (plain http only to {', '.join(sorted(PLAIN_HTTP_HOSTS))}; "
+        "--insecure-http to send the token anyway)"
+    )
+
+
 def _run(args: argparse.Namespace, action: Callable[[_Gateway], int]) -> int:
     gateway = _Gateway(args)
+    problem = url_problem(gateway.url, getattr(args, "insecure_http", False))
+    if problem is not None:
+        print(f"ERROR {problem}; nothing sent", file=sys.stderr)
+        return 1
     if not gateway.token:
         print(f"ERROR {TOKEN_ENV} is not set (the token is never taken from arguments)")
         return 1
@@ -220,19 +254,81 @@ def _approve(args: argparse.Namespace) -> int:
     return _run(args, action)
 
 
+def _shown_args(record: Mapping[str, object]) -> dict[str, object]:
+    """The args as shown, whole and hashing to ``args_sha256``, else SigningError."""
+    text, digest = record.get("args"), record.get("args_sha256")
+    if record.get("args_truncated") is not False or not isinstance(text, str):
+        raise SigningError("the args were not shown whole (rerun with --full)")
+    try:
+        parsed: object = json.loads(text)
+        args = dict(parsed) if isinstance(parsed, dict) else None
+        whole = args is not None and sha256_json(args) == digest
+    except (ValueError, CanonicalJsonError):
+        args, whole = None, False
+    if args is None or not whole:
+        raise SigningError("the args shown do not hash to the args_sha256 the signature covers")
+    return args
+
+
+def check_shown(record: Mapping[str, object]) -> None:
+    """Refuse (SigningError) to sign a record whose signed fields are not what was shown: the
+    args whole and hashing to ``args_sha256``; the resource the environment shown (or the
+    platform when none is); ``evaluated_as`` (and why) as this machine reads the SQL itself."""
+    args = _shown_args(record)
+    env, resource, tool = record.get("environment"), record.get("resource"), record.get("tool")
+    expected = PLATFORM_RESOURCE if env is None else f"Environment::{env}"
+    if not isinstance(env, str | None) or resource != expected:
+        raise SigningError(f"the resource {_safe(resource)} is not the environment shown")
+    if not isinstance(tool, str):
+        raise SigningError("the request names no tool")
+    try:
+        read = evaluation(tool, args)
+    except UnreadableSqlError as exc:
+        raise SigningError(f"the SQL shown cannot be read here: {exc}") from exc
+    own = read.tool == tool
+    mine = (None, None) if own else (read.tool, read.because)
+    if (record.get("evaluated_as"), record.get("evaluated_because")) != mine:
+        raise SigningError(
+            f"the gateway says it evaluates the call as {_safe(record.get('evaluated_as'))}; "
+            f"read here it is {_safe(mine[0] or tool)}"
+        )
+
+
 def _signature(
     args: argparse.Namespace, lookup: object, record: Mapping[str, object]
 ) -> dict[str, str]:
-    """Sign exactly the record shown, as the engineer the gateway named, at its time."""
+    """Sign exactly the record shown, as the engineer the gateway named, at its time, once its
+    signed fields are checked against what was shown (``check_shown``)."""
     if not isinstance(lookup, Mapping) or not isinstance(lookup.get("viewer"), str):
         raise SigningError("the gateway did not say who is approving")
+    check_shown(record)
     key = approver_key(str(lookup["viewer"]), args.key)
     return sign_approval(lookup, record, key)
 
 
 def _elevate(args: argparse.Namespace) -> int:
+    """Look up the agent's current session, sign it, elevate: the token alone elevates nothing."""
+
     def action(gateway: _Gateway) -> int:
-        allowed, line = _describe("elevate", *gateway.post("/elevations", {"agent": args.agent}))
+        status, lookup = gateway.post("/pending", {"agent": args.agent})
+        if not (
+            isinstance(lookup, Mapping) and status == 200 and lookup.get("decision") == "allow"
+        ):
+            print(_denial(status, lookup), file=sys.stderr)
+            return 1
+        try:
+            if lookup.get("agent") != args.agent or not isinstance(lookup.get("viewer"), str):
+                raise SigningError("the gateway answered for another agent or named no engineer")
+            signature = sign_elevation(lookup, approver_key(str(lookup["viewer"]), args.key))
+        except SigningError as exc:
+            print(f"ERROR {exc}; nothing elevated", file=sys.stderr)
+            return 1
+        print(
+            f"elevating {_safe(args.agent)} in session {_safe(lookup.get('session_id'))} "
+            f"(bundle {_safe(lookup.get('bundle_sha256'))}), signed by {_safe(lookup['viewer'])}"
+        )
+        body = {"agent": args.agent, "signature": signature}
+        allowed, line = _describe("elevate", *gateway.post("/elevations", body))
         print(line, file=sys.stdout if allowed else sys.stderr)
         return 0 if allowed else 1
 
@@ -259,16 +355,22 @@ def add_grant_commands(commands: "argparse._SubParsersAction[argparse.ArgumentPa
         parser.add_argument(
             "--full", action="store_true", help="show the request's args whole, however long"
         )
-    approve.add_argument(
-        "--key",
-        type=Path,
-        help="your Ed25519 private key (PEM); default $CLAUSEWALL_SIGNING_KEY, else your lab key",
-    )
     elevate = commands.add_parser(
         "elevate",
         help=f"grant the agent a 15-minute elevation in its session; token from ${TOKEN_ENV}",
     )
     elevate.add_argument("agent")
+    for parser in (approve, elevate):
+        parser.add_argument(
+            "--key",
+            type=Path,
+            help="your Ed25519 private key (PEM); default $CLAUSEWALL_SIGNING_KEY, else lab key",
+        )
     for parser, run in ((pending, _pending), (approve, _approve), (elevate, _elevate)):
         parser.add_argument("--url", help=f"gateway URL (default ${URL_ENV} or {DEFAULT_URL})")
+        parser.add_argument(
+            "--insecure-http",
+            action="store_true",
+            help="allow plain http to a host other than this machine or the compose gateway",
+        )
         parser.set_defaults(run=run)

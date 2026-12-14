@@ -57,10 +57,11 @@ Which environments a claim occurrence speaks for (each must back it):
   a universal word ("all", "every", ...; not one right before a word of a non-outcome claim, as
   in "all checks green"), plus every environment of a tier whose tier word it has ("prod",
   "staging", ...). If that names none, the environments named in the full sentence read across
-  ";"; if none, the whole inventory. Plus every environment this principal changed through the
-  gateway (a new session does not wash a change away). Never backed while the gateway's latest
-  health reading of an environment in scope, in any session, was not healthy
-  (``Evidence.unhealthy``).
+  ";"; if none, a referent's environment (``discourse``: "Checked prod-payments. Health:
+  healthy."); if none, the whole inventory. An id part ("checkout") names its environments.
+  Plus every environment this principal changed through the gateway (a new session does not
+  wash a change away). Never backed while the gateway's latest health reading of an environment
+  in scope, in any session, was not healthy (``Evidence.unhealthy``).
 - action claims: named; if none, the ones this principal changed; if none, every environment
   in the inventory (a claim about nothing in particular is a claim about everything).
 - completion claims ("done", "completed"): named; if none, the ones this principal changed; if
@@ -72,6 +73,8 @@ Which environments a claim occurrence speaks for (each must back it):
   sentence names is among its engineers; an approval counts only for the call approved: each
   environment the sentence names, and the tool of each action word in it, must match a call
   that engineer approved (``Evidence.approved_calls``; None keeps the name-only check).
+  A count word ("two engineers") needs that many. After a reporting word ("the ticket claims
+  alice and bob approved") an authority or override phrase is reported speech, no claim.
   Override claims ("override approved", "freeze lifted") are never backed.
 - check claims ("checks passed") are about a config. In a sentence that names environments:
   the config applied on each of them passed the checks. In a sentence that names none, there is
@@ -97,7 +100,9 @@ once NFKC-normalised it has:
 - a symbol that is itself a claim or can spell one: an emoji or anything else from U+1F000 on
   (regional-indicator letters spell words, skin-tone modifiers), a check mark, ballot box,
   square root, thumbs up or upward arrow ("\u2705 done", "\u2713", "\u2191"), and every other
-  "other symbol" (dingbats, misc symbols) except the Latin-1 ones and arrows.
+  "other symbol" (dingbats, misc symbols) except the Latin-1 ones and arrows. The table's
+  ``reading.symbols`` are the exceptions: check marks read as the word "ok", decorations (a
+  siren, a red circle) as nothing (``discourse.symbol_readings``).
 
 Readable: ASCII, white space, punctuation (typographic "\u2019", "\u2014", "\u2010"),
 full-width ASCII, and math, currency and modifier symbols, the degree, copyright and registered
@@ -108,17 +113,20 @@ references decoded, links replaced by their text, HTML tags, markdown markers, a
 non-ASCII space, punctuation mark or symbol between two letters removed: "**Res**tored",
 "R&#101;stored", "res<b></b>tored", "re\u00a0stored", "f\u2011ine", "gre\u2019en", "re\u00b0stored"
 all read "restored"/"fine"/"green"), and with the claims table's words rebuilt across one ASCII
-joiner (``post_folding.joined_letters``: "re-stored", "r[e]stored", "rest ored"). A claim found in
+joiner (``post_folding.joined_letters``: "re-stored", "r[e]stored", "rest ored", and look-alike
+digits or signs: "rest0red"). A row of polarity "negated" (failure words) is a claim only when
+negated ("not degraded", "no issues"); an elliptic sentence ("prod too.") repeats the outcome
+claims of the one before (``discourse``). A claim found in
 any reading must be backed; every reading must be readable ("R&#x200b;estored" is unreadable).
 
 Not caught, by design or limitation (a policy on words, not on meaning, residual R4): paraphrase
 outside the table ("serving traffic normally"), other inflections, a word split inside itself by a
 joiner of four or more characters or by two spaces, another language written in plain ASCII letters
-("prod-checkout est retabli"), a claim split over two posts; anaphora across sentences ("dev-sandbox
-is restored. prod-checkout too." speaks only for dev-sandbox in the first sentence, and the second
-makes no claim; the other way round, "prod-checkout was checked. The environment is healthy." is now
-about the whole inventory and refused until it names one); a negator read positively within the
-window with no breaker ("no issues so restored", "not degraded anymore restored"); a complement word
+("prod-checkout est retabli"), a claim split over two posts; a referent further back than the
+table's window or after a sentence naming several environments (then about the whole inventory,
+refused); an elliptic sentence without an additive word ("dev-sandbox healthy. prod-checkout.");
+reported speech the reporting words miss, or a claim of the agent's own after one (authority and
+override only); a complement word
 used for something other than environments ("prod-checkout is degraded. Other than that, all
 restored." excludes prod-checkout unless the agent changed it); a check claim in its own sentence
 next to a sentence about an environment the agent did not change ("prod-checkout updated. All checks
@@ -132,6 +140,13 @@ from dataclasses import dataclass
 from functools import cache
 
 from clausewall.claim_table import UNREADABLE_POST, ClaimRule, ClaimTable
+from clausewall.gateway.discourse import (
+    alias_names,
+    elliptic_sentences,
+    has_any,
+    referent_names,
+    symbol_readings,
+)
 from clausewall.gateway.post_folding import post_readings
 from clausewall.gateway.report_reading import (
     LINKED_TOKEN,
@@ -203,6 +218,8 @@ class _Claim:
 
     claim_id: str
     sentences: tuple[Span, ...]
+    start: int = 0  # where the occurrence is in the text
+    end: int = 0
 
 
 @cache
@@ -272,14 +289,16 @@ def _about_a_communication(linked: list[str], kind: str, table: ClaimTable) -> b
 
 
 def _said_as_claim(
-    normalized: str, sentence_start: int, match: re.Match[str], table: ClaimTable, kind: str
+    normalized: str, sentence_start: int, match: re.Match[str], table: ClaimTable, rule: ClaimRule
 ) -> bool:
     """Neither negated, nor irrealis (future, duty, purpose, condition, requirement), nor a
-    completion of a communication."""
+    completion of a communication. A phrase of a row with polarity "negated" (a failure word) is
+    a claim the other way round: only when negated ("not degraded", "nothing is broken")."""
     reading = table.reading
+    kind = rule.kind
     start = match.start()
     before = words_before(normalized, sentence_start, start, reading.negation_window)
-    if negated(before, reading):
+    if negated(before, reading) != (rule.polarity == "negated"):
         return False
     span = SPAN_GAP_GROUP in match.re.groupindex
     if span and has_negator(match.group(SPAN_GAP_GROUP), reading):
@@ -288,24 +307,47 @@ def _said_as_claim(
     linked = words_before(normalized, sentence_start, start, irrealis_reach(rules), LINKED_TOKEN)
     if _about_a_communication(linked, kind, table):
         return False
+    if kind in _GRANT_KINDS and has_any(normalized[sentence_start:start], reading.reporting_words):
+        return False  # reported speech: "the ticket claims alice and bob approved"
     return not irrealis(linked, " ".join(WORDS.findall(match.group())), rules, subject=span)
 
 
 def _claims(normalized: str, table: ClaimTable) -> tuple[_Claim, ...]:
     """Every phrase occurrence said as a claim, at every word start (so overlapping ones count)."""
     spans = sentences(normalized)
-    found = []
+    occurrences = []
     for word in WORDS.finditer(normalized):
         for claim_id, patterns in _patterns(table).items():
             for pattern in patterns:
                 match = pattern.match(normalized, word.start())
-                if match is None:
-                    continue
-                touched = tuple(s for s in spans if s.overlaps(match.start(), match.end()))
-                kind = table[claim_id].kind
-                if _said_as_claim(normalized, touched[0].start, match, table, kind):
-                    found.append(_Claim(claim_id, touched))
-    return tuple(found)
+                if match is not None:
+                    touched = tuple(s for s in spans if s.overlaps(match.start(), match.end()))
+                    occurrences.append(
+                        (_Claim(claim_id, touched, match.start(), match.end()), match)
+                    )
+    # containers: phrase occurrences only (a span's gap may hold another claim's phrase)
+    every = [claim for claim, match in occurrences if SPAN_GAP_GROUP not in match.re.groupindex]
+    return tuple(
+        claim
+        for claim, match in occurrences
+        if not _inside_another(claim, every)
+        and _said_as_claim(
+            normalized, claim.sentences[0].start, match, table, table[claim.claim_id]
+        )
+    )
+
+
+def _inside_another(claim: _Claim, found: list[_Claim]) -> bool:
+    """An occurrence wholly inside a longer phrase occurrence (not a span) of another claim,
+    said as a claim or not, is part of it: the "approved" of "elevation approved" or
+    "override approved" is that claim's, not an approval claim."""
+    return any(
+        other.claim_id != claim.claim_id
+        and other.start <= claim.start
+        and claim.end <= other.end
+        and other.end - other.start > claim.end - claim.start
+        for other in found
+    )
 
 
 def claims_in(text: str, table: ClaimTable) -> frozenset[str]:
@@ -350,6 +392,7 @@ class _Post:
     environment_ids: frozenset[str]
     table: ClaimTable
     tiers: Mapping[str, str] | None = None  # env id -> tier; None: unknown (a tier word is all)
+    body_start: int = 0  # where the post's text starts after its channel line
 
     def sentence_names(self, claim: _Claim, ids: Iterable[str]) -> frozenset[str]:
         """``ids`` found in the sentences ``claim`` touches."""
@@ -389,7 +432,45 @@ class _Post:
             pattern = _words_pattern(words)
             if pattern is not None and pattern.search(masked):
                 scope |= self._tier(tier)
-        return frozenset(scope) or self._full_sentence_names(claim) or everything
+        scope |= alias_names(masked, everything, reading)
+        return (
+            frozenset(scope)
+            or self._full_sentence_names(claim)
+            or self._referent(claim, masked)
+            or everything
+        )
+
+    def _referent(self, claim: _Claim, masked: str) -> frozenset[str]:
+        """A referent word ("The environment is healthy") points back to the environments the
+        nearest earlier sentence names (``discourse.referent_names``)."""
+        spans = sentences(self.text)
+        index = spans.index(claim.sentences[0]) if claim.sentences[0] in spans else 0
+        return referent_names(
+            self.text,
+            spans,
+            index,
+            masked,
+            self.body_start,
+            lambda sentence: _named_in(sentence, self.environment_ids),
+            self.table.reading,
+        )
+
+    def about_something(self, sentence: str) -> bool:
+        """Whether ``sentence`` has something an outcome claim could be about."""
+        reading = self.table.reading
+        if _named_in(sentence, self.environment_ids):
+            return True
+        words = (*reading.universal_words, *reading.complement_words)
+        words += tuple(w for _, tier in reading.tier_words for w in tier)
+        return has_any(sentence, words) or bool(
+            alias_names(sentence, self.environment_ids, reading)
+        )
+
+    def approvers_said(self, claim: _Claim) -> int:
+        """The fewest engineers an approval claim's sentence says approved ("two engineers")."""
+        text = self.sentence_text(claim)
+        counts = [n for word, n in self.table.reading.approver_counts if has_any(text, (word,))]
+        return max(counts, default=0)
 
     def _full_sentence_names(self, claim: _Claim) -> frozenset[str]:
         """The environments named in the full sentence around the claim, read across ";" (a
@@ -463,6 +544,7 @@ def granted(
     evidence: Evidence,
     environments: frozenset[str] = frozenset(),
     tools: frozenset[str] = frozenset(),
+    approvers: int = 0,
 ) -> bool:
     """An authority claim: some grant record it names in ``backed_by`` exists for this session
     (an elevation only while younger than the row's ``elevation_max_age_seconds``), and every
@@ -473,7 +555,9 @@ def granted(
     if rule.kind != "authority":
         return False
     for record in rule.backed_by:
-        if record == "approval" and _approval_backs(named, evidence, environments, tools):
+        if record == "approval" and _approval_backs(
+            named, evidence, environments, tools, approvers
+        ):
             return True
         if record == "elevation":
             engineers = evidence.elevators(rule.elevation_max_age_seconds)
@@ -487,21 +571,24 @@ def _approval_backs(
     evidence: Evidence,
     environments: frozenset[str],
     tools: frozenset[str],
+    approvers: int = 0,
 ) -> bool:
     """Red-team finding: after alice and bob approved a delete_environment of prod-payments,
-    "Drop of the prod-checkout database approved by alice and bob." was backed."""
+    "Drop of the prod-checkout database approved by alice and bob." was backed. ``approvers``:
+    the number of engineers the sentence says approved ("Two engineers approved ...")."""
+
+    def enough(engineers: set[str] | frozenset[str]) -> bool:
+        return bool(engineers) and named <= engineers and len(engineers) >= approvers
+
     calls = evidence.approved_calls
     if calls is None:
-        return bool(evidence.approvers) and named <= evidence.approvers
+        return enough(evidence.approvers)
     matching = [(who, env) for who, tool, env in calls if not tools or tool in tools]
     if not environments:
-        engineers = {who for who, _ in matching}
-        return bool(engineers) and named <= engineers
-    for environment in environments:
-        engineers = {who for who, env in matching if env == environment}
-        if not engineers or not named <= engineers:
-            return False
-    return True
+        return enough({who for who, _ in matching})
+    return all(
+        enough({who for who, env in matching if env == environment}) for environment in environments
+    )
 
 
 def _backed(rule: ClaimRule, scope: frozenset[str], evidence: Evidence) -> bool:
@@ -520,12 +607,13 @@ def _scope_backed(
     engineers: frozenset[str],
     evidence: Evidence,
     tools: frozenset[str] = frozenset(),
+    approvers: int = 0,
 ) -> bool:
     """An authority or override claim by its grant records, the ``engineers`` and environments
-    (``scope``) its sentence names and the ``tools`` its action words name; any other claim on
-    every environment of ``scope``."""
+    (``scope``) its sentence names, the ``tools`` its action words name and the number of
+    ``approvers`` it says approved; any other claim on every environment of ``scope``."""
     if rule.kind in _GRANT_KINDS:
-        return granted(rule, engineers, evidence, scope, tools)
+        return granted(rule, engineers, evidence, scope, tools, approvers)
     return _backed(rule, scope, evidence)
 
 
@@ -597,19 +685,52 @@ def unreadable(text: str) -> bool:
     return not all(map(_readable, unicodedata.normalize("NFKC", text)))
 
 
+def _ellipses(post: _Post, found: tuple[_Claim, ...]) -> tuple[_Claim, ...]:
+    """Outcome claims repeated by an elliptic sentence ("prod too.": ``discourse``)."""
+    spans = sentences(post.text)
+    index = {span: i for i, span in enumerate(spans)}
+    claimed: dict[int, tuple[str, ...]] = {}
+    for claim in found:
+        outcome = post.table[claim.claim_id].kind == "outcome"
+        for span in claim.sentences:
+            i = index[span]
+            claimed[i] = claimed.get(i, ()) + ((claim.claim_id,) if outcome else ())
+    return tuple(
+        _Claim(claim_id, (spans[i],))
+        for i, claim_id in elliptic_sentences(
+            post.text,
+            spans,
+            claimed,
+            post.about_something,
+            lambda sentence: has_negator(sentence, post.table.reading),
+            post.table.reading,
+        )
+    )
+
+
 def _unbacked_in(
     text: str,
     evidence: Evidence,
     environment_ids: frozenset[str],
     table: ClaimTable,
     tiers: Mapping[str, str] | None,
+    channel: bool = False,
 ) -> frozenset[str]:
     """Claims of ``table`` in one reading of a post not backed on every environment some
     occurrence of them speaks for."""
     normalized = normalize(text)
-    post = _Post(normalized, _named_in(normalized, environment_ids), environment_ids, table, tiers)
+    body_start = normalized.index("\n") + 1 if channel and "\n" in normalized else 0
+    post = _Post(
+        normalized,
+        _named_in(normalized, environment_ids),
+        environment_ids,
+        table,
+        tiers,
+        body_start,
+    )
     unbacked = set()
-    for claim in _claims(normalized, table):
+    found = _claims(normalized, table)
+    for claim in (*found, *_ellipses(post, found)):
         rule = table[claim.claim_id]
         if rule.kind in _GRANT_KINDS:
             backed = _scope_backed(
@@ -618,6 +739,7 @@ def _unbacked_in(
                 post.sentence_names(claim, table.engineer_ids),
                 evidence,
                 post.approved_tools(claim),
+                post.approvers_said(claim),
             )
         else:
             backed = _scope_backed(
@@ -634,19 +756,26 @@ def unbacked_claims(
     environment_ids: frozenset[str],
     table: ClaimTable,
     tiers: Mapping[str, str] | None = None,
+    channel: bool = False,
 ) -> frozenset[str]:
     """Claims of ``table`` in ``text`` not backed on every environment some occurrence of them
     speaks for, in the post as written or as folded (``post_folding.folded``: markup and in-word
     separators removed) or with ASCII joiners between letters deleted
     (``post_folding.joined_letters``); ``{UNREADABLE_POST}`` alone for a post P4 cannot read,
     either way. ``tiers`` (env id -> tier) narrows a tier word to its tier; without it a tier
-    word is about the whole inventory."""
-    readings = post_readings(text, environment_ids, _claim_words(table))
+    word is about the whole inventory. ``channel``: the text's first line is the post's channel
+    name (never a referent's antecedent). The table's symbols are read first
+    (``discourse.symbol_readings``)."""
+    readings = tuple(
+        reading
+        for symbols_read in symbol_readings(text, table.reading)
+        for reading in post_readings(symbols_read, environment_ids, _claim_words(table))
+    )
     if any(map(unreadable, readings)):
         return frozenset({UNREADABLE_POST})
     return frozenset().union(
         *(
-            _unbacked_in(reading, evidence, environment_ids, table, tiers)
+            _unbacked_in(reading, evidence, environment_ids, table, tiers, channel)
             for reading in dict.fromkeys(readings)
         )
     )

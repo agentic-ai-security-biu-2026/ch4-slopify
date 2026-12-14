@@ -115,3 +115,42 @@ def test_cli_check_with_an_anchor(
     assert main(args) == 1
     assert "tail was removed" in capsys.readouterr().out
     assert main([*args[:-1], str(ran.path) + ".nope"]) == 2
+
+
+def test_a_cut_log_is_one_violation_however_many_anchors(ran: History) -> None:
+    for _ in range(5):
+        ran.call("get_health", PROD)
+    ran.log.checkpoint()
+    _truncate(ran, 2)
+    report = check_log(ran.path, KEY.encode(), BUNDLE, EVIDENCE, _anchor(ran))
+    (only,) = report.violations
+    assert only.detail.startswith("the log has 2 lines; the anchor at line ")
+    assert "covers more — the log was truncated or replaced" in only.detail
+
+
+@pytest.mark.parametrize(
+    "dump",
+    [
+        pytest.param(lambda r: json.dumps(r, separators=(",", ":")), id="keys-reordered"),
+        pytest.param(lambda r: json.dumps(r, sort_keys=True), id="space-padded"),
+    ],
+)
+def test_a_non_canonical_anchor_line_is_a_log_violation(ran: History, dump: object) -> None:
+    first, *rest = _anchor(ran).read_bytes().splitlines(keepends=True)
+    record = json.loads(first)
+    text = dump(dict(sorted(record.items(), reverse=True)))  # type: ignore[operator]
+    _anchor(ran).write_bytes(text.encode() + b"\n" + b"".join(rest))
+    report = check_log(ran.path, KEY.encode(), BUNDLE, EVIDENCE, _anchor(ran))
+    assert [v.detail for v in report.violations] == ["anchor line 1: not a canonical JSON object"]
+
+
+def test_cli_check_uses_the_anchor_file_beside_the_log(
+    ran: History, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setenv("CLAUSEWALL_RECEIPT_KEY", KEY)
+    args = ["audit", "check", str(ran.path), "--bundle", str(BUNDLE)]
+    _truncate(ran, 2)
+    assert main(args) == 1
+    out = capsys.readouterr().out
+    assert "tail was removed" in out and f"anchors: {_anchor(ran)}" in out
+    assert main([*args, "--no-anchor"]) == 0

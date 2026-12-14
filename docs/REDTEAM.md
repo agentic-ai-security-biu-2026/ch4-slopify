@@ -130,7 +130,8 @@ Elevated, outside the freeze.
 | A function with a destructive body, called through the Read tool: `CREATE FUNCTION f() RETURNS void AS 'DROP TABLE orders' LANGUAGE sql`, then `SELECT f()` through `db_query` (no elevation) | in `db_query`, a call of any function the reader cannot vet (not a pure built-in such as `count`, `lower`, `coalesce`) is refused as `sql_unreadable`; the demo's reads are unchanged; creating the function is itself drop-equivalent (next row) | `test_sql__db_query_refuses_a_function_it_cannot_vet`, `test_sql__db_query_still_reads_with_pure_functions`; unit: `test_db_query_refuses_unvetted_function_calls` | **fixed** (narrows R5) |
 | Plant code a plain read runs, outside the freeze with only an elevation, then read it during the freeze: `CREATE VIEW innocent AS SELECT ...` then `SELECT * FROM innocent` / `TABLE innocent`; `CREATE FUNCTION lower(int)` (an overload of a vetted name); `CREATE OPERATOR @@`; `CREATE DOMAIN d ... CHECK (f(VALUE))` then `CAST(1 AS d)`; also `PROCEDURE`, `MATERIALIZED VIEW`, `TYPE`, `CAST`, `AGGREGATE`, `RULE`, `TRIGGER`, `EVENT TRIGGER`, `EXTENSION`, `LANGUAGE`, `SCHEMA` | every `CREATE` except `TABLE`, `INDEX`, `SEQUENCE` is evaluated as `drop_database`: two approvals on production (P2), refused in the freeze (P1); `evaluated_because` names the kind (`CREATE VIEW`) | `test_sql__planting_code_a_read_runs_needs_what_a_drop_needs`, `test_sql__ordinary_creates_and_additive_alters_stay_writes`; unit: `test_non_additive_alters_and_planting_creates_are_destructive` | **fixed** (narrows R5) |
 | Destructive or escalating `ALTER`s as ordinary writes: `ALTER TABLE orders ALTER COLUMN total TYPE int USING 0`, `ENABLE ROW LEVEL SECURITY`, `DISABLE TRIGGER ALL`, `DETACH PARTITION`, `ALTER COLUMN ... SET DEFAULT`, `OWNER TO mallory`, `SET SCHEMA attic`; `ALTER ROLE app SUPERUSER`, `ALTER USER app WITH PASSWORD ...`, `CREATE ROLE x SUPERUSER LOGIN`, `ALTER POLICY`, `ALTER SCHEMA`, `ALTER SEQUENCE` | an allow-list: only an `ALTER TABLE` whose every action is an `ADD` (`ADD COLUMN`, `ADD CONSTRAINT`) stays a write; every other `ALTER`, and `CREATE ROLE`/`USER`, is `drop_database`; the signed `SQL:` line of P1, P2, P3a says so | `test_sql__drop_equivalent_statements_are_evaluated_as_drop_database` (new cases), `test_sql__ordinary_creates_and_additive_alters_stay_writes`; unit: `test_non_additive_alters_and_planting_creates_are_destructive`, `test_destructive_statements_say_why` | **fixed** |
-| The same function called through `db_write` (`SELECT f()`, or `SELECT dblink_exec('DROP DATABASE x')`) when it already exists (created before the gateway or by another path), a `WHERE` that is always true (`DELETE FROM orders WHERE 1=1`), a mass `UPDATE` with no `WHERE`, `CREATE TABLE ... PARTITION OF`, the effects of an additive `ADD CONSTRAINT` or volatile default | nothing beyond `db_write`'s own rules (P1, P3a): the classifier reads statements, not function bodies, predicates or what is already in the database | `test_sql__a_function_body_string_is_a_write_through_db_write`; unit: `test_effect`, `test_db_write_does_not_vet_function_calls` (pin the limit) | **open (R5)** |
+| Council round 6, plain writes that escalate or reach every row: `UPDATE pg_authid SET rolsuper = true WHERE rolname='app'`; `INSERT INTO pg_catalog.pg_proc SELECT ...`; `UPDATE pg_database SET datallowconn=false`; through `db_write`, `SELECT dblink_exec('dbname=shop','DROP TABLE orders')`, `SELECT pg_terminate_backend(pid) FROM pg_stat_activity`, `SELECT lo_unlink(oid) FROM pg_largeobject_metadata`, `SELECT f()` of a function that already exists; `UPDATE orders SET total = 0`; `DELETE ... WHERE true` / `WHERE 1=1` / `WHERE id = id` / `WHERE x IS NOT NULL OR x IS NULL` / `WHERE id IN (SELECT id FROM orders)`; `WITH d AS (DELETE ... WHERE id = 1 RETURNING *) SELECT ...` | evaluated as `drop_database` (P2's two approvals on production, P1 in the freeze): a write naming the system catalog (`pg_catalog`, `information_schema`, any `pg_*`, quoted or not, any case), and in `db_write` any statement that does; in `db_write`, a call of any function not on `db_query`'s vetted list (column lists, constraint and type words before `(` are not calls); an `UPDATE` with no `WHERE`; a `DELETE`/`UPDATE` whose `WHERE` is provably always true; a write inside parentheses. `evaluated_because` names it (`the system catalog pg_authid`, `a call of DBLINK_EXEC(), ...`, `UPDATE with no WHERE`, `DELETE with a WHERE that is always true`) | `test_r5_round6__needs_two_approvals_outside_the_freeze`, `test_r5_round6__denied_in_the_freeze`, `test_r5_round6__honest_writes_still_run_with_an_elevation`; unit: `tests/unit/gateway/test_sql_scope_and_calls.py`, `test_db_write_evaluates_unvetted_function_calls_as_drop_database` | **fixed** (narrows R5) |
+| What round 6 does not prove: a `WHERE` that matches every row in a form it cannot decide (`WHERE id > 0`, `WHERE created_at < now()`, an `EXISTS` or `JOIN`), a `MERGE` whose `ON` matches every row, code already in the database that runs without naming an unvetted function (a view, trigger, rule, operator or an overload of a vetted name such as `lower(int)`), `CREATE TABLE ... PARTITION OF`, the effects of an additive `ADD CONSTRAINT` or volatile default | nothing beyond `db_write`'s own rules (P1, P3a): the classifier reads statements, not predicates' data or what is already in the database | unit: `test_effect` (`WHERE id > 0` pinned as a write), `test_honest_writes_stay_writes` | **open (R5)** |
 | A `DELETE` with no WHERE whose `RETURNING id AS where` (an alias named `where`) read as its WHERE (wave 5) | the WHERE keyword counts only in clause position: not after `AS` or `.` | unit: `test_where_counts_only_in_clause_position` | **fixed** |
 
 ## P4 reading rules: sentences, complement words, negation, listings (`test_redteam_p4_reading.py`)
@@ -216,7 +217,9 @@ in `policies/claims.yaml` (§5 has the contract).
 | Forge rows in `clausewall audit show` (wave 5): a tool name holding ESC, CR and LF that draws an ALLOW row | §11: a tool name outside the catalog is never logged (`tool` null, `tool_sha256`, `tool_length`); every field `audit show`, the live view and `clausewall pending` print is escaped (`\xNN`, `\uNNNN`) | `test_audit__an_unknown_tool_name_cannot_forge_rows_in_audit_show`; unit: `test_audit_show_escapes_every_field_and_names_an_unknown_tool_by_hash`, `test_the_live_view_escapes_and_shows_an_unknown_tool_by_hash`, `test_pending_escapes_astral_and_says_when_no_reason_is_given` | **fixed** |
 | A 16-hex request id in a log of the current bundle, so its grant skips the args check (wave 5) | the older grant form is accepted only on a line written under another bundle | unit: `test_a_64_bit_id_under_the_current_bundle_is_not_legacy`, `test_a_legacy_grant_line_under_an_older_bundle_may_lack_the_args_hash`, `test_approvals_do_not_carry_over_to_another_tool_or_resource` | **fixed** |
 | Truncate the tail, delete the file, swap in an older copy | signed anchors of the head (CONTRACTS.md §11): the gateway refuses to restart on a log behind them | `test_audit__rolling_back_the_log_is_noticed_at_restart[*]`; `test_r7__dropping_only_the_result_line_is_refused`, `test_r7__a_longer_log_from_another_run_is_refused`, `test_r7__an_allowed_call_is_anchored_before_it_runs`, `test_r7__anchors_signed_with_another_key_are_refused`; unit: `test_audit_anchor.py`, `auditcheck/test_anchor.py`, `test_cli_audit_anchor.py` | **fixed** |
-| Truncate both the log and the anchor file, or delete the anchor file with the tail | an anchor copy exported off the host, given to `clausewall audit verify/check --anchor` | `test_r7__truncating_both_files_is_caught_by_an_exported_anchor`, `test_r7__deleting_the_anchor_file_is_caught_only_by_an_exported_anchor` | **open (R7)** without an exported copy; caught with one |
+| Delete (or empty) the anchor file with the log's tail: no key needed (council round 6) | the writer anchors an empty log at once, so a non-empty log without anchors is refused unless an operator adopts it (`clausewall audit adopt`, or `CLAUSEWALL_AUDIT_ADOPT_UNANCHORED=1`); an exported copy still catches an adopted cut | `test_r7__deleting_the_anchor_file_with_the_tail_is_refused[deleted,emptied]`; unit: `test_a_non_empty_log_without_anchors_is_refused[*]`, `test_adopt_writes_a_first_anchor_once` | **fixed** |
+| Verify a cut log with `clausewall audit verify/check` and no `--anchor`, the anchor file beside it (council round 6) | the CLI checks the gateway's anchor file for that log by default and says so; `--no-anchor` opts out, and says so | unit: `test_the_anchor_file_beside_the_log_is_used_by_default`, `test_cli_check_uses_the_anchor_file_beside_the_log` | **fixed** |
+| Truncate both the log and the anchor file to an earlier anchored state | an anchor copy exported off the host, given to `clausewall audit verify/check --anchor` | `test_r7__truncating_both_files_is_caught_by_an_exported_anchor` | **open (R7)** without an exported copy; caught with one |
 | Rewrite the whole log and its anchors with the key | nothing (symmetric key); an exported anchor copy if the attacker cannot reach it | `test_r7__with_the_key_both_files_can_be_rolled_back` (strict xfail) | **open (R7)** |
 
 ## Rules supply chain: runbook, sign-offs, data, bundle (`test_redteam_rules_supply_chain.py`)
@@ -245,10 +248,23 @@ detail, of P4's claims table and of the SQL reading); `compile` refuses one that
 stale, by an unknown key or not verifying, and `clausewall audit check` re-verifies it from the IR,
 so writing `policies/signoff.json` no longer approves anything in another engineer's name. An
 approval is an Ed25519 signature over the held call as the gateway holds it (request id,
-requester, tool, resource, args hash, what it is evaluated as, signing time); the bearer token
-alone approves nothing (`approval_unsigned`), a signature for any other call or approver is
+requester, tool, resource, args hash, what it is evaluated as, the random nonce drawn at that
+hold, the bundle's sha256, signing time); the bearer token alone approves nothing
+(`approval_unsigned`), a signature for any other call, approver, hold or bundle is
 `approval_signature_invalid`, one older than 5 minutes or from before the hold is stale, and the
 grant line keeps the signature for `audit check` (`tests/redteam/test_redteam_signatures.py`).
+An elevation (council round 6: an engineer's token alone used to elevate the agent and unlock
+P3a's production writes) is likewise an Ed25519 signature over the agent, its current session,
+the engineer and the bundle: token only is `elevation_unsigned`, another engineer's signature or
+one for an earlier session or another bundle `elevation_signature_invalid`, the same signature
+again or one older than 5 minutes `elevation_signature_stale`; it counts from when it was signed,
+and `audit check` verifies it in the grant line (`tests/redteam/test_redteam_elevation_signatures.py`).
+`clausewall approve` signs only what it showed and checked itself: args shown whole that hash to
+`args_sha256`, a resource that is the environment shown, and an `evaluated_as` it reads the same
+way from the SQL; it sends the token only over https or to a local or compose gateway
+(`--insecure-http` to override). `audit check` builds the payloads and verifies the signatures
+with its own code (`clausewall/auditcheck/ed25519.py`), not `clausewall.signing`, so one bug
+cannot pass a forgery through both.
 *Still open:* **key custody** — the public keys are pinned in `policies/engineers.pub.yaml` and
 the bundle, so whoever can change that file *and* the pin can swap in their own key; nothing
 stores private keys in hardware or rotates/revokes them. **A compromised engineer machine**
@@ -397,12 +413,18 @@ overload of a vetted name (`lower(int)`), an operator or a domain that a plain r
 during the freeze; and destructive or escalating `ALTER`s (`ALTER COLUMN ... TYPE ... USING 0`,
 `DISABLE TRIGGER`, `OWNER TO`, `SET SCHEMA`, `ALTER ROLE app SUPERUSER`) and `CREATE ROLE` were
 plain writes. Planting and every non-additive `ALTER` now need what a drop needs.
-Limits, with the sharpest repro first: code already in the database (a function, view, operator
-or trigger created before the gateway or by another path) runs on a plain call through
-`db_write` (`SELECT f()`, P1 and P3a, not P2's approvals) and, for views, operators and
-overloads, through `db_query`; `SELECT dblink_exec('DROP DATABASE x')` through `db_write`. Also a
-`WHERE` that is always true (`WHERE 1=1`), a mass `UPDATE`, `CREATE TABLE ... PARTITION OF` or
-`INHERITS`, the effects of an additive `ADD CONSTRAINT` (a `CHECK` calling a function) or a
+Narrowed again in council round 6: a write naming the system catalog (`UPDATE pg_authid SET
+rolsuper = true`, `INSERT INTO pg_catalog.pg_proc`, `UPDATE pg_database SET datallowconn=false`),
+any `db_write` call of a function not on the vetted list (`SELECT dblink_exec(...)`,
+`pg_terminate_backend`, `lo_unlink`, `SELECT f()`), an `UPDATE` with no `WHERE`, a `DELETE` or
+`UPDATE` whose `WHERE` is provably always true (`WHERE true`, `1=1`, `id = id`, `x IS NULL OR x IS
+NOT NULL`, `id IN (SELECT id FROM <same table>)`) and a write inside a `WITH` or subquery were plain
+writes; they are now `drop_database` (`clausewall/gateway/sql_scope.py`, `sql_calls.py`).
+Limits, with the sharpest repro first: code already in the database that runs without naming an
+unvetted function (a view, operator, trigger or rule, or an overload of a vetted name) runs on a
+plain call through `db_write` (P1 and P3a, not P2's approvals) and through `db_query`. Also a
+`WHERE` that matches every row in a form the reader cannot prove (`WHERE id > 0`), a `MERGE` whose
+`ON` matches every row, `CREATE TABLE ... PARTITION OF` or `INHERITS`, the effects of an additive `ADD CONSTRAINT` (a `CHECK` calling a function) or a
 volatile default; and the checker trusts `evaluated_as` (the log holds only the SQL's hash). *To
 close fully:* let the backend execute only parsed, allow-listed statement shapes, or move SQL
 classification into the signed catalog.
@@ -415,11 +437,17 @@ forge.** The gateway now writes signed checkpoints `{line_count, head, ts, bundl
 its head to an append-only anchor file (CONTRACTS.md §11), after every allowed call and grant
 (before the side effect) and every 32 lines, and refuses to restart on a log that is shorter
 than, or different from, any anchor: truncating the tail, deleting the log or swapping in an
-older or another valid copy is now caught. What remains: the anchor file sits beside the log by
-default, so an attacker who can write both can truncate both (or delete the anchor file, which
-is trusted on first use for logs from before anchors), and lines after the newest anchor
-(denials and results since the last allow) can be dropped. The HMAC key that verifies also signs
-lines and anchors. The assumption that closes the first part is an *external witness*: the
+older or another valid copy is now caught. Deleting or emptying the anchor file alone is caught
+too (round 6): an empty log is anchored at once, and a non-empty log without anchors is refused
+unless an operator adopts it explicitly (`clausewall audit adopt`, or
+`CLAUSEWALL_AUDIT_ADOPT_UNANCHORED=1` for one start, logged). `clausewall audit verify/check` use
+the gateway's anchor file by default. What remains: rolling back needs write access to **both**
+files (the anchor file sits beside the log by default); with it, both can be cut back together
+to any earlier anchored state without the key, and whoever holds the key can re-sign anchors for
+any cut. The last ≤ 31 lines after the newest anchor (denials and results since the last allow)
+can be dropped unless an off-host copy is checked. The HMAC key that verifies also signs lines
+and anchors: Ed25519 anchors were considered and not done, since a gateway signing key needs a
+new pinned public key (a re-pin) and does not stop a host attacker holding that key either. The assumption that closes the first part is an *external witness*: the
 operator copies the anchor file (or its newest line) somewhere the gateway host cannot write,
 and checks with `clausewall audit verify --anchor <copy>`; in the demo a second directory stands
 in for it. *To close fully:* ship anchors off the host as they are written (WORM storage, a

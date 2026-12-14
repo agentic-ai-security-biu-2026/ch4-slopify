@@ -38,6 +38,8 @@ from clausewall.claim_table import ClaimTable, ClaimTableError, load_claim_table
 from clausewall.compiler.ambiguity import Refusal
 from clausewall.compiler.backtranslate import (
     CLAIMS_EVIDENCE,
+    STALE,
+    STALE_STORED,
     BackTranslation,
     back_translation_parts,
     signoff_problem,
@@ -263,6 +265,14 @@ def _problem(rule: AnyRule, inputs: Inputs, statement: str) -> str | None:
     )
     signoff = rule.signoff  # approved whenever ``problem`` is None; isinstance narrows it
     if (
+        problem == STALE
+        and isinstance(signoff, Signoff)
+        and signoff.statement_sha256 == statement_sha256(statement)
+    ):
+        # the signed statement is today's, so the rule compiles to what was signed: only the
+        # stored back-translation can have changed
+        problem = STALE_STORED
+    if (
         problem is None
         and isinstance(signoff, Signoff)
         and signoff.signed_by not in inputs.inventory.engineers
@@ -449,8 +459,11 @@ def check_bundle(
     )
 
 
-def compile_preview(root: Path, runbook: Path, policies_dir: Path, clause_id: str) -> RuleResult:
-    """One clause as the build sees it today: text, statement and sign-off problem."""
+def compile_preview(
+    root: Path, runbook: Path, policies_dir: Path, clause_id: str
+) -> tuple[Clause, RuleResult]:
+    """One clause as the build sees it today: the clause as written, and its text, statement
+    and sign-off problem."""
     inputs = load_inputs(root, runbook, policies_dir)
     clause = next((c for c in inputs.clauses if c.id == clause_id), None)
     if clause is None:
@@ -458,7 +471,7 @@ def compile_preview(root: Path, runbook: Path, policies_dir: Path, clause_id: st
     rule = parse(inputs, clause)
     if isinstance(rule, Refusal):
         raise BuildError(f"clause {clause_id} does not parse:\n{rule.render()}")
-    return _result(rule, load_signoffs(policies_dir / STORE_NAME), inputs)
+    return clause, _result(rule, load_signoffs(policies_dir / STORE_NAME), inputs)
 
 
 @dataclass(frozen=True)

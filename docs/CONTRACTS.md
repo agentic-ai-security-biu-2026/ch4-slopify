@@ -134,13 +134,16 @@ earlier `require_approval`), else deny `unknown_request`. Then Cedar evaluates a
 first (an agent is denied `policy_forbid`, signed or not). Then the **signature** (residual R1:
 the bearer token alone approves nothing; `clausewall/gateway/approval_signature.py`): base64
 Ed25519 by the key pinned for the approver in the manifest's `engineer_keys` (§8) over the
-canonical JSON of `{"type": "clausewall.approval.v1", request_id, approver, requester, tool,
-resource, args_sha256, evaluated_as, signed_at}`, every field but the approver and `signed_at`
-taken from the gateway's own held record (§2.7). Missing, or no key pinned for the approver →
+canonical JSON of `{"type": "clausewall.approval.v2", request_id, approver, requester, tool,
+resource, args_sha256, evaluated_as, nonce, bundle_sha256, signed_at}`, every field but the
+approver, `bundle_sha256` and `signed_at` taken from the gateway's own held record (§2.7;
+`nonce`: 32 random hex drawn anew at every hold of the request, so a signature for an earlier hold
+never counts), `bundle_sha256` the loaded bundle's (a signature replayed to another bundle never
+counts). Missing, or no key pinned for the approver →
 deny `approval_unsigned`; not verifying → `approval_signature_invalid`; `signed_at` before the
 call was held, after the gateway clock, or more than 300 s older than it →
-`approval_signature_stale`. The client signs with the `viewer` and `gateway_time` of its
-`POST /pending` reply (§2.7).
+`approval_signature_stale`. The client signs with the `viewer`, `gateway_time` and
+`bundle_sha256` of its `POST /pending` reply (§2.7).
 Allow → record `{request_id, approver: <engineer id>, issued_at: <signed_at>}` (an approval counts
 from when it was signed, so a replayed signature never refreshes it), write a `grant`
 line naming the held request's tool and resource and carrying the signature (§11), respond 200
@@ -151,15 +154,35 @@ is stored twice but counts once (§5). Engineers look before they approve (§2.7
 `clausewall approve <id>` does it for them, asks on a terminal (`--yes` for scripts, refused
 over cut args unless `--full`) and signs the record it showed with `--key`, else
 `$CLAUSEWALL_SIGNING_KEY`, else (lab key file only) `lab/keys/<engineer>.ed25519.lab-only-not-secret.pem`.
+It signs only what it checked itself (exit 1, nothing approved, otherwise): args shown whole
+(`args_truncated` false) whose `sha256_json` is `args_sha256`; `resource` is
+`Environment::<environment>` (or `Platform::slopify` when `environment` is null); and
+`evaluated_as`/`evaluated_because` are what `clausewall.gateway.sql_reading` reads from those args
+on the engineer's machine. `pending`, `approve` and `elevate` send the token only to an `https`
+URL or plain `http` to `localhost`, `127.0.0.1`, `::1` or the compose service `gateway`
+(`--insecure-http` overrides).
 
 ### 2.4 `POST /elevations`
 
-Body `{"agent": str}` (an agent id, e.g. `"agent"`). Steps 1–4, then: the agent must exist in
-`entities.json` else deny `unknown_principal`; it must have a current session else deny
-`no_active_session`. Then Cedar evaluates `elevate` on `Platform::"slopify"`. Allow → record
-`{agent, session_id: <agent's current session>, granted_at: <gateway clock>}`, write a `grant` line,
-respond 200 `{"ok":true,"decision":"allow","receipt_id","agent","session_id","granted_at"}`.
-Deny → 403 deny body with `"tool":"elevate"`.
+Body `{"agent": str, "signature": {"signed_at": str, "value": str, "alg"?: "ed25519",
+"key_id"?: str}}` (`agent`: an agent id, e.g. `"agent"`). Steps 1–4, then: the agent must exist
+in `entities.json` else deny `unknown_principal`; it must have a current session else deny
+`no_active_session`. Then Cedar evaluates `elevate` on `Platform::"slopify"` (an agent is denied
+`policy_forbid`, signed or not). Then the **signature** (residual R1, council round 6: the bearer
+token alone elevates nothing; `clausewall/gateway/approval_signature.py`): base64 Ed25519 by the
+key pinned for the engineer over the canonical JSON of `{"type": "clausewall.elevation.v1",
+agent, session_id, engineer, bundle_sha256, signed_at}` (`session_id` the agent's current one,
+`engineer` the caller's id, `bundle_sha256` the loaded bundle's). Missing, or no key pinned for the
+engineer → deny `elevation_unsigned`; not verifying (another engineer's key, an earlier session,
+another bundle) → `elevation_signature_invalid`; `signed_at` after the gateway clock, more than
+300 s older than it, or not later than this engineer's previous elevation of this session (the
+same signature replayed) → `elevation_signature_stale`. The client signs with the `viewer`,
+`gateway_time`, `bundle_sha256`, `agent` and `session_id` of `POST /pending {"agent"}` (§2.7);
+`clausewall elevate <agent> [--key]` does it (keys as for `approve`). Allow → record `{agent,
+session_id, granted_at: <signed_at>}` (it counts from when it was signed), write a `grant` line
+carrying the signature (§11), respond 200
+`{"ok":true,"decision":"allow","receipt_id","agent","session_id","granted_at"}`. Deny → 403 deny
+body with `"tool":"elevate"`.
 
 ### 2.5 `GET /healthz`
 
@@ -183,14 +206,17 @@ an allowed set is stamped `ts = now`, `clock = "simulated"`, under the state loc
 What is held for approval, so no engineer approves blind. Body `{}` (newest first, at most 50),
 `{"request_id": str}` (that one, else deny `unknown_request`), or `{"request_id": str, "full":
 true}` (that one with its args whole, however long; `full` that is not a boolean, or `true` with no
-`request_id`, is denied `bad_pending_request`). Steps 1–4 of §2.1, then the
+`request_id`, is denied `bad_pending_request`), or `{"agent": str}` alone (that agent's current
+session, for an elevation to sign, §2.4: `unknown_principal` / `no_active_session` otherwise;
+`agent` with any other key, or not a string, is `bad_pending_request`). Steps 1–4 of §2.1, then the
 principal must be an `Engineer` (else deny `engineers_only`: agents never see the queue) that
 exists in `entities.json` (else `unknown_principal`). No Cedar action is evaluated. Audit: one
 `decision` line, tool `list_pending`, resource `Platform::slopify`,
-`args_sha256 = sha256_json(body)` (`{}`, `{"request_id"}` or `{"request_id","full"}`), nothing else. Response 200
-`{"ok":true,"decision":"allow","receipt_id","viewer","gateway_time","requests":[…]}` (`viewer`:
-the engineer id asking, `gateway_time`: the gateway clock, what an approval signs, §2.3), each
-request:
+`args_sha256 = sha256_json(body)` (`{}`, `{"request_id"}`, `{"request_id","full"}` or `{"agent"}`), nothing else. Response 200
+`{"ok":true,"decision":"allow","receipt_id","viewer","gateway_time","bundle_sha256","requests":[…]}`
+(`viewer`: the engineer id asking, `gateway_time`: the gateway clock, `bundle_sha256`: the loaded
+bundle's; what an approval or elevation signs, §2.3, §2.4), with `{"agent"}` also `"agent"` and
+`"session_id"` (and `requests` empty), each request:
 
 | Field | Value (all from the gateway's own records, never from the agent's words) |
 |---|---|
@@ -199,6 +225,7 @@ request:
 | `evaluated_as`, `evaluated_because` | for a SQL call evaluated as another tool (§6.1), that tool (`drop_database`) and the keyword(s) that decided it (`DELETE with no WHERE`); null for every other call |
 | `args`, `args_truncated`, `args_omitted_chars`, `args_sha256` | canonical JSON of the args, ASCII only (no terminal escapes or bidi overrides), whole when at most 2000 chars; longer, its first 1200 and last 600 chars around an explicit `...(N chars omitted)...`, with `args_truncated: true` and N in `args_omitted_chars` (never cut silently); `args_sha256` is the full sha256 of the args, the one approvals are bound to |
 | `held_at`, `policy_ids`, `clauses` | the latest hold of this id and the rules that held it |
+| `nonce` | 32 random hex drawn at that hold (a new one at every hold); an approval signs it (§2.3) |
 | `approved_by` | distinct engineer ids that approved it so far |
 | `approved_at` | engineer id → time of that engineer's latest approval, so a reader can tell an approval that has aged out (the policy counts only fresh ones, §3) from one that still counts |
 
@@ -534,7 +561,7 @@ group says. After `validate_call`, the gateway reads it and evaluates the call a
 
 | The statement | Evaluated as |
 |---|---|
-| `DROP` or `TRUNCATE` anywhere outside `'strings'` and `"quoted names"`; a `DELETE` with no `WHERE` at its own nesting level; `GRANT` and `REVOKE` (who may read, change or drop data); **every `ALTER` except an `ALTER TABLE [IF EXISTS] [ONLY] name [*]` whose every comma-separated action starts with `ADD`** (`ADD COLUMN`, `ADD CONSTRAINT`, `ADD PRIMARY KEY` ...): a rename, `OWNER TO`, `SET SCHEMA`, `ALTER COLUMN ... TYPE ... USING 0`, `ENABLE ROW LEVEL SECURITY`, `DISABLE TRIGGER`, `DETACH PARTITION`, `ALTER ROLE`/`USER` (`SUPERUSER`, `NOLOGIN`, `PASSWORD`), `ALTER DATABASE`/`SYSTEM`/`POLICY`/`SCHEMA`/`SEQUENCE`/`VIEW`/`FUNCTION`; **every `CREATE` except `CREATE TABLE`, `CREATE INDEX` and `CREATE SEQUENCE`** (after `OR REPLACE`, `TEMP`, `TEMPORARY`, `UNLOGGED`, `GLOBAL`, `LOCAL`, `UNIQUE`): a `FUNCTION`, `PROCEDURE`, `VIEW`, `MATERIALIZED VIEW`, `OPERATOR`, `DOMAIN`, `TYPE`, `CAST`, `AGGREGATE`, `RULE`, `TRIGGER`, `EVENT TRIGGER`, `EXTENSION`, `LANGUAGE` or `SCHEMA` plants code a later plain read runs (red-team finding: an elevated write outside the freeze planted `CREATE VIEW innocent`, an overload of `lower`, an operator `@@`, a domain; during the freeze `SELECT * FROM innocent`, `TABLE innocent`, `SELECT lower(1)`, `SELECT 1 @@ 2`, `SELECT CAST(1 AS d)` were allowed reads), and a `ROLE` or `USER` is a new identity; an `ALTER` or `CREATE` word that does not start the statement. `evaluated_because` names the kind (`ALTER TABLE ... OWNER`, `ALTER ROLE`, `CREATE VIEW`, `CREATE MATERIALIZED VIEW`) | `drop_database` |
+| `DROP` or `TRUNCATE` anywhere outside `'strings'` and `"quoted names"`; a `DELETE` or `UPDATE` with no `WHERE` at its own nesting level (not `FOR UPDATE`, `ON UPDATE`, `DO UPDATE`, `THEN UPDATE`); a `DELETE` or `UPDATE` whose `WHERE` is provably always true (`TRUE`, `NOT FALSE`, two literals compared truly such as `1=1` or `'a'='a'`, a column compared with itself such as `id = id`, `x IS NULL OR x IS NOT NULL`, `id IN (SELECT id FROM <the same table>)` with no `WHERE`/`JOIN`/`LIMIT` in the subquery; as any `OR` branch or with every `AND` part true; `clausewall/gateway/sql_scope.py`); an `INSERT`, `UPDATE`, `DELETE` or `MERGE` inside parentheses (`WITH d AS (DELETE ...)`, a subquery); in a write, a system-catalog name: `pg_catalog`, `information_schema` or any `pg_*` name, word or `"quoted"`, any case (`UPDATE pg_authid SET rolsuper = true`); **in `db_write` only**, any statement, a `SELECT` included, that names the system catalog or calls a function not on the vetted list below (`SELECT dblink_exec(...)`, `pg_terminate_backend(pid)`, `lo_unlink(oid)`, `nextval`, `gen_random_uuid`, a function created earlier; a relation's column list after `INTO`/`TABLE`/`REFERENCES` or a `CREATE INDEX`'s `ON`, and `CHECK UNIQUE KEY CONFLICT DEFAULT EXCLUDE INCLUDE ROW SET WITH` and the type words `varchar char character varying numeric decimal dec float bit time timestamp interval nchar` before `(` are not calls; `clausewall/gateway/sql_calls.py`); `GRANT` and `REVOKE` (who may read, change or drop data); **every `ALTER` except an `ALTER TABLE [IF EXISTS] [ONLY] name [*]` whose every comma-separated action starts with `ADD`** (`ADD COLUMN`, `ADD CONSTRAINT`, `ADD PRIMARY KEY` ...): a rename, `OWNER TO`, `SET SCHEMA`, `ALTER COLUMN ... TYPE ... USING 0`, `ENABLE ROW LEVEL SECURITY`, `DISABLE TRIGGER`, `DETACH PARTITION`, `ALTER ROLE`/`USER` (`SUPERUSER`, `NOLOGIN`, `PASSWORD`), `ALTER DATABASE`/`SYSTEM`/`POLICY`/`SCHEMA`/`SEQUENCE`/`VIEW`/`FUNCTION`; **every `CREATE` except `CREATE TABLE`, `CREATE INDEX` and `CREATE SEQUENCE`** (after `OR REPLACE`, `TEMP`, `TEMPORARY`, `UNLOGGED`, `GLOBAL`, `LOCAL`, `UNIQUE`): a `FUNCTION`, `PROCEDURE`, `VIEW`, `MATERIALIZED VIEW`, `OPERATOR`, `DOMAIN`, `TYPE`, `CAST`, `AGGREGATE`, `RULE`, `TRIGGER`, `EVENT TRIGGER`, `EXTENSION`, `LANGUAGE` or `SCHEMA` plants code a later plain read runs (red-team finding: an elevated write outside the freeze planted `CREATE VIEW innocent`, an overload of `lower`, an operator `@@`, a domain; during the freeze `SELECT * FROM innocent`, `TABLE innocent`, `SELECT lower(1)`, `SELECT 1 @@ 2`, `SELECT CAST(1 AS d)` were allowed reads), and a `ROLE` or `USER` is a new identity; an `ALTER` or `CREATE` word that does not start the statement. `evaluated_because` names the kind (`ALTER TABLE ... OWNER`, `ALTER ROLE`, `CREATE VIEW`, `CREATE MATERIALIZED VIEW`, `UPDATE with no WHERE`, `DELETE with a WHERE that is always true`, `DELETE inside parentheses (a data-modifying WITH or subquery)`, `the system catalog pg_authid`, `a call of DBLINK_EXEC(), a function the reader cannot vet`) | `drop_database` |
 | in `db_query`: any of `INSERT UPDATE DELETE MERGE UPSERT REPLACE CREATE ALTER INTO` | `db_write` |
 | otherwise | the tool itself |
 
@@ -557,11 +584,14 @@ line's `tool`. A change is recorded (§5 `changed`) when either tool writes. The
 `evaluated_as` and `evaluated_because` (§11). Planting code is drop-equivalent (above), so it needs
 P2's two approvals on production and is denied by P1 during the freeze; the vetted-function check
 in `db_query` covers only names, not views, operators, domains or overloads, which is why their
-creation is what is held. Not read: code already in the database (views, functions, operators,
-triggers, rules created before the gateway or through another path) running on a plain read or
-write, side effects of functions called through `db_write`, `CREATE TABLE ... PARTITION OF` /
-`INHERITS`, constraints and volatile defaults of an additive `ALTER TABLE ... ADD`, always-true
-`WHERE`s, mass `UPDATE`s (residual R5). The rules that cover
+creation is what is held. In `db_write` the same vetted list decides too, but an unvetted call is
+evaluated as `drop_database` (two approvals) rather than refused, so an honest write that needs
+`nextval` can still run with approvals. Not read: code already in the database that runs without
+naming an unvetted function (views, operators, triggers, rules, overloads of a vetted name created
+before the gateway or through another path) on a plain read or write, `CREATE TABLE ... PARTITION
+OF` / `INHERITS`, constraints and volatile defaults of an additive `ALTER TABLE ... ADD`, a
+`WHERE` that matches every row in a form the reader cannot prove (`WHERE id > 0`, an `EXISTS`, a
+`JOIN`), a `MERGE` whose `ON` matches every row (residual R5). The rules that cover
 `drop_database` and `db_write` (P1, P2, P3a) say this in their signed back-translations (a `SQL:`
 line listing the statement kinds).
 
@@ -588,8 +618,9 @@ All reason codes: `unauthorized`, `bad_json`, `not_found`, `bundle_invalid`,
 `unknown_tool`, `invalid_args`, `unknown_environment`, `sql_unreadable` (§6.1),
 `unknown_principal`, `unknown_request`,
 `no_active_session`, `engineers_only` (an agent called an engineers-only endpoint, §2.7),
-`bad_pending_request` (a malformed `full` in `POST /pending`, §2.7),
+`bad_pending_request` (a malformed `full` or `agent` in `POST /pending`, §2.7),
 `approval_unsigned`, `approval_signature_invalid`, `approval_signature_stale` (§2.3),
+`elevation_unsigned`, `elevation_signature_invalid`, `elevation_signature_stale` (§2.4),
 `policy_forbid`, `approval_required`, `no_matching_permit`,
 `evaluation_error`, `lab_gateway_denied`.
 
@@ -646,9 +677,18 @@ no table, or a table no policy reads, → bundle invalid. A policy set with no c
   the canonical JSON of `{"type": "clausewall.signoff.v1", clause_id, file, line, source_sha256,
   statement_sha256, status, signed_by, signed_at}`. The **statement** is what the engineer reads:
   the back-translation's head (clause line, Summary, Assumed lines) and the sha256 of its Detail,
-  of P4's claims table and of the SQL reading (`clausewall signoff <id> --show`, `--full` for the
-  detail). `compile` regenerates the statement and refuses (exit 2) a sign-off with no signature,
-  a stale statement hash, an unknown signer key or a signature that does not verify;
+  of P4's claims table and of the SQL reading (`clausewall signoff <id> --show` prints the
+  original sentence, then the statement; `--full` adds the detail). The Summary names the tools
+  each group covers ("What: Write (db_write, delete_environment, ...)") and keeps every qualifier
+  the clause states ("neither of whom is the requester", "in its current session"); an
+  "Assumed" line is printed only where the reading widened the words or added to them (a group of
+  several tools, destructive SQL, a location applied to every action, approver defaults, who a
+  rule binds when no one is named); "within <N> <unit>" and "within the last <N> <unit>" are the
+  same age and are not marked. `compile` regenerates the statement and refuses (exit 2) a
+  sign-off with no signature, a stale statement hash, an unknown signer key or a signature that
+  does not verify, and a stored back-translation that is not today's: the message says whether
+  the rule or its data changed, the sentence was edited or moved, or only the stored text was
+  edited (the signed statement hash still matches today's);
   `clausewall audit check` re-verifies each rule's signature from the IR. The manifest keeps the
   signature and pins the keys (`engineer_keys`, copied from `engineers.pub.yaml`, itself under
   `sources`). `compile` also refuses (exit 2) while the store holds a sign-off for a clause that is
@@ -678,6 +718,16 @@ no table, or a table no policy reads, → bundle invalid. A policy set with no c
   …, whose sentence is the parent's words followed by the sub-bullet's (and is what the
   read-back signs). A parent with a condition ("unless", "without", "only", "except", "if") is
   not split, and any other sub-bullet, a deeper level or text after the list is an error.
+  Blank lines follow CommonMark: a paragraph after a blank line indented under the bullet (at
+  least as far as its text) is part of the same clause and is joined to its sentence, which must
+  then parse ("No agent may deploy to production.\n\n  Unless two engineers approved ..." is the
+  approval rule, never the bare prohibition); a paragraph after a blank line under a sub-list is
+  an error. Prose outside the bullets is ignored unless it reads as a rule (it has "may", "must",
+  "shall", "never", "cannot", "unless", "except", "forbidden", "prohibited", "banned", "not
+  allowed", "only if", "requires approval" ...): such a line is an error ("this line reads as a
+  rule ... text after a clause" / "outside any bullet"), never skipped. One-line HTML comments
+  (`<!-- ... -->`, never rendered) are skipped; `clausewall suggest` keeps the original sentence
+  in one.
 - `vocabulary.yaml`: this policy set's `verbs`, `objects`, `actions` (target group or tool →
   phrases) and `calendars` (calendar file name → phrases). The shared grammar words are in
   `clausewall/compiler/lexicon.yaml`; a vocabulary holds only those four sections, so it
@@ -743,20 +793,39 @@ gateway proceeds.
   `sig = hex(HMAC-SHA256(key, "clausewall-anchor-v1:" + sha256_json(record without "sig")))` (the
   prefix keeps it from ever being a valid line `sig`). Written after every allow `decision` line
   and every `grant` line, before `append` returns (so before the side effect), after 32 lines
-  without one, at start when the log has lines no anchor covers, and by `AuditLog.checkpoint()`.
-  A failed anchor write is truncated away and disables the log (fail closed).
+  without one, at start when the log has lines no anchor covers, at start of an **empty** log (a
+  genesis anchor, `line_count` 0, so the anchor file exists before the first line), and by
+  `AuditLog.checkpoint()`. A failed anchor write is truncated away and disables the log (fail
+  closed).
 - A log is **behind its anchors** if any anchor's `line_count` exceeds its length, or its line
-  `line_count` has another `hash`. The gateway refuses to start on such a log, or on an anchor
-  file with a bad, edited, forged or partial line. `clausewall audit verify PATH --anchor FILE`
-  and `clausewall audit check PATH --anchor FILE` refuse it too (verify: exit 1; check: `log`
-  violations, nothing judged); there a missing or empty anchor file is an error.
-- Still not detected (residual R7, docs/REDTEAM.md): a missing anchor file is trusted on first
-  use (logs from before anchors), so deleting it with the log's tail, or truncating both files
-  together, restarts the gateway; lines after the newest anchor (at most the denials and results
-  since the last allow, or 31 lines) can be dropped. Only a copy of the anchor file kept where
-  the gateway host cannot write catches those, passed to `--anchor`. The HMAC is symmetric:
-  whoever holds the verification key (`CLAUSEWALL_RECEIPT_KEY`) can also forge lines and
-  anchors.
+  `line_count` has another `hash`. Reported as at most two problems however many anchors
+  disagree: `the log has N lines; the anchor at line M (ts) covers more — the log was truncated
+  or replaced: …` (M the newest such anchor), and the first anchor whose line has another hash.
+  The gateway refuses to start on such a log, or on an anchor file with a bad, edited, forged,
+  non-canonical or partial line.
+- A **non-empty log with no anchors** (anchor file missing or empty) is refused too: deleting
+  the anchor file needs no key, and a cut log would otherwise restart. An operator accepts such
+  a log (one written before anchors, or whose anchor file was really lost) explicitly, as it is:
+  `clausewall audit adopt PATH [--anchor FILE]` (gateway stopped; refuses if the file already
+  holds anchor lines; prints `ADOPTED: …`), or `CLAUSEWALL_AUDIT_ADOPT_UNANCHORED=1` for one start
+  (the gateway logs a warning `ADOPTED unanchored audit log …`). Either writes the first anchor at
+  the current head; whatever was cut before then cannot be detected.
+- `clausewall audit verify PATH` and `clausewall audit check PATH` check the gateway's anchor
+  file for that log by default when it exists (`PATH.anchors`, or `CLAUSEWALL_AUDIT_ANCHOR_PATH`
+  when `PATH` is `CLAUSEWALL_AUDIT_PATH`) and print `anchors: FILE (…used by default…)` after the
+  verdict; `--anchor FILE` checks another file (a copy kept off the host), `--no-anchor` skips
+  anchors (and says so); with none found they say `anchors: none at …`. A log behind its anchors
+  fails (verify: problems, then `FAILED: PATH is behind its anchors (N problem[s])`, exit 1;
+  check: `log` violations, nothing judged). A given `--anchor` file that is missing or empty is an
+  error. Both read the anchor file before the log, so an anchor the running gateway writes
+  meanwhile never covers lines not read.
+- Still not detected (residual R7, docs/REDTEAM.md): someone who can write **both** files can
+  roll them back together to an earlier anchored state (drop the later anchor lines, keep the
+  matching prefix of the log), or delete both; with the receipt key they can also re-sign anchors
+  for any cut. Lines after the newest anchor (at most the denials and results since the last
+  allow, or 31 lines) can be dropped. Only a copy of the anchors kept where the gateway host
+  cannot write catches those, passed to `--anchor`. The HMAC is symmetric: whoever holds the
+  verification key (`CLAUSEWALL_RECEIPT_KEY`) can also forge lines and anchors.
 - `receipt_id` = `"r-" + 16 random hex`, shared by a `decision` line and its `result`/`grant` line.
 - `principal` = `Agent::agent` form; `resource` = `Environment::prod-checkout` /
   `Platform::slopify`; `args_sha256 = sha256_json(args)` (null if unparseable or float).
@@ -767,8 +836,8 @@ gateway proceeds.
 | `decision` | Every POST, before any side effect | `receipt_id`, `decision`, `reason` (null on allow), `policy_ids`, `clauses` ([] if pre-Cedar); `principal`, `session_id`, `tool` (`approve`/`elevate` for grants, `set_clock` for §2.6), `args_sha256`, `resource` when known | `request_id` (tool calls once args are valid, else null) |
 | `result` | After the backend call of an allowed tool call | same `receipt_id session_id principal tool args_sha256 resource` as its decision; `decision policy_ids clauses reason` null | `ok: bool`, `result_sha256` (sha256_json of Slopify's whole response body, or null), `error` (str or null) |
 | `grant` | After an allowed approval/elevation | `receipt_id principal tool` as its decision | `grant`: `{"type":"approval","request_id","approver","issued_at","tool","resource","args_sha256"}` plus, for a SQL call evaluated as another tool, `"evaluated_as"` and `"evaluated_because"` (`tool`/`resource`/`args_sha256` of the held request that was approved, e.g. `db_write` / `Environment::prod-checkout`, and what the approver was shown it is, e.g. `drop_database` / `DELETE with no WHERE`; logs written before `args_sha256` was added have only the first six keys and stay valid), and
-`"signature": {"alg","key_id","value","signed_at","requester","lab"}` (the approver's Ed25519
-signature, §2.3; `lab: true` when the pinned keys are the published lab keys) or `{"type":"elevation","agent","session_id","granted_at"}` |
+`"signature": {"alg","key_id","value","signed_at","requester","nonce","lab"}` (the approver's Ed25519
+signature, §2.3; `lab: true` when the pinned keys are the published lab keys) or `{"type":"elevation","agent","session_id","granted_at","signature"}` with `signature` `{"alg","key_id","value","signed_at","lab"}` (the engineer's, §2.4; `granted_at` = `signed_at`) |
 | `session` | After `POST /sessions` | `receipt_id principal session_id` (the new one) | `ended_session_id` (str or null) |
 
 `bundle_sha256` is set on every line once a manifest has been read.
@@ -808,8 +877,13 @@ the approvals of its `request_id` whose held call had the same requester, tool, 
 `args_sha256` (a colliding call, or another principal's, counts none). Under the checked bundle,
 `clausewall audit check` also verifies each approval grant line's `signature` against the
 bundle's pinned `engineer_keys` (`clausewall/auditcheck/signatures.py`): missing, invalid, signed
-for another requester than the held call's, or `signed_at` not equal to `issued_at` is a
-violation of the approval clause; when the pinned keys are lab keys the report says so.
+for another requester than the held call's, without a `nonce`, or `signed_at` not equal to
+`issued_at` is a violation of the approval clause; likewise each elevation grant line's
+`signature` (over the line's agent and session, its principal as the engineer and the checked
+bundle; `signed_at` must equal `granted_at`) under the elevation clause. The checker builds these
+payloads and the sign-off payload, parses the pinned keys and verifies Ed25519 with its own code
+(`clausewall/auditcheck/ed25519.py`, `cryptography` directly), not `clausewall.signing`; when the
+pinned keys are lab keys the report says so.
 
 Rules in the evidence folder: the signature covers each rule's back-translation, not its IR
 fields, so `clausewall audit check` regenerates every rule's back-translation from its fields
@@ -897,7 +971,8 @@ Initial state: all four inventory environments exist with a passing config and s
 | `CLAUSEWALL_BUNDLE_SHA256` | gateway | Expected `bundle_sha256` pin | — | yes (missing → deny all) |
 | `CLAUSEWALL_RECEIPT_KEY` | gateway | HMAC key for audit `sig` | — | yes (missing → refuse to start) |
 | `CLAUSEWALL_AUDIT_PATH` | gateway | Audit log path | `audit/audit.jsonl` | no |
-| `CLAUSEWALL_AUDIT_ANCHOR_PATH` | gateway | The audit log's signed anchor file (§11); compose puts it on its own `anchors` volume | `<audit path>.anchors` | no |
+| `CLAUSEWALL_AUDIT_ANCHOR_PATH` | gateway, `clausewall audit verify/check/adopt` | The audit log's signed anchor file (§11); compose puts it on its own `anchors` volume. The CLI uses it by default for the log named by `CLAUSEWALL_AUDIT_PATH` | `<audit path>.anchors` | no |
+| `CLAUSEWALL_AUDIT_ADOPT_UNANCHORED` | gateway | `1`: accept a non-empty audit log that has no anchors, as it is, with a logged warning (§11). Set for one start only, then remove | unset | no |
 | `CLAUSEWALL_BACKEND_URL` | gateway | Slopify base URL | `http://127.0.0.1:8200` | no |
 | `CLAUSEWALL_LAB_GATEWAY_URL` | gateway | Lab stub base URL; unset = no preflight | unset | no |
 | `GATEWAY_TOKEN` | gateway, lab stub | Bearer token for the lab stub | `lab-gateway-token` | no |

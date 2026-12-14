@@ -78,7 +78,7 @@ def test_is_deterministic(clause_id: str) -> None:
                  "prod-payments"]),
         ("P4", ["tools: post_report, post_status.", "any resource", "current session",
                 "from claims.yaml:",
-                "  - restored (outcome): \"back online\", \"back to normal\", \"back up\"",
+                "  - restored (outcome): \"are back\", \"back in service\", \"back online\"",
                 "latest health reading", "from a get_health of it", "list_environments result",
                 "said healthy", "successful deploy call", "  - checks_green (check):",
                 "passed the exact config", "channel name", "in its own sentence",
@@ -172,7 +172,8 @@ def test_prohibition_says_nothing_lifts_it() -> None:
     assert lines[1:9] == [
         SUMMARY_HEAD,
         "  Who: agents.",
-        "  What: Write.",
+        "  What: Write (db_write, delete_environment, deploy, drop_database, "
+        "recreate_environment, restart_service, update_config).",
         "  Where: production (prod-checkout, prod-payments).",
         "  When: always.",
         "  Unless: nothing lifts it.",

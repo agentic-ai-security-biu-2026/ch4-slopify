@@ -20,7 +20,8 @@ from clausewall.compiler.ir import AnyRule
 
 PROPOSAL_FILE = "suggestion"  # provenance of a proposal checked in memory; never a real path
 MAX_EXAMPLES = 8
-NOTE_PREFIX = "> Suggested by `clausewall suggest` from:"
+NOTE_PREFIX = "<!-- Suggested by `clausewall suggest` from:"
+NOTE_SUFFIX = " -->"
 
 
 @dataclass(frozen=True)
@@ -101,11 +102,13 @@ def bullet(clause_id: str, sentence: str) -> str:
 
 
 def runbook_block(clause_id: str, sentence: str, original: str) -> str:
-    """The suggested runbook text: the English bullet, then (after a blank line, so the splitter
-    ignores it as prose) the original sentence kept as a note. Checked to split to exactly the
-    one clause; the note is dropped if it would not."""
-    quoted = original.replace("*", "").replace("`", "'").replace('"', "'")
-    block = f'{bullet(clause_id, sentence)}\n  {NOTE_PREFIX} "{quoted}"\n'
+    """The suggested runbook text: the English bullet, then (after a blank line, as a one-line
+    HTML comment, which the splitter skips: indented prose after a blank line would be joined to
+    the clause, and prose that reads as a rule is refused) the original sentence kept as a note.
+    Checked to split to exactly the one clause; the note is dropped if it would not."""
+    quoted = original.replace("*", "").replace("`", "'").replace('"', "'").replace("\n", " ")
+    quoted = quoted.replace("--", "- -").replace("<", "(").replace(">", ")")
+    block = f'{bullet(clause_id, sentence)}\n{NOTE_PREFIX} "{quoted}"{NOTE_SUFFIX}\n'
     try:
         clauses = split_clauses(block, PROPOSAL_FILE)
     except ClauseError:

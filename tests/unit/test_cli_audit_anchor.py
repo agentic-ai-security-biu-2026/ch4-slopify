@@ -1,4 +1,4 @@
-"""`clausewall audit verify --anchor`: refuse a log behind its anchors (residual R7)."""
+"""`clausewall audit verify|adopt`: refuse a log behind its anchors (residual R7)."""
 
 import shutil
 from pathlib import Path
@@ -7,7 +7,8 @@ import pytest
 
 from clausewall.canonical import sha256_json
 from clausewall.cli import main
-from clausewall.gateway.audit import AuditLog, Stamp, bundle_line, decision_line
+from clausewall.gateway import anchor as anchors
+from clausewall.gateway.audit import AuditError, AuditLog, Stamp, bundle_line, decision_line
 from clausewall.gateway.engine import Decision
 
 KEY = "cli-anchor-key-not-secret"
@@ -51,8 +52,80 @@ def test_a_truncated_copy_is_refused_only_with_the_anchor(
     capsys.readouterr()
     assert main(["audit", "verify", str(copy), "--anchor", str(_anchor(log))]) == 1
     out = capsys.readouterr().out
-    assert "the log has 2 lines but was anchored at 4 lines" in out
-    assert f"FAILED: {copy} is behind its anchors" in out
+    assert "the log has 2 lines; the anchor at line 4 (" in out
+    assert "covers more — the log was truncated or replaced" in out
+    assert out.splitlines()[1] == f"FAILED: {copy} is behind its anchors (1 problem)"
+
+
+def test_the_anchor_file_beside_the_log_is_used_by_default(
+    log: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert main(["audit", "verify", str(log)]) == 0
+    out = capsys.readouterr().out.splitlines()
+    assert out[0].startswith("OK: 4 lines, head ") and "; anchored up to line 4 (" in out[0]
+    assert out[1].startswith(f"anchors: {_anchor(log)} (the gateway's anchor file")
+    log.write_bytes(b"".join(log.read_bytes().splitlines(keepends=True)[:2]))
+    assert main(["audit", "verify", str(log)]) == 1  # cut in place, anchors beside it: caught
+    out = capsys.readouterr().out.splitlines()
+    assert out[1] == f"FAILED: {log} is behind its anchors (1 problem)"
+    assert main(["audit", "verify", str(log), "--no-anchor"]) == 0  # opted out, and says so
+    assert "anchors: not checked (--no-anchor)" in capsys.readouterr().out
+
+
+def test_without_an_anchor_file_verify_says_so(
+    log: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    copy = tmp_path / "copy.jsonl"
+    copy.write_bytes(log.read_bytes())
+    assert main(["audit", "verify", str(copy)]) == 0
+    out = capsys.readouterr().out.splitlines()
+    assert out[0].startswith("OK: 4 lines, head ")
+    assert out[1].startswith(f"anchors: none at {_anchor(copy)}; a cut log cannot be detected")
+
+
+def test_anchor_and_no_anchor_together_are_refused(log: Path) -> None:
+    with pytest.raises(SystemExit):
+        main(["audit", "verify", str(log), "--no-anchor", "--anchor", str(_anchor(log))])
+
+
+def test_the_gateways_anchor_path_is_the_default_for_its_own_log(
+    log: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """compose keeps the anchors on another volume: the gateway's env names them."""
+    elsewhere = tmp_path / "anchors" / "audit.jsonl.anchors"
+    elsewhere.parent.mkdir()
+    _anchor(log).rename(elsewhere)
+    monkeypatch.setenv("CLAUSEWALL_AUDIT_PATH", str(log))
+    monkeypatch.setenv("CLAUSEWALL_AUDIT_ANCHOR_PATH", str(elsewhere))
+    log.write_bytes(b"".join(log.read_bytes().splitlines(keepends=True)[:2]))
+    assert main(["audit", "verify", str(log)]) == 1
+    assert f"anchors: {elsewhere}" in capsys.readouterr().out
+
+
+def test_adopt_writes_a_first_anchor_once(log: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    _anchor(log).unlink()  # a log from before anchors, or its anchor file lost
+    with pytest.raises(AuditError, match="no anchors"):
+        AuditLog(log, KEY)
+    assert main(["audit", "adopt", str(log)]) == 0
+    out = capsys.readouterr().out
+    assert out.startswith(f"ADOPTED: {log} as it is (4 lines, head ")
+    assert "cannot be detected" in out
+    found = anchors.read_anchors(_anchor(log), KEY.encode(), required=True)
+    assert [a.line_count for a in found.anchors] == [4] and found.problems == ()
+    AuditLog(log, KEY)  # the gateway opens it now
+    assert main(["audit", "adopt", str(log)]) == 1  # already anchored: nothing to adopt
+    assert "already holds anchor lines" in capsys.readouterr().err
+
+
+def test_adopt_refuses_a_broken_chain_or_a_bad_anchor_file(
+    log: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _anchor(log).write_bytes(b"garbage\n")
+    assert main(["audit", "adopt", str(log)]) == 1
+    _anchor(log).unlink()
+    log.write_bytes(log.read_bytes().replace(b'"allow"', b'"deny"', 1))
+    assert main(["audit", "adopt", str(log)]) == 1
+    assert not _anchor(log).exists()
 
 
 def test_an_exported_anchor_still_catches_a_rolled_back_pair(

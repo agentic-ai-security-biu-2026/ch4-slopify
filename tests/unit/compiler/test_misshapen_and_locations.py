@@ -193,7 +193,7 @@ def test_non_tier_names_the_other_tiers() -> None:
         (
             "Restarting a service on production requires approval from two different engineers, "
             "neither of whom is the requester, within 30 minutes.",
-            ["principal", "max_age"],
+            ["principal"],  # "within 30 minutes" is the same age as "within the last 30"
         ),
         (
             "Restarting a service on production requires approval from two different engineers, "

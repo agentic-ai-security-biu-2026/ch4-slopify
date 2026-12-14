@@ -45,12 +45,22 @@ def closest(word: str, known: Iterable[str]) -> str | None:
 
 
 def typos(words: Iterable[str], known: Iterable[str]) -> list[tuple[str, str]]:
-    """``(written, meant)`` for each word that is not ``known`` but close to one known word."""
+    """``(written, meant)`` for each word that is not ``known`` but close to one known word. A
+    plural is tried as its singular too ("agnets" is one swap from "agent", so "agents" is meant):
+    the lemmas that make plurals singular never see a misspelt word."""
     vocabulary = frozenset(known)
     found: dict[str, str] = {}
     for word in words:
-        if word not in vocabulary and (meant := closest(word, vocabulary)) is not None:
+        if word in vocabulary:
+            continue
+        if (meant := closest(word, vocabulary)) is not None:
             found.setdefault(word, meant)
+        elif (
+            word.endswith("s")
+            and word[:-1] not in vocabulary
+            and (single := closest(word[:-1], vocabulary)) is not None
+        ):
+            found.setdefault(word, f"{single}s")
     return list(found.items())
 
 

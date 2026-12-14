@@ -29,6 +29,7 @@ def _night(rig: Rig) -> None:
     rig.elevate()
     rig.tool(session, *RESTART)
     rig.tool(session, "post_status", {"channel": "#oncall", "text": "Web restarted."})
+    rig.deps.audit.checkpoint()  # the gateway's shutdown checkpoint: every line is anchored
 
 
 def _anchor_of(rig: Rig) -> Path:
@@ -98,16 +99,25 @@ def test_r7__truncating_both_files_is_caught_by_an_exported_anchor(
     assert not report.ok and any("tail was removed" in v.detail for v in report.violations)
 
 
-def test_r7__deleting_the_anchor_file_is_caught_only_by_an_exported_anchor(
-    rig: Rig, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("how", ["deleted", "emptied"])
+def test_r7__deleting_the_anchor_file_with_the_tail_is_refused(
+    rig: Rig, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, how: str
 ) -> None:
-    """A missing anchor file is trusted on first use (a log from before anchors existed)."""
+    """No key needed to delete or empty the anchor file: the gateway no longer trusts a
+    non-empty log without anchors on first use. An operator's explicit adoption restarts it,
+    and an exported anchor copy still catches the cut."""
     _night(rig)
     witness = tmp_path / "witness.anchors"
     shutil.copy(_anchor_of(rig), witness)
     _keep(rig.audit_path, 3)
-    _anchor_of(rig).unlink()
-    open_gateway(load_config(rig.config_env))  # documented: restarts, re-anchors at 3+1 lines
+    if how == "deleted":
+        _anchor_of(rig).unlink()
+    else:
+        _anchor_of(rig).write_bytes(b"")
+    with pytest.raises(AuditError, match="has 3 lines but no anchors"):
+        open_gateway(load_config(rig.config_env))
+    monkeypatch.setenv("CLAUSEWALL_AUDIT_ADOPT_UNANCHORED", "1")
+    open_gateway(load_config(rig.config_env))  # adopted on purpose, with a warning
     assert _verify(rig.audit_path, witness, monkeypatch) == 1
 
 

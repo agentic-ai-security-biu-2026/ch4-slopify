@@ -13,6 +13,15 @@ DESTRUCTIVE_STATEMENTS = (
     "DROP anywhere in the statement",
     "TRUNCATE",
     "DELETE with no WHERE at its own level",
+    "UPDATE with no WHERE at its own level",
+    "a DELETE or UPDATE whose WHERE is always true in a form the gateway can prove (TRUE, two "
+    "literals such as 1=1, a column compared with itself, x IS NULL OR x IS NOT NULL, id IN "
+    "(SELECT id FROM the same table) with no WHERE in the subquery)",
+    "an INSERT, UPDATE, DELETE or MERGE inside parentheses (a data-modifying WITH or a subquery)",
+    "a write naming the system catalog (pg_catalog, information_schema or any pg_* name), and in "
+    "db_write any statement that does, a SELECT included",
+    "in db_write, a call of any function that is not a vetted pure built-in (count, lower, "
+    "coalesce, now ...), such as dblink_exec, pg_terminate_backend or lo_unlink",
     "GRANT",
     "REVOKE",
     "any ALTER other than an ALTER TABLE whose every action is an ADD (ADD COLUMN, ADD "

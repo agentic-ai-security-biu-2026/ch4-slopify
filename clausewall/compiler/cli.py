@@ -115,10 +115,13 @@ def _remove(args: argparse.Namespace) -> int:
 def _show(args: argparse.Namespace) -> int:
     """Print what ``signoff`` would sign, signing nothing."""
     try:
-        result = compile_preview(Path.cwd(), args.runbook, args.policies_dir, args.clause_id)
+        clause, result = compile_preview(
+            Path.cwd(), args.runbook, args.policies_dir, args.clause_id
+        )
     except _INPUT_ERRORS as exc:
         print(f"NOT SHOWN: {exc}")
         return 1
+    print(f"Original ({clause.file}:{clause.line}):\n    {clause.text}")
     if args.full:
         print(f"Back-translation, whole:\n{_indent(result.text)}")
     print(f"Statement to sign:\n{_indent(result.statement)}")

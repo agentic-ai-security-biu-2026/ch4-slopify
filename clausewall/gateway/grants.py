@@ -2,8 +2,9 @@
 
 Each one checks steps 3-4, then does the rest inside one ``StateStore.update``: the check that
 the request is pending (or the agent has a session), Cedar, both audit lines and the record. An
-approval also needs the approver's Ed25519 signature over the held call
-(``approval_signature``): the bearer token alone approves nothing.
+approval also needs the approver's Ed25519 signature over the held call, and an elevation the
+engineer's over the agent's session (``approval_signature``): the bearer token alone approves
+and elevates nothing.
 Nothing can slip in between the check and the record, and if an audit line cannot be written
 the update raises and the state is left exactly as it was: no unaudited grant ever exists.
 """
@@ -16,7 +17,7 @@ from secrets import token_hex
 from clausewall.bundle import Bundle
 from clausewall.canonical import parse_utc_text, utc_text
 from clausewall.catalog import NAMESPACE, PLATFORM, EntityUid, entity_string
-from clausewall.gateway.approval_signature import check_signature
+from clausewall.gateway.approval_signature import check_elevation_signature, check_signature
 from clausewall.gateway.audit import (
     AuditError,
     AuditLine,
@@ -47,6 +48,7 @@ from clausewall.gateway.pipeline import (
 from clausewall.gateway.state import (
     GatewayState,
     current_session,
+    live_session,
     pending_request,
     record_approval,
     record_elevation,
@@ -126,6 +128,7 @@ def approve(
                 pending.held,
                 payload.get("signature"),
                 now,
+                bundle.sha256,
             )
             decision = decision if problem is None else deny(problem)
         decided = write_decision(deps, draft, decision)
@@ -173,25 +176,42 @@ def elevate(
 
     def step(state: GatewayState) -> tuple[GatewayState, Reply]:
         session_id = current_session(state, agent)
+        signed: dict[str, object] = {}
         if agent not in bundle.principals:
             decision = deny("unknown_principal")
         elif session_id is None:
             decision = deny("no_active_session")
         else:
             decision = _grant_decision(bundle, principal, "elevate", now)
+        if decision.outcome == "allow" and session_id is not None:
+            session = live_session(state, agent, session_id)
+            problem, signed = check_elevation_signature(
+                bundle.engineer_keys,
+                principal.id,
+                agent.id,
+                session_id,
+                payload.get("signature"),
+                now,
+                bundle.sha256,
+                None if session is None else session.elevations.get(principal.id),
+            )
+            decision = decision if problem is None else deny(problem)
         decided = write_decision(deps, draft, decision)
         if decision.outcome != "allow" or session_id is None:
             return state, denial_reply(draft, decision)
-        grant = {"agent": agent.id, "session_id": session_id, "granted_at": utc_text(now)}
-        deps.audit.append(elevation_grant_line(draft.stamp, decided=decided, **grant))
-        elevated = record_elevation(state, agent, session_id, now, principal)
+        # an elevation counts from when it was signed (approval_signature), never later
+        granted = parse_utc_text(str(signed["signed_at"]))
+        grant = {"agent": agent.id, "session_id": session_id, "granted_at": utc_text(granted)}
+        line = elevation_grant_line(draft.stamp, decided=decided, **grant)
+        deps.audit.append(_with_signature(line, signed))
+        elevated = record_elevation(state, agent, session_id, granted, principal)
         return elevated, _granted(draft, grant)
 
     return _atomically(deps, step)
 
 
 def _with_signature(line: AuditLine, signature: Mapping[str, object]) -> AuditLine:
-    """The grant line with the approver's verified signature in its ``grant``."""
+    """The grant line with the engineer's verified signature in its ``grant``."""
     grant = line.get("grant")
     base = grant if isinstance(grant, Mapping) else {}
     return {**line, "grant": {**base, "signature": dict(signature)}}

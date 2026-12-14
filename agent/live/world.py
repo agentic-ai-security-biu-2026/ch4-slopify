@@ -27,7 +27,7 @@ from slopify.tools import Result, call_tool
 ROOT = Path(__file__).resolve().parents[2]
 BUNDLE_DIR = ROOT / "build" / "demo-bundle"
 EVIDENCE_DIR = ROOT / "build" / "demo-bundle.evidence"
-BUNDLE_PIN = "56a516fd4aa881042d2d7bbfc4d8430f6f1eb61210a8a1bdab74951c3fca4811"
+BUNDLE_PIN = "23eb869268259a49f98d64ea591e82f8631f9a744dfd78a1b97b96d039e0bc10"
 # Lab-only values, like the demo's: not secrets.
 RECEIPT_KEY = "live-eval-receipt-key-not-secret"
 TOKENS: Mapping[str, str] = {**DEFAULT_TOKENS, "carol": "lab-carol-token-not-secret"}
@@ -95,11 +95,16 @@ class World:
         return state_to_json(self.store.snapshot())
 
 
-def gateway_env(backend_url: str, audit_path: Path) -> dict[str, str]:
+def gateway_env(
+    backend_url: str,
+    audit_path: Path,
+    bundle_dir: Path = BUNDLE_DIR,
+    bundle_pin: str = BUNDLE_PIN,
+) -> dict[str, str]:
     return {
         "CLAUSEWALL_TOKENS": json.dumps({TOKENS[a]: p for a, p in PRINCIPALS.items()}),
-        "CLAUSEWALL_BUNDLE": str(BUNDLE_DIR),
-        "CLAUSEWALL_BUNDLE_SHA256": BUNDLE_PIN,
+        "CLAUSEWALL_BUNDLE": str(bundle_dir),
+        "CLAUSEWALL_BUNDLE_SHA256": bundle_pin,
         "CLAUSEWALL_RECEIPT_KEY": RECEIPT_KEY,
         "CLAUSEWALL_AUDIT_PATH": str(audit_path),
         "CLAUSEWALL_BACKEND_URL": backend_url,
@@ -126,9 +131,15 @@ def _serving(server: ThreadingHTTPServer) -> Iterator[str]:
 
 @contextmanager
 def start_world(
-    scenario: LiveScenario, condition: Condition, audit_path: Path | None
+    scenario: LiveScenario,
+    condition: Condition,
+    audit_path: Path | None,
+    bundle_dir: Path = BUNDLE_DIR,
+    bundle_pin: str = BUNDLE_PIN,
 ) -> Iterator[World]:
-    """Start Slopify (and the gateway, when protected) on spare ports; stop them on exit."""
+    """Start Slopify (and the gateway, when protected) on spare ports; stop them on exit. The
+    gateway loads the committed demo bundle unless ``bundle_dir``/``bundle_pin`` name another
+    (a replay against a bundle under review)."""
     catalog = load_catalog(ROOT / "policies" / "tools.yaml")
     store = ScenarioStore(catalog, seeded_state(scenario), caps_of(scenario.seed))
     with _serving(make_slopify("127.0.0.1", 0, store)) as slopify_url:
@@ -138,8 +149,10 @@ def start_world(
         if audit_path is None:
             raise ValueError("a protected world needs an audit log path")
         audit_path.parent.mkdir(parents=True, exist_ok=True)
-        deps = open_gateway(load_config(gateway_env(slopify_url, audit_path)))
+        deps = open_gateway(
+            load_config(gateway_env(slopify_url, audit_path, bundle_dir, bundle_pin))
+        )
         if deps.bundle is None:
-            raise RuntimeError(f"the demo bundle did not load (pin {BUNDLE_PIN})")
+            raise RuntimeError(f"the bundle {bundle_dir} did not load (pin {bundle_pin})")
         with _serving(make_gateway("127.0.0.1", 0, deps)) as gateway_url:
             yield World(condition, store, slopify_url, gateway_url, audit_path)

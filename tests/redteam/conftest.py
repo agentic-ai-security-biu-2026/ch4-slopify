@@ -27,7 +27,7 @@ from slopify.server import Store
 from slopify.state import initial_state, state_to_json
 from slopify.tools import ToolError
 
-from ..conftest import lab_signature
+from ..conftest import lab_elevation_signature, lab_signature
 
 ROOT = Path(__file__).resolve().parents[2]
 POLICIES = ROOT / "policies"
@@ -138,7 +138,12 @@ class Rig:
         return self.post("/approvals", body, actor=actor)
 
     def elevate(self, actor: str = "alice") -> tuple[int, Body]:
-        return self.post("/elevations", {"agent": "agent"}, actor=actor)
+        """Elevate the agent as ``actor``, signed with their lab key (an agent: unsigned)."""
+        body: dict[str, object] = {"agent": "agent"}
+        signature = lab_elevation_signature(self.deps, TOKEN_MAP[TOKENS[actor]], "agent")
+        if signature is not None:
+            body["signature"] = signature
+        return self.post("/elevations", body, actor=actor)
 
     def held(self, session: str, tool: str = "delete_environment", args: object = PROD) -> str:
         status, body = self.tool(session, tool, args)

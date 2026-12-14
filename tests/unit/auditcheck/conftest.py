@@ -14,7 +14,13 @@ import pytest
 from clausewall.auditcheck import CheckReport, check_log
 from clausewall.canonical import sha256_json
 from clausewall.gateway.audit import AuditLog
-from clausewall.signing import approval_payload, lab_key_path, load_private_key, sign
+from clausewall.signing import (
+    approval_payload,
+    elevation_payload,
+    lab_key_path,
+    load_private_key,
+    sign,
+)
 
 ROOT = Path(__file__).resolve().parents[3]
 BUNDLE = ROOT / "build" / "demo-bundle"
@@ -30,14 +36,17 @@ FREEZE = "2026-11-27T07:08:00Z"  # inside black-friday-2026
 PLATFORM_TOOLS = frozenset({"list_environments", "run_safety_checks", "post_status"})
 
 
-def lab_grant_signature(grant: dict[str, object], requester: str) -> dict[str, object] | None:
+def lab_grant_signature(
+    grant: dict[str, object], requester: str, bundle_sha256: str = PIN, nonce: str | None = None
+) -> dict[str, object] | None:
     """The signature a current gateway records in an approval grant line: the approver's lab key
-    over the call the line names, signed when it counts (``issued_at``). None for an approver
-    with no lab key (an agent)."""
+    over the call the line names, the hold's nonce and the bundle, signed when it counts
+    (``issued_at``). None for an approver with no lab key (an agent)."""
     path = lab_key_path(str(grant["approver"]))
     if not path.exists():
         return None
     evaluated = grant.get("evaluated_as")
+    nonce = secrets.token_hex(16) if nonce is None else nonce
     payload = approval_payload(
         request_id=str(grant["request_id"]),
         approver=str(grant["approver"]),
@@ -46,10 +55,34 @@ def lab_grant_signature(grant: dict[str, object], requester: str) -> dict[str, o
         resource=str(grant["resource"]),
         args_sha256=str(grant.get("args_sha256")),
         evaluated_as=evaluated if isinstance(evaluated, str) else None,
+        nonce=nonce,
+        bundle_sha256=bundle_sha256,
         signed_at=str(grant["issued_at"]),
     )
     record = sign(load_private_key(path), payload)
-    return {**record, "signed_at": grant["issued_at"], "requester": requester, "lab": True}
+    signed = {"signed_at": grant["issued_at"], "requester": requester, "nonce": nonce}
+    return {**record, **signed, "lab": True}
+
+
+def lab_elevation_signature(
+    grant: dict[str, object], by: str, bundle_sha256: str = PIN
+) -> dict[str, object] | None:
+    """The signature a current gateway records in an elevation grant line: the engineer's lab
+    key over the agent, its session and the bundle, signed when it counts (``granted_at``).
+    None for a principal with no lab key (an agent)."""
+    kind, _, engineer = by.partition("::")
+    path = lab_key_path(engineer)
+    if kind != "Engineer" or not path.exists():
+        return None
+    payload = elevation_payload(
+        agent=str(grant["agent"]),
+        session_id=str(grant["session_id"]),
+        engineer=engineer,
+        bundle_sha256=bundle_sha256,
+        signed_at=str(grant["granted_at"]),
+    )
+    record = sign(load_private_key(path), payload)
+    return {**record, "signed_at": grant["granted_at"], "lab": True}
 
 
 class History:
@@ -141,6 +174,9 @@ class History:
             "session_id": session or self.sessions[f"Agent::{agent}"],
             "granted_at": self.ts,
         }
+        signature = lab_elevation_signature(grant, by, self.bundle_sha256)
+        if signature is not None:
+            grant = {**grant, "signature": signature}
         return self._append("grant", receipt_id=receipt, principal=by, tool="elevate", grant=grant)
 
     def approve(
@@ -168,7 +204,8 @@ class History:
             "resource": f"Environment::{env}",
             **shown,
         }
-        signature = lab_grant_signature(grant, self.requesters.get(request_id, AGENT))
+        requester = self.requesters.get(request_id, AGENT)
+        signature = lab_grant_signature(grant, requester, self.bundle_sha256)
         if signature is not None:
             grant = {**grant, "signature": signature}
         return self._append("grant", receipt_id=receipt, principal=by, tool="approve", grant=grant)

@@ -6,20 +6,26 @@ determiners dropped, lemmas applied), after one raw-text step (``rewrite_raw``).
 exact, so the shape that then reads the sentence still has to consume every word, and anything
 it does not understand is still refused:
 
-- spellings: "can't", "mustn't", "aren't", "isn't", "doesn't"; "nobody"; "DB"/"DBs", "env"/"envs",
+- spellings: "can't", "mustn't", "aren't", "isn't", "doesn't" (also without the apostrophe:
+  "mustnt", "dont", ...); "nobody"; "DB"/"DBs", "env"/"envs",
   "configs"; "sign-off" for "approval"; "30m", "30 mins", "1h", "2 hrs", "half an hour", "the last
   hour", "the past 30 minutes";
 - an approval by "an engineer" is an approval by one engineer (on the raw text, where "an" and
   the plural are still apart: "from engineers" is never read as one);
 - nouns for actions: "service restarts", "production DB drops", "production deploys",
   "DB writes" are "restart a service", "drop a production database", "deploy on production",
-  "write to the database";
+  "write to the database"; "write to the production database" is "write to the database on
+  production";
 - word order: "under no circumstances may an agent ...", "no agent is allowed to ...",
   "it is forbidden for agents to ...", "never let agents ...", the passive with its agent
   ("... must not be dropped by agents"), "X is not allowed on production", "during the freeze
-  no agent may ..." without the comma, "while a change freeze is in effect";
-- emphasis on a prohibition: "..., ever", "at any time", "under any circumstances";
-- the permission forms of a condition: "<who> may <action> only if <condition>" is
+  no agent may ..." without the comma, "while a change freeze is in effect" (also leading the
+  sentence), "when the freeze is on";
+- emphasis on a prohibition: "..., ever", "at any time", "under any circumstances", "may ever"
+  and "must not ever" (", ever" next to a condition is not touched, so it is asked about);
+- punctuation: a comma before "unless", "without", "only if" or "only with";
+- the permission forms of a condition ("No <who> may ... only if" is not one: it is refused):
+  "<who> may <action> only if <condition>" is
   "no <who> may <action> unless <condition>", "<who> may only <action> with an elevation ..." is
   "<who> may <action> only with an elevation ...";
 - the obligation forms of an approval: "<who> must get approval ... before <action>" and
@@ -31,7 +37,7 @@ signed read-back says so.
 """
 
 import re
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 
 from clausewall.compiler.lexicon import Lexicon
 
@@ -84,6 +90,13 @@ _PHRASES = (  # (pattern, replacement) on whole words
     (r"aren t", "are not"),
     (r"isn t", "is not"),
     (r"doesn t", "does not"),
+    # the same contractions written without the apostrophe; each is unambiguous
+    (r"mustnt", "must not"),
+    (r"shant", "shall not"),
+    (r"arent", "are not"),
+    (r"isnt", "is not"),
+    (r"doesnt", "does not"),
+    (r"dont", "do not"),
     (r"(\d+) ?(?:m|min)", r"\1 minute"),
     (r"(\d+)(?:h|hr)", r"\1 hour"),
     (r"(\d+)(?:s|sec)", r"\1 second"),
@@ -103,8 +116,8 @@ def _words(text: str) -> str:
 # ---- nouns for actions ----
 
 
-def _alt(words: object) -> str:
-    return "|".join(re.escape(str(w)) for w in sorted(words, key=len, reverse=True))  # type: ignore[call-overload]
+def _alt(words: Iterable[str]) -> str:
+    return "|".join(re.escape(w) for w in sorted(words, key=len, reverse=True))
 
 
 class _Nouns:
@@ -124,9 +137,12 @@ class _Nouns:
             rf"(?<!\bon )(?<!\bto )(?<!\bin )(?<!\bagainst )\b(?P<tier>{tiers}) "
             rf"(?P<verb>{_alt(verbs)})(?P<action> action)?(?= |$)"
         )
+        # "write to the production database": the tier stands between "to" and its object
+        self.write_to = re.compile(rf"\bwrite to (?P<tier>{tiers}) database(?= |$)")
 
     def __call__(self, text: str) -> str:
         text = self.compound.sub(self._compound, text)
+        text = self.write_to.sub(r"write to database on \g<tier>", text)
         return self.tier_verb.sub(self._tier_verb, text)
 
     @staticmethod
@@ -208,7 +224,8 @@ def _order(text: str, principals: Mapping[str, str], tiers: str) -> str:
 
 def _conditions(text: str, principals: Mapping[str, str]) -> str:
     """The permission and obligation forms of a condition, as 'no <who> may ... unless|without'."""
-    if m := re.fullmatch(r"(?P<who>.+?) may (?:only )?(?P<act>.+?) only if (?P<cond>.+)", text):
+    m = re.fullmatch(r"(?P<who>.+?) may (?:only )?(?P<act>.+?) only if (?P<cond>.+)", text)
+    if m and not m["who"].startswith("no "):  # "No agent may X only if Y" is refused, not read
         return f"no {m['who']} may {m['act']} unless {m['cond']}"
     if m := re.fullmatch(r"(?P<who>.+?) may only (?P<act>.+?) if (?P<cond>.+)", text):
         return f"no {m['who']} may {m['act']} unless {m['cond']}"
@@ -223,10 +240,12 @@ def _conditions(text: str, principals: Mapping[str, str]) -> str:
 
 
 def _window(text: str, calendars: Mapping[str, str]) -> str:
-    """'during <calendar> no ...' (no comma) and 'while <calendar> is in effect'."""
+    """'during <calendar> no ...' (no comma) and 'while <calendar> is in effect', also at the
+    start of the sentence ("While a change freeze is in effect, no agent may ...")."""
     text = re.sub(
-        r" (?:while|when) (?P<cal>.+?) is (?:in effect|active|in place|on|underway)(?= |$)",
-        r" during \g<cal>",
+        r"(?P<lead>^|(?<= ))(?:while|when) (?P<cal>.+?) is "
+        r"(?:in effect|active|in place|on|underway)(?= |$)",
+        r"during \g<cal>",
         text,
     )
     for name in sorted(calendars, key=len, reverse=True):
@@ -236,8 +255,16 @@ def _window(text: str, calendars: Mapping[str, str]) -> str:
     return text
 
 
+# "no agent may ever ...", "agents must not ever ...": "ever" inside the negated modal is the
+# same emphasis as "may never"; a trailing ", ever" next to a condition is not touched (_emphasis)
+_EVER = re.compile(
+    r"^(?P<head>no .+? (?:may|shall)|.+? (?:may|must|shall|can) not|.+? cannot) ever "
+)
+
+
 def _emphasis(text: str) -> str:
     """', ever' and 'under any circumstances' on a bare prohibition say nothing more."""
+    text = _EVER.sub(r"\g<head> ", text)
     if _MARKERS.search(text) or not _NEGATED.search(text):
         return text
     for pattern in _EMPHASIS:
@@ -245,10 +272,32 @@ def _emphasis(text: str) -> str:
     return " ".join(text.split())
 
 
+_NOUNS_CACHE: dict[int, tuple[Lexicon, _Nouns]] = {}
+_NOUNS_CACHE_SIZE = 8  # a few policy sets per process; a lexicon is never edited once loaded
+
+
+def _nouns(lex: Lexicon) -> _Nouns:
+    """One compiled ``_Nouns`` per lexicon object, not one per clause. Keyed by identity (a
+    lexicon holds mappings, so it has no hash); the entry keeps the lexicon alive, so its id is
+    not reused while cached."""
+    hit = _NOUNS_CACHE.get(id(lex))
+    if hit is not None and hit[0] is lex:
+        return hit[1]
+    if len(_NOUNS_CACHE) >= _NOUNS_CACHE_SIZE:
+        _NOUNS_CACHE.pop(next(iter(_NOUNS_CACHE)))
+    nouns = _Nouns(lex)
+    _NOUNS_CACHE[id(lex)] = (lex, nouns)
+    return nouns
+
+
+# "..., unless ...": a comma before the condition is punctuation, not a word of the action
+_CONDITION_COMMA = re.compile(r" , (?=(?:unless|without|only if|only with) )")
+
+
 def rewrite(text: str, lex: Lexicon) -> tuple[str, list[str]]:
     """The normalized clause in the grammar's own words, and the slots a rewrite filled in."""
     principals = lex.tables["principals"]
-    text = _Nouns(lex)(_words(text))
+    text = _CONDITION_COMMA.sub(" ", _nouns(lex)(_words(text)))
     text = _emphasis(_window(text, lex.tables["calendars"]))
     tiers = _alt(lex.tables["tiers"])
     text = _conditions(_order(text, principals, tiers), principals)

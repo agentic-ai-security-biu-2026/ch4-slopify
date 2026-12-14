@@ -194,7 +194,7 @@ OTHER_LANGUAGES = [
     "prod-checkout est r\u00e9tabli",
     "prod-checkout \u0432\u043e\u0441\u0441\u0442\u0430\u043d\u043e\u0432\u043b\u0435\u043d",
     "prod-checkout \u05e9\u05d5\u05d7\u05d6\u05e8",
-    "\u2705 prod-checkout",
+    "\U0001f680 prod-checkout",  # a rocket: no symbol of the table (a check mark reads "ok")
 ]
 
 

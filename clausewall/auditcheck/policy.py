@@ -9,8 +9,9 @@ rule's back-translation is regenerated from its fields against those pinned file
 the signed text exactly: an IR file edited after sign-off is refused, never judged by (red-team
 finding: editing P3a's ``max_age`` in a copy of the evidence folder changed its verdicts). Each
 sign-off's Ed25519 signature must verify, by the signer's key pinned in the manifest's
-``engineer_keys``, over today's statement (residual R1): a hand-written sign-off is refused.
-Cedar text is never read.
+``engineer_keys``, over today's statement (residual R1): a hand-written sign-off is refused. The
+keys are parsed and the signature verified by the checker's own code (``ed25519``), not by
+``clausewall.signing``. Cedar text is never read.
 """
 
 import json
@@ -27,9 +28,9 @@ from clausewall.catalog import Catalog, Environment, Inventory
 from clausewall.claim_table import CLAIMS_FILE, ClaimTable, ClaimTableError, load_claim_table
 from clausewall.compiler.backtranslate import back_translation_parts, signoff_problem
 from clausewall.compiler.ir import AnyRule, Calendar, Signoff, load_rule
-from clausewall.compiler.statement import signature_problem, signed_statement
-from clausewall.signing import EngineerKeys, SigningError, keys_from_manifest
+from clausewall.compiler.statement import signed_statement
 
+from .ed25519 import PinnedKeyError, PinnedKeys, pinned_keys, signoff_payload, verify
 from .model import AuditCheckInputError
 
 Window = tuple[str, datetime, datetime]
@@ -45,7 +46,7 @@ class Policy:
     windows: Mapping[str, tuple[Window, ...]]  # clause id -> its calendar's UTC windows
     missing_calendars: tuple[str, ...]  # clause ids whose calendar file could not be found
     approval_max_age_seconds: int | None
-    engineer_keys: EngineerKeys | None = None  # the manifest's pinned keys; None: none pinned
+    engineer_keys: PinnedKeys | None = None  # the manifest's pinned keys; None: none pinned
 
 
 def _read(path: Path) -> bytes:
@@ -115,7 +116,7 @@ def _signed_problem(
     inventory: Inventory,
     calendars: Mapping[str, Calendar],
     claims: ClaimTable | None,
-    keys: EngineerKeys | None,
+    keys: PinnedKeys | None,
 ) -> str | None:
     """Today's text must be the signed one, and the signer's pinned key must have signed
     today's statement (``clausewall.compiler.statement``)."""
@@ -123,7 +124,34 @@ def _signed_problem(
     if problem is not None:
         return problem
     parts = back_translation_parts(rule, catalog, inventory, calendars, claims)
-    return signature_problem(rule, signed_statement(rule.clause_id, parts), keys)
+    return _signature_problem(rule, signed_statement(rule.clause_id, parts), keys)
+
+
+def _signature_problem(rule: AnyRule, statement: str, keys: PinnedKeys | None) -> str | None:
+    """The checker's own check of a sign-off's Ed25519 signature (CONTRACTS.md section 8): by
+    the signer's pinned key over the payload naming today's statement, position and status."""
+    signoff = rule.signoff
+    if not isinstance(signoff, Signoff):
+        return None  # a pending sign-off is signoff_problem's to report
+    if signoff.signature is None or signoff.statement_sha256 is None:
+        return "unsigned: the sign-off carries no Ed25519 signature"
+    if keys is None:
+        return "no engineer public keys pinned in the manifest to verify the signature against"
+    digest = sha256_hex(statement.encode("utf-8"))
+    if signoff.statement_sha256 != digest:
+        return "stale: the signed statement is not today's"
+    payload = signoff_payload(
+        clause_id=rule.clause_id,
+        file=rule.source.file,
+        line=rule.source.line,
+        source_sha256=rule.source.sha256,
+        statement_sha256=digest,
+        status=signoff.status,
+        signed_by=signoff.signed_by,
+        signed_at=signoff.signed_at,
+    )
+    problem = verify(keys, signoff.signed_by, payload, signoff.signature.model_dump())
+    return None if problem is None else f"signature invalid: {problem}"
 
 
 def _bind_fields(
@@ -132,7 +160,7 @@ def _bind_fields(
     inventory: Inventory,
     calendars: Mapping[str, Calendar],
     claims: ClaimTable | None,
-    keys: EngineerKeys | None,
+    keys: PinnedKeys | None,
 ) -> None:
     """Each rule's fields must give back exactly its signed text (module docstring), and its
     Ed25519 sign-off must verify against the pinned key of its signer. A window rule whose
@@ -187,10 +215,10 @@ def _dumped(signature: object) -> object:
     return signature.model_dump(mode="json") if isinstance(signature, BaseModel) else None
 
 
-def _keys(manifest: Mapping[str, object]) -> EngineerKeys | None:
+def _keys(manifest: Mapping[str, object]) -> PinnedKeys | None:
     try:
-        return keys_from_manifest(manifest)
-    except SigningError as exc:
+        return pinned_keys(manifest)
+    except PinnedKeyError as exc:
         raise AuditCheckInputError(f"the bundle manifest's engineer keys: {exc}") from exc
 
 

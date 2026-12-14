@@ -7,10 +7,13 @@ hash of the last one". A log is then *behind its anchors* if it has fewer lines 
 records, or if the line at that position has another hash (a different log was swapped in).
 
 What this buys depends on where the anchor file lives. Beside the log (the default) it catches a
-truncated, deleted or older copy of the log restored on its own. Someone who can also rewrite or
-delete the anchor file, and holds the receipt key, can roll both back together: only a copy of an
-anchor kept where the gateway host cannot write (another directory standing in for an external
-witness in the demo, a WORM bucket or a ticket in production) catches that.
+truncated, deleted or older copy of the log restored on its own, and deleting or emptying the
+anchor file too (the writer anchors an empty log at once, so a non-empty log without anchors is
+refused unless an operator adopts it). Someone who can rewrite both files can still roll them
+back together to an earlier anchored state (drop anchor lines, keep the matching prefix of the
+log); with the receipt key they can also re-sign anchors for any cut. Only a copy of the anchors
+kept where the gateway host cannot write (another directory standing in for an external witness
+in the demo, a WORM bucket or a ticket in production) catches that.
 
 Each record is one canonical JSON line; ``sig = HMAC-SHA256(key, "clausewall-anchor-v1:" +
 sha256_json(record without sig))``. The prefix keeps an anchor signature from ever being a valid
@@ -131,23 +134,35 @@ def read_anchors(path: Path, key: bytes, *, required: bool) -> AnchorScan:
     return scan_anchors(data, key)
 
 
+def _head_at(heads: Sequence[str], count: int) -> str:
+    return heads[count - 1] if count else GENESIS
+
+
 def behind(anchors: Sequence[Anchor], heads: Sequence[str]) -> tuple[str, ...]:
-    """Why the log (``heads[i]`` = hash of line i+1) is behind ``anchors``; () if it is not."""
+    """Why the log (``heads[i]`` = hash of line i+1) is behind ``anchors``; () if it is not.
+
+    At most two problems, however many anchors disagree: one if the log is shorter than the
+    newest anchor (a cut log is behind every later anchor, and one sentence says it), one for
+    the first anchor whose line has another hash (a replaced log disagrees with all of them)."""
     problems: list[str] = []
-    for anchor in anchors:
-        count = anchor.line_count
-        if count > len(heads):
-            problems.append(
-                f"the log has {len(heads)} lines but was anchored at {count} lines "
-                f"({anchor.ts}): its tail was removed or an older copy was restored"
-            )
-            continue
-        actual = heads[count - 1] if count else GENESIS
-        if actual != anchor.head:
-            problems.append(
-                f"line {count} is not the line anchored at {anchor.ts} (head "
-                f"{anchor.head[:12]}…, found {actual[:12]}…): the log was replaced"
-            )
+    beyond = [a for a in anchors if a.line_count > len(heads)]
+    if beyond:
+        newest = max(beyond, key=lambda a: a.line_count)
+        problems.append(
+            f"the log has {len(heads)} lines; the anchor at line {newest.line_count} "
+            f"({newest.ts}) covers more — the log was truncated or replaced: its tail was "
+            "removed or an older copy was restored"
+        )
+    within = sorted((a for a in anchors if a.line_count <= len(heads)), key=lambda a: a.line_count)
+    differ = [a for a in within if _head_at(heads, a.line_count) != a.head]
+    if differ:
+        first = differ[0]
+        actual = _head_at(heads, first.line_count)
+        more = f" (and {len(differ) - 1} later anchor(s))" if len(differ) > 1 else ""
+        problems.append(
+            f"line {first.line_count} is not the line anchored at {first.ts}{more} (head "
+            f"{first.head[:12]}…, found {actual[:12]}…): the log was replaced"
+        )
     return tuple(problems)
 
 

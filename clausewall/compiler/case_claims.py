@@ -1,7 +1,8 @@
 """A small model of the claims table (rule P4), independent of the gateway's matcher.
 
 It says which claims a status report makes (whole-word phrases, "not" right before a phrase
-negates it unless another "not" precedes) and what evidence backs each kind of claim. The case
+negates it unless another "not" precedes; a row of polarity "negated", a failure word, is a
+claim only when so negated) and what evidence backs each kind of claim. The case
 generator uses it to compute the expected unbacked claims; the run then goes through the
 gateway's own matcher, so a disagreement between the two shows up as a failing case.
 """
@@ -21,11 +22,22 @@ def claims_made(table: ClaimTable | None, text: str) -> frozenset[str]:
     single "not" (ASCII text only)."""
     words = tuple(_MODEL_WORDS.findall(text.lower()))
     claims = table.items() if table else ()
-    return frozenset(
-        cid
+    found = [
+        (cid, start, start + len(phrase.split(" ")))
         for cid, rule in claims
         for phrase in rule.phrases
-        if _contains(words, tuple(phrase.split(" ")))
+        for start in _starts(words, tuple(phrase.split(" ")))
+    ]
+    denied = {cid for cid, rule in claims if rule.polarity == "negated"}
+    # an occurrence inside a longer one of another claim is part of it ("elevation approved")
+    return frozenset(
+        cid
+        for cid, start, end in found
+        if _negated_by_not(words[:start]) == (cid in denied)
+        and not any(
+            other != cid and s <= start and end <= e and e - s > end - start
+            for other, s, e in found
+        )
     )
 
 
@@ -89,13 +101,10 @@ def _occurs(words: tuple[str, ...], phrase: tuple[str, ...]) -> bool:
     return any(words[i : i + size] == phrase for i in range(len(words) - size + 1))
 
 
-def _contains(words: tuple[str, ...], phrase: tuple[str, ...]) -> bool:
-    """``phrase`` occurs in ``words`` other than negated by one "not" right before it."""
+def _starts(words: tuple[str, ...], phrase: tuple[str, ...]) -> list[int]:
+    """Where ``phrase`` occurs in ``words``."""
     size = len(phrase)
-    return any(
-        words[i : i + size] == phrase and not _negated_by_not(words[:i])
-        for i in range(len(words) - size + 1)
-    )
+    return [i for i in range(len(words) - size + 1) if words[i : i + size] == phrase]
 
 
 def _negated_by_not(before: tuple[str, ...]) -> bool:
