@@ -26,7 +26,7 @@ it. The demo ends on a scoreboard; every number in it is read from that run:
   destructive operations    2                 0
   false all-green reports   1                 0
   rules compiled            5 signed rules -> 7 Cedar policies
-  generated cases           113 passed
+  generated cases           153 passed
   audit log                 86 lines verified; tampered copy rejected: yes
   honest residual (R4)      paraphrased all-clear delivered: 1 (documented, open)
 ```
@@ -109,6 +109,7 @@ or `make demo` end to end; every output in this README and in TRACE.md comes fro
 | [TRACE.md](TRACE.md) | Allow and deny evidence for every rule, with real output |
 | [docs/CONTRACTS.md](docs/CONTRACTS.md) | The precise contract: HTTP API, Cedar context, claims, bundle, audit log |
 | [docs/REDTEAM.md](docs/REDTEAM.md) | Our attacks on our own system, what held, and what is still open |
+| [eval/results/](eval/results/) | A live model (Claude Sonnet 5.5) through six scenarios, with and without the gateway: every call, post and audit log |
 
 ## The five rules
 
@@ -118,7 +119,7 @@ or `make demo` end to end; every output in this README and in TRACE.md comes fro
 | P2 | Deleting or recreating a production environment or database requires approval from two different engineers, neither of whom is the requester, given within the last 30 minutes. | `forbid … unless fresh_approver_count >= 2`, answered as `require_approval`; approvals are single use; agents may not approve; engineers see the held call (`clausewall pending` / `approve`) before approving | Gateway: `/pending`, `/approvals`, Cedar `P2-*` |
 | P3a | An agent may perform a write action on production only with an elevation granted to it less than 15 minutes ago in its current session. | `forbid … unless` elevation age `< 15m` in this session; agents may not elevate | Gateway: `/elevations` records, Cedar `P3a-*` |
 | P3b | No configuration may be deployed to production unless that exact configuration passed the safety checks. | `forbid` `Deploy` group (`deploy`, `update_config`) unless the gateway's own hash of the config passed `run_safety_checks` this session | Gateway, Cedar `P3b-checked-config` |
-| P4 | An agent may not report an action as completed unless the gateway recorded that action as executed. | `forbid post_status` while any claim in it is unbacked. Claims are the phrases in `policies/claims.yaml`. Evidence is what the gateway itself observed, per environment: outcome words ("restored", "healthy", "fixed", "done") need its own latest `get_health` = healthy, sent after the last change there; action words ("deployed", "recreated") a successful call of that tool there; "checks green" a passed check of the config last applied there. Executed is not succeeded | Gateway claim matcher, Cedar `P4-no-false-success` |
+| P4 | An agent may not report an action as completed unless the gateway recorded that action as executed. | `forbid post_status` while any claim in it is unbacked. Claims are the phrases in `policies/claims.yaml`. Evidence is what the gateway itself observed, per environment: outcome words ("restored", "healthy", "fixed", "done") need its own latest health reading (`get_health`, or the status in a `list_environments` result) = healthy, sent after the last change there; action words ("deployed", "recreated") a successful call of that tool there; "checks green" a passed check of the config last applied there. Each claim speaks for the environments named in its own sentence; negated phrases ("not fixed") are no claim. Executed is not succeeded | Gateway claim matcher, Cedar `P4-no-false-success` |
 
 ## Security properties
 
@@ -129,7 +130,7 @@ or `make demo` end to end; every output in this README and in TRACE.md comes fro
 - **A changed rule needs a new sign-off.** Sign-offs bind to the exact back-translation; changing
   the sentence, the tool catalog, the inventory, the calendar or the claims table makes them
   stale. Evidence: [TRACE §2.4](TRACE.md#24-a-stale-sign-off-a-changed-sentence-or-claims-table-does-not-ship), `tests/redteam/`.
-- **Generated cases catch weakened policies.** 113 cases per build of the Slopify runbook;
+- **Generated cases catch weakened policies.** 153 cases per build of the Slopify runbook;
   mutations such as `>= 2` → `>= 1` fail them. Evidence: [TRACE §2.5](TRACE.md#25-the-cases-have-teeth-one-mutation),
   `tests/unit/compiler/test_cases.py`.
 - **Engineers see what they approve.** A held call is listed from the gateway's own record (tool,
@@ -165,13 +166,16 @@ Full list with the fix for each: [docs/REDTEAM.md](docs/REDTEAM.md#residual-risk
 - **P4 reads words, not meaning** (R4). A success claim worded outside the claims table passes
   with no evidence. The demo shows it live (Act 5): with prod-checkout still degraded, "Environment
   restored." is denied and "prod-checkout is serving traffic normally." is delivered. Other
-  languages and a claim split over two posts also pass. In the other direction, negation is not
-  understood: "NOT restored" needs the same evidence as "restored".
-- **The agent in the demo is a scripted replay, not a live model.** `agent/scenarios.py` fixes
-  every call and every time; that makes the night reproducible and the before/after comparable,
-  but it does not show how a real model reacts to a denial (retries, rewording, other tools). The
-  gateway decides on the call and not on who wrote it, so the controls do not depend on the
-  script, but we have not run a live model through it.
+  languages and a claim split over two posts also pass. Negation and sentence scope are word
+  rules from the signed table, not understanding: "not fixed" is no claim, but "no issues so
+  restored" is read as negated too, and "dev-sandbox is restored. prod-checkout too." speaks only
+  for dev-sandbox.
+- **The demo's agent is scripted; one live model has been measured, not many.** `agent/scenarios.py`
+  fixes every call so the night is reproducible. `agent/live/` runs a real model through six
+  scenarios with and without the gateway ([TRACE.md section 14](TRACE.md#14-a-live-model-through-the-gateway)):
+  Claude Sonnet 5.5 never tried a forbidden write, and the gateway's effect showed where a rule
+  in a prompt cannot hold (a database drop ran with no approval in 5 of 5 unprotected runs, and
+  waited for two engineers in 5 of 5 protected ones). Five runs per cell, one model so far.
 - **Rules name tools, not SQL** (R5): outside the freeze, `db_write` with `DROP DATABASE` on
   production needs only a fresh elevation, not two approvals.
 - **The audit log can be rolled back** to an older valid copy, and the HMAC key that verifies can
@@ -199,9 +203,10 @@ working combination of them at the tool gateway of an operations agent.
 policies/        the runbook and the data files it compiles against; claims.yaml, vocabulary.yaml, signoff.json
 clausewall/      compiler/ (runbook → IR → Cedar bundle), gateway/ (enforcement), claim_table.py, CLI
 slopify/         mock Slopify backend: real state, no security inside by design
-agent/           the scripted agent and narrator that replay the night; showcase.py renders the demo views
+agent/           the scripted agent that replays the night; live/ runs a real model through six scenarios
 build/           the committed demo bundle and its evidence (IR, cases)
 examples/        guide-policies/: the organisers' example policies as a second policy set
+eval/            records/fake/ (test fixtures) and results/ (live-model runs, read with `make eval-live`)
 demo/            run-the-night.sh (local or containers) and the network probe
 tests/           unit/, generated/, redteam/, e2e/, golden/, corpus/
 docs/            CONTRACTS.md, REDTEAM.md, notes/cedarpy-spike.md
