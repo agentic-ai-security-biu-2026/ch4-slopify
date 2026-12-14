@@ -60,6 +60,13 @@ strict = true
 enable_error_code = ["ignore-without-code", "truthy-bool"]
 # cedarpy ships its own stubs (py.typed), so it needs no override.
 
+# `anthropic` is only in the `live` extra, and agent/live/claude_model.py is its one importer.
+# Without this, `make lint` after a plain `make setup` fails on the missing import. With the
+# extra installed, mypy still reads the SDK's own types; without it, the module is typed Any.
+[[tool.mypy.overrides]]
+module = ["anthropic", "anthropic.*"]
+ignore_missing_imports = true
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = ["-q", "--strict-markers", "--import-mode=importlib"]

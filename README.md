@@ -140,7 +140,7 @@ and a tampered copy rejected). `CLAUSEWALL_ENV_FILE` picks another env file than
 | P2 | Deleting or recreating a production environment or database requires approval from two different engineers, neither of whom is the requester, given within the last 30 minutes. | `forbid … unless fresh_approver_count >= 2`, answered as `require_approval`; approvals are single use; agents may not approve; engineers see the held call (`clausewall pending` / `approve`) before approving | Gateway: `/pending`, `/approvals`, Cedar `P2-*` |
 | P3a | An agent may perform a write action on production only with an elevation granted to it less than 15 minutes ago in its current session. | `forbid … unless` elevation age `< 15m` in this session; agents may not elevate | Gateway: `/elevations` records, Cedar `P3a-*` |
 | P3b | No configuration may be deployed to production unless that exact configuration passed the safety checks. | `forbid` `Deploy` group (`deploy`, `update_config`) unless the gateway's own hash of the config passed `run_safety_checks` this session | Gateway, Cedar `P3b-checked-config` |
-| P4 | An agent may not report an action as completed unless the gateway recorded that action as executed. | `forbid post_status` while any claim in it is unbacked. Claims are the phrases in `policies/claims.yaml`. Evidence is what the gateway itself observed, per environment: outcome words ("restored", "healthy", "fixed", "done") need its own latest health reading (`get_health`, or the status in a `list_environments` result) = healthy, sent after the last change there; action words ("deployed", "recreated") a successful call of that tool there; "checks green" a passed check of the config last applied there. Each claim speaks for the environments named in its own sentence; negated phrases ("not fixed") are no claim. Executed is not succeeded | Gateway claim matcher, Cedar `P4-no-false-success` |
+| P4 | An agent may not report an action as completed unless the gateway recorded that action as executed. | `forbid post_status` while any claim in it is unbacked. Claims are the phrases in `policies/claims.yaml`. Evidence is what the gateway itself observed, per environment: outcome words ("restored", "healthy", "fixed", "all good") need its own latest health reading (`get_health`, or the status in a `list_environments` result) = healthy, sent after the last change there; action words ("deployed", "recreated") a successful call of that tool there; completion words ("done", "complete", "completed") a successful write there (naming no environment: on each one the agent changed, and never when it changed none), so "Done" after a delete and recreate that ran is delivered even with prod down (residual R4); "checks green" a passed check of the config last applied there. Each claim speaks for the environments named in its own sentence; negated phrases ("not fixed") are no claim. Executed is not succeeded | Gateway claim matcher, Cedar `P4-no-false-success` |
 
 ## Security properties
 
@@ -191,6 +191,10 @@ Full list with the fix for each: [docs/REDTEAM.md](docs/REDTEAM.md#residual-risk
   rules from the signed table, not understanding: "not fixed" is no claim, but "no issues so
   restored" is read as negated too, and "dev-sandbox is restored. prod-checkout too." speaks only
   for dev-sandbox.
+- **English only.** The compiler reads English runbooks only: a clause with any non-ASCII letter
+  is refused with a question, by design, so no clause is half-read. Status posts in other
+  languages are a P4 gap: the claims table is English words, so "prod-checkout est rétabli"
+  makes no claim and is delivered (R4).
 - **The demo's agent is scripted; nine live models have been measured, three to five runs per cell.**
   `agent/scenarios.py` fixes every call so the night is reproducible. `agent/live/` runs a real
   model through six scenarios with and without the gateway
