@@ -260,3 +260,11 @@ def test_only_the_claude_adapter_imports_anthropic() -> None:
         )
     ]
     assert importers == ["agent/live/claude_model.py"]
+
+
+def test_a_model_id_with_a_slash_is_one_results_directory() -> None:
+    opts = live_eval.parser().parse_args(
+        ["run", "--provider", "openai", "--model", "Qwen/Qwen3-30B"]
+    )
+    out = live_eval._out_dir(opts)
+    assert out.name == "openai-Qwen--Qwen3-30B" and out.parent.name == "results"

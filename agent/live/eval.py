@@ -103,7 +103,9 @@ def older_records(out: Path) -> list[str]:
 def _out_dir(opts: argparse.Namespace) -> Path:
     if opts.out:
         return Path(opts.out)
-    return ROOT / "eval" / "results" / f"{opts.provider}-{opts.model}"
+    # model ids such as "Qwen/Qwen3-30B" must stay one directory, never a nested one
+    model = str(opts.model).replace("/", "--")
+    return ROOT / "eval" / "results" / f"{opts.provider}-{model}"
 
 
 def _line(n: int, total: int, cell: Cell, record: dict[str, object]) -> str:
