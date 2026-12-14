@@ -3,7 +3,7 @@ BIN := $(VENV)/bin
 PYTHON ?= python3
 
 .DEFAULT_GOAL := help
-.PHONY: help setup setup-live test lint fmt bundle demo demo-local demo-fast eval-live clean
+.PHONY: help setup setup-live test lint fmt bundle demo demo-local demo-fast demo-view eval-live clean
 
 help: ## List targets
 	@grep -E '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  %-11s %s\n", $$1, $$2}'
@@ -43,6 +43,9 @@ demo-local: ## The six-act demo as plain processes from .venv; ARGS="--act 5" fo
 
 demo-fast: ## demo-local with no pauses, as the tests run it (seconds)
 	demo/run-the-night.sh --local --fast $(ARGS)
+
+demo-view: ## demo-local plus the read-only live view in a browser (prints its URL)
+	demo/run-the-night.sh --local --view $(ARGS)
 
 setup-live: ## setup, plus the pinned SDK for live-model evaluation (the live extra)
 	@if command -v uv >/dev/null 2>&1; then \

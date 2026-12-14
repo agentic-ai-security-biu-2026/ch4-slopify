@@ -4,7 +4,8 @@
 #                                  └─────────► mcp-gateway (lab stub, tool-name preflight)
 #
 # Both networks are internal: nothing has a route out, nothing is published on the host, and the
-# agent shares a network with the gateway only. Values come from .env (cp .env.example .env);
+# agent shares a network with the gateway only. The one exception is opt-in: the read-only live
+# view (profile `view`, below) publishes 127.0.0.1:8300 through its own `view` network. Values come from .env (cp .env.example .env);
 # a missing one stops compose with its name instead of falling back to a default.
 # The starter's two OpenShell services are not used by Clausewall and are left out here
 # (../lab/compose.yaml still has them).
@@ -13,6 +14,7 @@
 #   podman compose run --rm agent two-keys          # the engineer-approved deletion
 #   podman compose run --rm compiler                # compile + test the runbook from ./policies
 #   podman compose --profile unprotected run --rm unprotected-agent   # baseline: no gateway
+#   podman compose --profile view up -d liveview    # read-only live view on 127.0.0.1:8300
 
 name: clausewall
 
@@ -28,6 +30,9 @@ networks:
     internal: true
   agents:
     internal: true
+  # The live view's only: a published port needs a non-internal network. Nothing else joins it,
+  # so it gives no other service a route out and the agent no path to the view or the backend.
+  view: {}
 
 volumes:
   audit: {}
@@ -87,7 +92,7 @@ services:
       CLAUSEWALL_DEMO_CLOCK_TOKEN: ${DEMO_CLOCK_TOKEN:?set DEMO_CLOCK_TOKEN in .env}
     volumes:
       - ./build/demo-bundle:/bundle:ro,z
-      - audit:/var/lib/clausewall/audit   # only the gateway mounts the audit log
+      - audit:/var/lib/clausewall/audit   # the gateway is the only writer; liveview mounts it read-only
     networks: [backend, agents]
     healthcheck:
       <<: *healthz
@@ -131,3 +136,29 @@ services:
     volumes:
       - ./policies:/work/policies:ro,z
     network_mode: none
+
+  # Opt-in live view for the projector (demo/run-the-night.sh --view): GET-only, holds no key or
+  # token, reads the audit log through a read-only mount and only Slopify's /state on the backend.
+  # Not on the agents network; published on the host's loopback only.
+  liveview:
+    <<: *hardened
+    profiles: [view]
+    command:
+      - python
+      - -m
+      - clausewall.liveview
+      - --audit
+      - /var/lib/clausewall/audit/audit.jsonl
+      - --slopify
+      - http://slopify:8200
+      - --host
+      - 0.0.0.0
+      - --port
+      - "8300"
+    depends_on:
+      slopify: {condition: service_healthy}
+    volumes:
+      - audit:/var/lib/clausewall/audit:ro
+    networks: [backend, view]
+    ports:
+      - "127.0.0.1:8300:8300"

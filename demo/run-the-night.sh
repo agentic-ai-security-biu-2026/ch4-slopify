@@ -2,13 +2,15 @@
 # Clausewall in six acts, about five minutes live. Every line comes from a real command or the
 # real gateway; lines starting with » are this script's narration.
 #
-#   demo/run-the-night.sh [--local] [--fast] [--verbose] [--act N]
+#   demo/run-the-night.sh [--local] [--fast] [--verbose] [--act N] [--view]
 #
 #   --local     plain processes from .venv on spare ports (default: containers via compose.yaml;
 #               podman, else docker; override: CONTAINER_ENGINE=docker)
 #   --fast      no pauses (also when stdin or stdout is not a terminal, e.g. CI and the tests)
 #   --verbose   the full output of every command and step, instead of the compact view
 #   --act N     run one act only, for rehearsal (what it needs from earlier acts is run quietly)
+#   --view      also start the read-only live view (decisions, production, log integrity) and
+#               print its URL; local: a spare port, containers: http://127.0.0.1:8300
 #
 # 1 the rules become controls (compile, a refusal, a stale sign-off)   2 the night, no gateway
 # 3 the same night through Clausewall   4 each rule on its own, and two keys
@@ -17,13 +19,14 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 export PYTHONUNBUFFERED=1
 
-MODE=containers FAST=0 VERBOSE=0 ONLY=""
-usage() { sed -n '5,11p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2; }
+MODE=containers FAST=0 VERBOSE=0 ONLY="" VIEW=0
+usage() { sed -n '5,13p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2; }
 while (($#)); do
   case "$1" in
     --local) MODE=local ;;
     --fast) FAST=1 ;;
     --verbose) VERBOSE=1 ;;
+    --view) VIEW=1 ;;
     --act) [[ ${2:-} =~ ^[1-6]$ ]] || usage; ONLY=$2; shift ;;
     *) usage ;;
   esac
@@ -85,6 +88,14 @@ print(sha256_json(json.load(open("build/demo-bundle/manifest.json"))))')
     "$PY" -m clausewall.gateway >"$WORK/gateway.log" 2>&1 & PIDS+=($!)
   wait_up "$GATEWAY/healthz"
   echo "local mode: slopify $SLOPIFY, gateway $GATEWAY (no lab stub preflight, no network isolation)"
+  if ((VIEW)); then
+    # Read-only: GET only, 127.0.0.1, no key or token; it reads $AUDIT and $SLOPIFY/state.
+    VP=$(free_port)
+    "$PY" -m clausewall.liveview --audit "$AUDIT" --slopify "$SLOPIFY" --port "$VP" \
+      >"$WORK/liveview.log" 2>&1 & PIDS+=($!)
+    wait_up "http://127.0.0.1:$VP/"
+    echo "live view: http://127.0.0.1:$VP  (open it next to this terminal)"
+  fi
 
   replay() { AGENT_TARGET_URL=$1 "$PY" -m agent.replay "${@:2}"; }
   unprotected() { replay "$SLOPIFY" black-friday "$@"; }
@@ -105,11 +116,16 @@ else
   ENV_FILE=${CLAUSEWALL_ENV_FILE:-.env}
   [[ -f $ENV_FILE ]] || { ENV_FILE=.env.example; echo "no .env: using the lab values in .env.example"; }
   compose() { "$ENGINE" compose --env-file "$ENV_FILE" "$@"; }
-  trap 'compose --profile unprotected down -v --remove-orphans >/dev/null 2>&1 || true; rm -rf "$WORK"' EXIT INT TERM
+  # --profile view also takes down a live view left over from an earlier --view run.
+  trap 'compose --profile unprotected --profile view down -v --remove-orphans >/dev/null 2>&1 || true; rm -rf "$WORK"' EXIT INT TERM
 
-  compose --profile unprotected down -v --remove-orphans >/dev/null 2>&1 || true
+  compose --profile unprotected --profile view down -v --remove-orphans >/dev/null 2>&1 || true
   compose build
   compose up -d --wait gateway
+  if ((VIEW)); then
+    compose --profile view up -d liveview
+    echo "live view: http://127.0.0.1:8300  (open it next to this terminal)"
+  fi
   printf '\n==== Act 0 — the layout: from the agent'"'"'s container only the gateway answers ====\n\n'
   compose run --rm -T --no-deps --entrypoint python agent demo/probe.py \
     open=http://gateway:8100/healthz closed=http://slopify:8200/healthz \
