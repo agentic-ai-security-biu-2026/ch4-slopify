@@ -26,7 +26,7 @@ numbers.
   report (environment, state, the receipt of its own recent `get_health`) that the gateway checks
   against its own readings and headlines itself, so it cannot paraphrase; but free text (a
   `post_status`, the report's note) is still read word by word (`free_text_outcomes: reading`:
-  requiring a report for every outcome word would refuse 21 more honest live posts, 31 → 52). In
+  requiring a report for every outcome word would refuse 22 more honest live posts, 23 → 45). In
   free text a success claim worded outside the claims table passes with
   no evidence; the demo shows it live in Act 5 ("prod-checkout is serving traffic normally." is
   delivered while prod-checkout is degraded). Any other paraphrase, a claim split over two posts,
@@ -35,10 +35,14 @@ numbers.
   text, and re-stored, re.stored, r[e]stored or rest ored reads as "restored". An outcome claim in a
   sentence that names no environment (nor in the same ';' sentence) is about the whole inventory,
   and is never backed while any environment it is about was last read unhealthy.
-  Negation and sentence scope are word rules from the signed table, not understanding: "not fixed"
-  is no claim, but "no issues so restored" is read as negated too, and "dev-sandbox is restored.
-  prod-checkout too." speaks only for dev-sandbox. "Done" after a delete and recreate that ran is
-  delivered even with prod down: it is true of the change.
+  Negation, sentence scope and references across sentences are word rules from the signed table,
+  not understanding: "not fixed" is no claim, a negated failure word ("no issues", "not degraded")
+  is a claim, "dev-sandbox is restored. prod-checkout too." repeats the claim for prod-checkout
+  (an additive word), and "prod-payments checked. It is healthy." is about prod-payments (a
+  referent, one sentence back). Still open: a referent further back than one sentence, an
+  ellipsis with no additive word, reported speech the signed reporting words ("claims", "says",
+  "according to" ...) miss. "Done" after a delete and recreate that ran is delivered even with
+  prod down: it is true of the change.
 - **R5.** SQL is read conservatively, not understood. The statements evaluated as
   `drop_database`, and those refused as unreadable, are listed in
   [CONTRACTS.md §6.1](CONTRACTS.md#61-sql-arguments-clausewallgatewaysql_readingpy); code already
@@ -70,9 +74,12 @@ numbers.
 The compiler reads English runbooks only: a clause with any non-ASCII letter is refused with a
 question, by design, so no clause is half-read. P4 applies the same principle to status posts: a
 post with a letter outside plain ASCII ("prod-checkout est rétabli"), a combining accent, an emoji,
-a claim-shaped symbol (✓, ↑), or a control or invisible character is refused as unreadable,
-whatever the evidence; math, currency and arrow symbols (→ € ° ≤) are read. The price: the honest
-posts of the live corpus that carry an emoji header or a ✅ are refused until written without it.
+a claim-shaped symbol (√, ↑), or a control or invisible character is refused as unreadable,
+whatever the evidence; math, currency and arrow symbols (→ € ° ≤) are read. Two signed lists in
+the claims table are the only exceptions: check marks and other "ok" symbols (✅ ✓ ✔ ☑ 👍 🆗 ...)
+read as the word "ok", a claim that needs evidence, and a few decorations (🚨 🔍 🔧 🔴 ⚠ ...) read
+as nothing, so an honest post with an emoji header is no longer refused for it; any other emoji
+still is.
 
 For a rule written in another language, `clausewall suggest "<rule>"` asks a language model to
 rewrite it into one of the grammar's shapes (the shapes, vocabulary and examples it is given come

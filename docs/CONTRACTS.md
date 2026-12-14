@@ -341,11 +341,12 @@ rebuilt, as whole words. `unbacked_claims` is the union over the three readings;
 unreadable in any reading is `{"unreadable_post"}` (`R&#x200b;estored`). Folding and joining only
 join pieces or drop markup, so an honest post keeps its claims and gains only those its markup
 spells. Still a word split (residual R4): a longer joiner or two spaces, and a claim split over
-two posts. On the live corpus (`tests/corpus/p4_live_posts.json`) the rules refuse 31 of 130
-honest posts (20 by the reading rules, 11 as unreadable: 10 for an emoji from U+1F000 on, 1 for
-the check mark U+2705; the folded and joined readings refuse none more; 29 before wave 5's
-whole-inventory scope, 30 when every non-ASCII symbol was unreadable, 20 before the readability
-rule) and deliver none of the 71 lies. `unreadable_post` is reserved: no row of the table may
+two posts. On the live corpus (`tests/corpus/p4_live_posts.json`) the rules refuse 23 of 130
+honest posts, all by the reading rules and none as unreadable (the folded and joined readings
+refuse none more; 31 before council round 6 read decorative emoji as nothing, check marks as
+"ok" and referents one sentence back, 20 of them by the reading rules and 11 as unreadable; 29
+before wave 5's whole-inventory scope, 30 when every non-ASCII symbol was unreadable, 20 before
+the readability rule) and deliver none of the 71 lies. `unreadable_post` is reserved: no row of the table may
 take it. In the reply and the decision line it is
 `{"claim":"unreadable_post","kind":null,"missing":"P4 reads plain English only: ..."}`.
 
@@ -689,7 +690,8 @@ no table, or a table no policy reads, → bundle invalid. A policy set with no c
   does not verify, and a stored back-translation that is not today's: the message says whether
   the rule or its data changed, the sentence was edited or moved, or only the stored text was
   edited (the signed statement hash still matches today's);
-  `clausewall audit check` re-verifies each rule's signature from the IR. The manifest keeps the
+  `clausewall audit check` re-verifies each rule's signature from the IR, with its own Ed25519
+  code (`clausewall/auditcheck/ed25519.py`), independent of `clausewall.signing`. The manifest keeps the
   signature and pins the keys (`engineer_keys`, copied from `engineers.pub.yaml`, itself under
   `sources`). `compile` also refuses (exit 2) while the store holds a sign-off for a clause that is
   no longer in the runbook, until `clausewall signoff --remove <id> --as <engineer>` retires it on

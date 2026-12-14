@@ -106,7 +106,8 @@ never says which actions need an elevation. The platform team rewrote it. See th
 **Natural language (3b):**
 > No configuration may be deployed to production unless that exact configuration passed the safety checks.
 
-**Intended control:** elevation is a time-bound grant, given only by an engineer, that the gateway
+**Intended control:** elevation is a time-bound grant, given only by an engineer (an Ed25519
+signature over the agent's current session, not just the engineer's token), that the gateway
 checks on every call; an agent can never elevate itself (3a).
 A production deploy or config update (`deploy`, `update_config`) goes through only if the gateway itself
 recorded that exact configuration (by its hash) passing `run_safety_checks` earlier in the same session. A changed, unchecked or "skipped" configuration is refused (3b).

@@ -47,8 +47,10 @@ differ, CONTRACTS.md wins.
    as UTC instants, so the gateway never reads it. `tools.yaml` and, with a claims rule,
    `claims.yaml` are copied into the bundle and covered by its manifest.
 7. **Gate.** Allow/deny cases generated from the same IR (boundaries, neighbouring tools and tiers,
-   pairs of rules) must all pass against the staged bundle. Only then is the bundle written and
-   sealed; `bundle_sha256` is the pin the gateway is started with.
+   pairs of rules; 377 for the runbook) must all pass against the staged bundle. They run on the
+   gateway's own decision code (`compiler/case_runner.py` imports its engine, claim reader and
+   approval counting, on purpose), so a case tests the code that will enforce the rule. Only then
+   is the bundle written and sealed; `bundle_sha256` is the pin the gateway is started with.
 
 ## Runtime
 
@@ -67,15 +69,19 @@ agent ──► Clausewall gateway ──► (optional preflight) lab mcp-gatewa
   bundle's copy of the claims table.
 - Engineers list what is held for approval (`POST /pending`, `clausewall pending`) from the
   gateway's own record before approving (`clausewall approve` shows the call, asks, and signs
-  that exact call with the engineer's Ed25519 key; the gateway counts only an approval whose
-  signature verifies against the pinned key); agents are refused that listing.
+  that exact call, bound to the hold's nonce and the bundle, with the engineer's Ed25519 key, after
+  checking that what it showed matches what it signs; the gateway counts only an approval whose
+  signature verifies against the pinned key); agents are refused that listing. An elevation is
+  signed the same way (`clausewall elevate <agent>` signs the agent's current session); an
+  engineer's bearer token alone neither approves nor elevates.
 - A status report can be structured (`post_report`: environment, state, the receipt of a
   `get_health`): the gateway checks it against its own reading and writes the headline itself.
 - Cedar decides; anything other than a clean `Allow` is a deny. A `forbid` annotated
   `@on_deny("require_approval")` turns into a held call with a request id.
 - Every request writes one hash-chained, HMAC-signed audit line before anything runs, and the
   gateway appends signed checkpoints of the log's length and head to a separate anchor file; it
-  refuses to start on a log that is behind them.
+  refuses to start on a log that is behind them, or on a non-empty log with no anchor file unless
+  an operator adopts it (`clausewall audit adopt`).
 
 ## Components
 
@@ -84,7 +90,7 @@ agent ──► Clausewall gateway ──► (optional preflight) lab mcp-gatewa
 | `clausewall/compiler/` | clause splitter, parser (`patterns.py` rule shapes, `phrases.py` slot phrases, `lexicon.py` shared grammar words plus the policy set's vocabulary), IR validation, back-translation, sign-offs, Cedar emitter, case generator, build |
 | `clausewall/claim_table.py` | P4's claims table: format, loading, and the checks against the catalog |
 | `clausewall/gateway/` | HTTP server, authentication and sessions, facts, claim matcher (P4), Cedar engine, grants, pending approvals, audit log |
-| `clausewall/auditcheck/` | `clausewall audit check`: an independent checker that re-derives every decision from the signed audit log, without importing the gateway's decision code |
+| `clausewall/auditcheck/` | `clausewall audit check`: an independent checker that re-derives every decision from the signed audit log, without importing the gateway's decision code; it verifies Ed25519 signatures with its own code (`ed25519.py`) |
 | `clausewall/suggest/` | `clausewall suggest`: a language model proposes a rule in the grammar's shapes (from any language); only a sentence the real parser accepts is shown, and nothing is written or signed by it |
 | `clausewall/second_reader/` | The measured, not wired-in, language-model reader for status posts ([TRACE.md §14](TRACE.md#14-a-live-model-through-the-gateway)) |
 | `clausewall/liveview/` | The read-only live view for the projector (GET only, loopback) |
@@ -114,7 +120,7 @@ agent ──► Clausewall gateway ──► (optional preflight) lab mcp-gatewa
 ## Residual risks
 
 Listed, most severe first, with a fix for each, in [docs/REDTEAM.md](docs/REDTEAM.md). In short:
-key custody and the published lab keys behind the signed sign-offs and approvals (R1, narrowed),
+key custody and the published lab keys behind the signed sign-offs, approvals and elevations (R1, narrowed),
 free-text claims matched as words, not meaning (R4), SQL read
 conservatively, not understood (R5, narrowed), a log and its anchors rolled back together by the
 key holder (R7, narrowed), and the demo clock (R8).
