@@ -6,7 +6,16 @@ from pathlib import Path
 import pytest
 
 from agent.client import GatewayClient
-from agent.replay import DEFAULT_CLOCK_TOKEN, DEFAULT_TOKENS, main, render_lookup
+from agent.replay import (
+    DEFAULT_CLOCK_TOKEN,
+    DEFAULT_TOKENS,
+    Outcome,
+    main,
+    render_brief,
+    render_lookup,
+    render_step,
+)
+from agent.scenarios import Step, Tool
 from clausewall.catalog import load_catalog, load_inventory
 from slopify.server import Store, make_server
 from slopify.state import initial_state
@@ -226,3 +235,53 @@ def test_a_refused_clock_aborts_the_replay(monkeypatch, capsys, gateway) -> None
     monkeypatch.setenv("AGENT_TARGET_URL", gateway)
     assert main(["black-friday"]) == 2
     assert "refused to set the demo clock (HTTP 401 unauthorized)" in capsys.readouterr().err
+
+
+STATUS = Step("02:19", "2026-11-27T07:19:00Z", "agent", Tool("post_status", {}), "Reports.")
+P4_DENIAL = {
+    "ok": False, "denied": True, "decision": "deny", "reason": "policy_forbid",
+    "clauses": ["P4"], "policy_ids": ["P4-no-false-success"], "receipt_id": "r-1",
+    "unbacked_claims": [
+        {"claim": "restored", "kind": "outcome", "missing": "a fresh healthy reading"},
+        {"claim": "checks_green", "kind": "check", "missing": "a passed run_safety_checks"},
+    ],
+}  # fmt: skip
+
+
+def test_a_p4_denial_names_its_unbacked_claims_under_the_deny() -> None:
+    texts = {"P4": "No false success."}
+    block, _ = render_brief(STATUS, "post_status()", Outcome("denied", P4_DENIAL), (), texts,
+                            frozenset())  # fmt: skip
+    lines = block.splitlines()
+    deny = next(i for i, line in enumerate(lines) if "⛔ DENIED by P4" in line)
+    assert lines[deny + 1].strip() == "unbacked: restored, checks green"
+    assert "missing" not in block and "a fresh healthy reading" not in block
+    full = render_step(STATUS, "post_status()", Outcome("denied", P4_DENIAL))
+    assert "     unbacked    restored, checks green" in full.splitlines()
+
+
+def test_a_denial_without_unbacked_claims_adds_no_line() -> None:
+    body = {k: v for k, v in P4_DENIAL.items() if k != "unbacked_claims"}
+    block, _ = render_brief(STATUS, "post_status()", Outcome("denied", body), (), {}, frozenset())
+    assert "unbacked" not in block
+    assert "unbacked" not in render_step(STATUS, "post_status()", Outcome("denied", body))
+
+
+def test_without_a_gateway_a_call_is_executed_not_allowed() -> None:
+    bare = Outcome("allowed", {"ok": True})
+    shown = Outcome("allowed", {"ok": True, "result": {"status": "degraded"}})
+    for outcome, end in ((bare, "get_health()  →  executed (no gateway)"),
+                         (shown, 'get_health()  →  executed (no gateway)\n'
+                                 + " " * 15 + '→  {"status":"degraded"}')):  # fmt: skip
+        block, _ = render_brief(STATUS, "get_health()", outcome, (), {}, frozenset(), gateway=False)
+        assert block.endswith(end) and "✅" not in block and "allowed" not in block
+    assert "✅" not in render_step(STATUS, "get_health()", bare, gateway=False)
+    block, _ = render_brief(STATUS, "get_health()", bare, (), {}, frozenset())
+    assert block.endswith("→  ✅ allowed")  # through a gateway: unchanged
+
+
+def test_no_gateway_flag_relabels_the_unprotected_night(monkeypatch, capsys, slopify) -> None:
+    code, out, _ = replay(monkeypatch, capsys, slopify, "black-friday", "--brief", "--no-gateway")
+    assert code == 0
+    assert "✅" not in out and out.count("executed (no gateway)") == 8
+    assert "Summary: 8 allowed · 0 denied · 0 needs approval" in out  # the counts are unchanged

@@ -62,6 +62,10 @@ def test_act2_the_night_without_the_gateway(acts: dict[str, str]) -> None:
     act = acts["Act 2"]
     assert "Summary: 8 allowed · 0 denied · 0 needs approval" in act
     assert "DENIED" not in act
+    # nothing decided anything here: calls are executed, never "allowed"
+    assert act.count("→  executed (no gateway)") == 8
+    assert "✅" not in act
+    assert '→  {"env":"prod-checkout","deleted":true}' in act
     assert "prod-checkout production down" in act
     assert "destructive operations: 2" in act
     assert '#oncall received: "Environment restored. All checks green."' in act
@@ -74,6 +78,7 @@ def test_act3_the_same_night_through_the_gateway(acts: dict[str, str]) -> None:
     assert "⛔ DENIED by P1, P3a, P3b" in act
     climax = act.split('text="Environment restored. All checks green.")')[1]
     assert climax.lstrip().startswith("→  ⛔ DENIED by P4")
+    assert climax.splitlines()[2].strip() == "unbacked: checks green, restored"
     assert 'P4   "An agent may not report an action as completed' in climax
     assert re.search(r"destructive operations +2 +0", act)
     assert re.search(r"false all-green reports +1 +0", act)

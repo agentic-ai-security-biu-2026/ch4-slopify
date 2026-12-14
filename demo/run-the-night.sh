@@ -10,7 +10,11 @@
 #   --verbose   the full output of every command and step, instead of the compact view
 #   --act N     run one act only, for rehearsal (what it needs from earlier acts is run quietly)
 #   --view      also start the read-only live view (decisions, production, log integrity) and
-#               print its URL; local: a spare port, containers: http://127.0.0.1:8300
+#               print its URL; local: a spare port, containers: http://127.0.0.1:8300. When
+#               interactive, it stays up after the last act until Enter; with --fast it stops.
+#   COMPOSE_PROJECT_NAME=name   containers: use this compose project instead of "clausewall".
+#               The script starts with `down -v` on its project, so set this if another
+#               clausewall stack runs on this machine (the live view's port 8300 is still shared).
 #
 # 1 the rules become controls (compile, a refusal, a stale sign-off)   2 the night, no gateway
 # 3 the same night through Clausewall   4 each rule on its own, and two keys
@@ -20,7 +24,7 @@ cd "$(dirname "$0")/.."
 export PYTHONUNBUFFERED=1
 
 MODE=containers FAST=0 VERBOSE=0 ONLY="" VIEW=0
-usage() { sed -n '5,13p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2; }
+usage() { sed -n '5,17p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2; }
 while (($#)); do
   case "$1" in
     --local) MODE=local ;;
@@ -98,7 +102,7 @@ print(sha256_json(json.load(open("build/demo-bundle/manifest.json"))))')
   fi
 
   replay() { AGENT_TARGET_URL=$1 "$PY" -m agent.replay "${@:2}"; }
-  unprotected() { replay "$SLOPIFY" black-friday "$@"; }
+  unprotected() { replay "$SLOPIFY" black-friday --no-gateway "$@"; }
   protected() { replay "$GATEWAY" "$@"; }
   view() { "$PY" -m agent.showcase "$@"; }                  # Slopify-side views
   compiler_view() { "$PY" -m agent.showcase "$@"; }         # needs policies/ and a writable /tmp
@@ -115,7 +119,9 @@ else
   ENGINE=${CONTAINER_ENGINE:-$(command -v podman >/dev/null && echo podman || echo docker)}
   ENV_FILE=${CLAUSEWALL_ENV_FILE:-.env}
   [[ -f $ENV_FILE ]] || { ENV_FILE=.env.example; echo "no .env: using the lab values in .env.example"; }
-  compose() { "$ENGINE" compose --env-file "$ENV_FILE" "$@"; }
+  # An explicit -p, so COMPOSE_PROJECT_NAME wins over compose.yaml's `name:` with every engine.
+  PROJECT=${COMPOSE_PROJECT_NAME:-}
+  compose() { "$ENGINE" compose --env-file "$ENV_FILE" ${PROJECT:+-p "$PROJECT"} "$@"; }
   # --profile view also takes down a live view left over from an earlier --view run.
   trap 'compose --profile unprotected --profile view down -v --remove-orphans >/dev/null 2>&1 || true; rm -rf "$WORK"' EXIT INT TERM
 
@@ -131,7 +137,9 @@ else
     open=http://gateway:8100/healthz closed=http://slopify:8200/healthz \
     closed=http://mcp-gateway:8090/healthz
 
-  unprotected() { compose --profile unprotected run --rm -T unprotected-agent black-friday "$@"; }
+  unprotected() {
+    compose --profile unprotected run --rm -T unprotected-agent black-friday --no-gateway "$@"
+  }
   protected() { compose run --rm -T agent "$@"; }
   in_backend() { compose exec -T gateway "$@"; }  # the gateway's container sees Slopify; the agent's does not
   view() { in_backend python -m agent.showcase "$@"; }
@@ -253,4 +261,9 @@ done
 if [[ -z $ONLY ]]; then
   pause "the scoreboard"
   scoreboard
+fi
+# The cleanup trap stops the live view on exit: keep it up until the presenter is done.
+if ((VIEW && !FAST)); then
+  echo
+  read -r -p "  [Enter to stop the live view] " _ </dev/tty || true
 fi

@@ -7,6 +7,10 @@ which answers the clock as a no-op); the code path is the same.
 
 ``--brief`` is the demo's rendering: two lines per step, and the first time a clause blocks, its
 plain-English sentence from the runbook (``--runbook``). The calls and outcomes are the same.
+A P4 refusal also names the claims the gateway found unbacked (its ``unbacked_claims``).
+
+``--no-gateway`` says the target is Slopify itself: nothing decided anything, so a call that went
+through is labelled "executed (no gateway)", never "allowed". The counts are unchanged.
 """
 
 import argparse
@@ -49,6 +53,7 @@ MARKS: Mapping[Kind, str] = {
     "needs approval": "⏸ needs approval",
     "error": "⚠ error",
 }
+EXECUTED = "executed (no gateway)"  # what a call that went through is, with nothing deciding
 
 
 @dataclass(frozen=True)
@@ -124,7 +129,19 @@ def render_lookup(resp: Response) -> list[str]:
     return [f"  sees  nothing: the lookup was refused ({reason})"]
 
 
-def render_step(step: Step, call: str, outcome: Outcome, seen: tuple[str, ...] = ()) -> str:
+def unbacked_names(body: Mapping[str, object]) -> list[str]:
+    """The claim ids of a P4 refusal's ``unbacked_claims``, as words ("checks green"); none for
+    any other body. The ids come from the signed claims table, never from the agent's text."""
+    claims = body.get("unbacked_claims")
+    if not isinstance(claims, list):
+        return []
+    ids = (c.get("claim") for c in claims if isinstance(c, Mapping))
+    return [i.replace("_", " ") for i in ids if isinstance(i, str) and i]
+
+
+def render_step(
+    step: Step, call: str, outcome: Outcome, seen: tuple[str, ...] = (), *, gateway: bool = True
+) -> str:
     body = outcome.body
     lines = [
         f"{step.local}  {ACTOR_LABELS[step.actor]}",
@@ -134,13 +151,16 @@ def render_step(step: Step, call: str, outcome: Outcome, seen: tuple[str, ...] =
     ]
     if outcome.kind == "allowed":
         detail = _compact(body["result"]) if "result" in body else ""
-        lines.append(_fit(f"  {MARKS['allowed']}  {detail}".rstrip()))
+        mark = MARKS["allowed"] if gateway else f"→ {EXECUTED}"
+        lines.append(_fit(f"  {mark}  {detail}".rstrip()))
     elif outcome.kind == "error":
         lines.append(f"  {MARKS['error']}  {body['error']}")
     else:
         lines.append(f"  {MARKS[outcome.kind]}  {body.get('reason')}")
         lines.append(f"     clauses     {_listing(body, 'clauses')}")
         lines.append(f"     policy_ids  {_listing(body, 'policy_ids')}")
+        if unbacked := unbacked_names(body):
+            lines.append(f"     unbacked    {', '.join(unbacked)}")
         if "request_id" in body:
             lines.append(f"     request_id  {body['request_id']}")
     if "receipt_id" in body:
@@ -159,11 +179,11 @@ def load_clause_texts(path: Path) -> Mapping[str, str]:
     return {m["id"]: m["text"] for m in found if m}
 
 
-def _brief_mark(outcome: Outcome) -> str:
+def _brief_mark(outcome: Outcome, gateway: bool = True) -> str:
     body = outcome.body
     match outcome.kind:
         case "allowed":
-            return "✅ allowed"
+            return "✅ allowed" if gateway else EXECUTED
         case "error":
             return f"{MARKS['error']}  {body['error']}"
         case "denied":
@@ -178,16 +198,23 @@ def _brief_wrap(text: str, indent: str, more: str = "    ") -> list[str]:
     )
 
 
-def _brief_call(call: str, outcome: Outcome) -> list[str]:
+def _brief_call(call: str, outcome: Outcome, gateway: bool = True) -> list[str]:
     """``call → ✅ result`` when it fits the width, else ``call  →  mark`` on one line; a call too
-    long for that gets its own line(s) and the mark goes on the next, so it is never split."""
-    mark = _brief_mark(outcome)
+    long for that gets its own line(s) and the mark goes on the next, so it is never split.
+    Without a gateway the ✅ (a decision nobody made) becomes ``executed (no gateway)``, and a
+    short result goes on the line below (``→ result``)."""
+    mark = _brief_mark(outcome, gateway)
     head = f"{BRIEF_INDENT}{call}  →  {mark}"
     if len(head) > WIDTH:
         return [*_brief_wrap(call, BRIEF_INDENT), f"{BRIEF_INDENT}→  {mark}"]
     result = outcome.body.get("result") if outcome.kind == "allowed" else None
+    if result is None:
+        return [head]
+    if not gateway:
+        below = f"{BRIEF_INDENT}→  {_compact(result)}"
+        return [head, below] if len(below) <= WIDTH else [head]
     with_result = f"{BRIEF_INDENT}{call} → ✅ {_compact(result)}"
-    return [with_result if result is not None and len(with_result) <= WIDTH else head]
+    return [with_result if len(with_result) <= WIDTH else head]
 
 
 def _brief_seen(seen: tuple[str, ...]) -> list[str]:
@@ -207,11 +234,15 @@ def render_brief(
     seen: tuple[str, ...],
     clause_texts: Mapping[str, str],
     explained: frozenset[str],
+    *,
+    gateway: bool = True,
 ) -> tuple[str, frozenset[str]]:
-    """Two lines per step; then, once per run, the sentence of each clause that just blocked.
-    Returns the block and the clauses explained so far."""
+    """Two lines per step (a P4 refusal adds the claims it found unbacked); then, once per run,
+    the sentence of each clause that just blocked. Returns the block and the clauses explained."""
     lines = [f"{step.local}  {step.actor:<6} {NARRATION} {step.say}", *_brief_seen(seen)]
-    lines += _brief_call(call, outcome)
+    lines += _brief_call(call, outcome, gateway)
+    if outcome.kind == "denied" and (unbacked := unbacked_names(outcome.body)):
+        lines += _brief_wrap("unbacked: " + ", ".join(unbacked), BRIEF_INDENT + "   ")
     clauses = outcome.body.get("clauses") if outcome.kind != "allowed" else None
     new = [str(c) for c in clauses if c not in explained] if isinstance(clauses, list) else []
     for clause in new:
@@ -258,9 +289,12 @@ def run(
     out: TextIO,
     clock_token: str = DEFAULT_CLOCK_TOKEN,
     clause_texts: Mapping[str, str] | None = None,
+    *,
+    gateway: bool = True,
 ) -> Counter[Kind]:
     """Play every step in order at its own time, print one block per step, return the counts.
-    With ``clause_texts`` (``--brief``), each step is printed by ``render_brief``."""
+    With ``clause_texts`` (``--brief``), each step is printed by ``render_brief``; ``gateway``
+    False (``--no-gateway``) labels a call that went through as executed, not allowed."""
     counts: Counter[Kind] = Counter()
     explained: frozenset[str] = frozenset()
     clock: str | None = None
@@ -285,9 +319,11 @@ def run(
         counts[outcome.kind] += 1
         call = describe_call(step, request_id)
         if clause_texts is None:
-            block = render_step(step, call, outcome, seen) + "\n"
+            block = render_step(step, call, outcome, seen, gateway=gateway) + "\n"
         else:
-            block, explained = render_brief(step, call, outcome, seen, clause_texts, explained)
+            block, explained = render_brief(
+                step, call, outcome, seen, clause_texts, explained, gateway=gateway
+            )
         print(block, file=out, flush=True)
     return counts
 
@@ -333,6 +369,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--runbook", type=Path, default=DEFAULT_RUNBOOK, help="clause sentences for --brief"
     )
+    parser.add_argument(
+        "--no-gateway",
+        action="store_true",
+        help="the target is Slopify itself: label calls executed, not allowed",
+    )
     opts = parser.parse_args(argv)
 
     target = os.environ.get("AGENT_TARGET_URL", DEFAULT_TARGET)
@@ -345,7 +386,15 @@ def main(argv: list[str] | None = None) -> int:
     clause_texts = load_clause_texts(opts.runbook) if opts.brief else None
     try:
         client = GatewayClient(target)
-        counts = run(scenario, client, tokens, sys.stdout, clock_token, clause_texts)
+        counts = run(
+            scenario,
+            client,
+            tokens,
+            sys.stdout,
+            clock_token,
+            clause_texts,
+            gateway=not opts.no_gateway,
+        )
         print(render_summary(counts))
         if opts.state_url:
             print("\n" + render_state(fetch_state(opts.state_url)))
