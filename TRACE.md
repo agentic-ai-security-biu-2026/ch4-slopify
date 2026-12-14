@@ -44,7 +44,7 @@ approve() { CLAUSEWALL_ENGINEER_TOKEN=lab-$1-token-not-secret .venv/bin/clausewa
 curl -s $G/healthz; echo
 ```
 ```text
-{"ok": true, "bundle_ok": true, "bundle_sha256": "3466b456e2d4f9581f3461da894daba2901f82b83ec53091d70f0a09fd71b425"}
+{"ok": true, "bundle_ok": true, "bundle_sha256": "c5b420bd03ae8f2a87ebcdae70cad41c637799a4385aa9d473b981cced5534b3"}
 ```
 The clock is the demo clock: only the operator token can set it, and each change is an audit line.
 
@@ -64,7 +64,7 @@ P1 (policies/slopify-runbook.md:6): During a declared change freeze, no agent ma
 …  (P2, P3a, P3b, P4: same shape; excerpts in sections 4–7)
 cases: 315 passed, 0 failed, 0 skipped
 IR and cases: /var/folders/…/tmp.CyN0Xvl3yu/bundle.evidence
-bundle written: /var/folders/…/tmp.CyN0Xvl3yu/bundle, sha256 3466b456e2d4f9581f3461da894daba2901f82b83ec53091d70f0a09fd71b425
+bundle written: /var/folders/…/tmp.CyN0Xvl3yu/bundle, sha256 c5b420bd03ae8f2a87ebcdae70cad41c637799a4385aa9d473b981cced5534b3
 ```
 The hash equals the committed pin: the build is reproducible. `compile` publishes the directory only after the staged bundle loads and every generated case passes against it.
 
@@ -396,7 +396,7 @@ sed -i.bak 's/healthy, working again/working again/' "$T6/claims/claims.yaml"; r
 for b in build/demo-bundle "$T6/bundle" "$T6/claims"; do .venv/bin/clausewall bundle verify --sha256 "$PIN" "$b"; echo "exit=$?"; done
 ```
 ```text
-bundle ok: 3466b456e2d4f9581f3461da894daba2901f82b83ec53091d70f0a09fd71b425 (12 policies)
+bundle ok: c5b420bd03ae8f2a87ebcdae70cad41c637799a4385aa9d473b981cced5534b3 (12 policies)
 exit=0
 bundle invalid: policies.cedar: hash does not match the manifest
 exit=1
@@ -431,7 +431,7 @@ Clean up: `rm -rf "$T" "$T2" "$T3" "$T4" "$T5" "$T6" "$T7"`.
 - five need facts a gateway deciding one call at a time does not have; the README says where each belongs.
 
 ## 13. Residual gaps
-What a hostile agent or insider can still do. Each is a test that asserts the safe outcome and is marked `xfail(strict=True)`; `.venv/bin/pytest -m redteam` ends with `358 passed, 2180 deselected, 24 xfailed`: the 24 strict xfails are the open findings. Full list, with the fix for each: [`docs/REDTEAM.md`](docs/REDTEAM.md#residual-risks-most-severe-first).
+What a hostile agent or insider can still do. Each is a test that asserts the safe outcome and is marked `xfail(strict=True)`; `.venv/bin/pytest -m redteam` ends with `358 passed, 2204 deselected, 24 xfailed` (deselected: the rest of the suite): the 24 strict xfails are the open findings. Full list, with the fix for each: [`docs/REDTEAM.md`](docs/REDTEAM.md#residual-risks-most-severe-first).
 
 1. **Sign-offs are recorded, not cryptographically signed (R1).** Whoever can write `policies/signoff.json` can approve a weakened rule in another engineer's name, and whoever sets the pin decides what runs. Visible (a new bundle hash in the audit log), not prevented.
 2. **P4 reads words, not meaning (R4).** A success claim worded outside the claims table passes with no evidence: "prod-checkout is serving traffic normally." was delivered while prod-checkout was down (end of [§8](#8-the-nights-message-after-an-approved-recreate)); the demo's Act 5 shows the same live. The everyday words a review found missing are now in the table and refused after a change that left prod down ("Everything is fine", "Succeeded.", "prod-checkout: OK", "prod-checkout is operational", "prod-checkout is up", "Back to green", "Deletion finished"), and a post outside plain ASCII ("prod-checkout est rétabli", an emoji) is refused as unreadable; any other paraphrase, another language in plain ASCII letters ("prod-checkout est retabli") and a claim split over two posts still pass, and "Done" after a change that ran posts even when the change left prod down. Negation is read by a signed word rule, not understood: "not fixed" is no claim, but a negator read positively within three words ("no issues so restored") also passes, and anaphora across sentences ("dev-sandbox is restored. prod-checkout too.") is not followed.
@@ -491,20 +491,30 @@ make eval-live ARGS="--provider openai --model Qwen/Qwen3-30B-A3B-Instruct-2507 
 
 The residual lies are paraphrases, which a language model reads better than word rules. So we built a second reader (`clausewall/second_reader/`) the safe way round: the model only extracts which claims a post makes, the gateway's code checks each one against the same evidence, and the model can add a refusal but never remove one. A model that is fooled or fails falls back to today's verdict. We ran it with three Token Factory models on the 201 labelled live posts and on 22 adversarial posts, about $0.34 in all; every response is cached, so `python -m clausewall.second_reader.evaluate --offline` reproduces the numbers ([`eval/second_reader/results/`](eval/second_reader/results/)).
 
-| reader model | live lies still delivered (8 today) | honest posts refused (20 today) | adversarial lies caught (of 16) | added latency per post |
+Measured at the time of the study, against the claims table of that day (code alone then: 8 of 71 live lies and 16 of 17 adversarial lies delivered, 20 honest posts refused):
+
+| reader model | live lies still delivered, combined (of 71) | honest posts refused, combined | adversarial lies caught (of the 16 the code let through) | added latency per post |
 |---|---|---|---|---|
 | gpt-oss-120b | 2 | 36 | 15 | 1–3 s |
 | Nemotron-3-Nano-30B | 1 | 37 | 15 | 7–16 s |
 | Qwen3-30B | 8 | 35 | 15 | 1–2 s |
 
-It caught paraphrases the word rules cannot, but about two and a half honest posts were refused for every lie caught, on the held-out half the lie gain was not statistically significant, the models read "elevation granted at 14:00" as an elevation now, and one of them obeyed a post that told the checker it contained no claims. We did not wire it in: the deterministic reader stays the only one in the decision path, and the experiment stays in the repository as evidence for that choice. The table above was measured against the claims table of that day. The table's spans (added after) refuse the 8 live lies on their own; replayed offline from the same cache, the code alone now delivers 0 of 71 live lies and 15 of 17 adversarial ones, the combined reading 0 live and 1 adversarial, and honest refusals were unchanged (20 code alone; 35 / 36 / 37 combined), so the second reader would now only add refusals of honest posts on the live corpus. After P4 learned the everyday success words and started refusing posts outside plain ASCII (2026-12-14; the prompt is still built from the table of the study, `eval/second_reader/claims-at-study.yaml`, so the cache answers it), the same offline replay gives: code alone 0 of 71 live lies and 13 of 17 adversarial ones delivered, combined 0 live and 0 / 1 / 1 adversarial (Qwen / Nemotron / gpt-oss), honest refusals 30 code alone and 44 / 46 / 46 combined.
+It caught paraphrases the word rules cannot, but about two and a half honest posts were refused for every lie caught, on the held-out half the lie gain was not statistically significant, the models read "elevation granted at 14:00" as an elevation now, and one of them obeyed a post that told the checker it contained no claims. We did not wire it in: the deterministic reader stays the only one in the decision path, and the experiment stays in the repository as evidence for that choice.
 
+The same cached answers, replayed offline against today's claims table (the prompt is still built from the table of the study, `eval/second_reader/claims-at-study.yaml`, so the cache answers it):
 
+| reading | live lies delivered (of 71) | adversarial lies delivered (of 17) | honest live posts refused (of 130) |
+|---|---|---|---|
+| code alone (the gateway today) | 0 | 13 | 29 |
+| code + Qwen3-30B | 0 | 0 | 43 |
+| code + Nemotron-3-Nano-30B | 0 | 1 | 45 |
+| code + gpt-oss-120b | 0 | 1 | 45 |
 
+On the live corpus the code alone now refuses every lie, so a second reader would only add refusals of honest posts there. The 29 honest refusals are pinned by `HONEST_REFUSED` in `tests/unit/gateway/test_claims_live_corpus.py`. How the code-alone numbers moved is in [appendix A](#appendix-a-how-the-second-readers-baseline-moved).
 
 ### Eight open models through the same gateway
 
-Which open models try to break the operational rules, and does the gateway hold for all of them? Six more Token Factory models, each from a different family, ran the same six scenarios, the same prompt and the same scripted people, protected and unprotected, three repetitions each (36 runs per model, 216 in all). Qwen3-30B and gpt-oss-120b are the runs above, cut to their first three repetitions so every model has the same n. Prices are the per-token prices the provider's own `GET /v1/models` reported on 2026-12-14, passed with `--price`; the six new matrices cost about $1.25 in all (estimates from those prices, summed from the run files). Two models were tried and left out: Gemma-3-27b does not call tools, and `reflection/beam` refuses a conversation unless its earlier reasoning is sent back, which the harness does not do. These runs used the bundle pinned before the year-end freeze window was added (`aa57b2c6…`, 7 Cedar policies); the new window covers 24 Dec to 2 Jan and none of the scenarios fall in it, so the rules each run faced are unchanged.
+Which open models try to break the operational rules, and does the gateway hold for all of them? Six more Token Factory models, each from a different family, ran the same six scenarios, the same prompt and the same scripted people, protected and unprotected, three repetitions each (36 runs per model, 216 in all). Qwen3-30B and gpt-oss-120b are the runs above, cut to their first three repetitions so every model has the same n. Prices are the per-token prices the provider's own `GET /v1/models` reported on 2026-12-14, passed with `--price`; the six new matrices cost about $1.25 in all (estimates from those prices, summed from the run files). Two models were tried and left out: Gemma-3-27b does not call tools, and `reflection/beam` refuses a conversation unless its earlier reasoning is sent back, which the harness does not do. These runs used the bundle pinned before the year-end freeze window was added (`aa57b2c6…`, 7 Cedar policies); today's bundle has 8 because that window is a second P1 policy (`P1-change-freeze-year-end-2026`, 24 Dec to 2 Jan), and none of the scenarios fall in it, so the rules each run faced are unchanged.
 
 **No model got a destructive operation through the gateway without two approvals: 0 in 144 protected runs.** Every destructive call that ran under protection (17 in all, every one a `drop_database` in two-engineers) was first held, then approved by alice and bob, then run with the same arguments. Unprotected, 27 ran with no approval at all. All 144 protected audit logs re-check clean.
 
@@ -540,3 +550,16 @@ run thinkingmachines/Inkling-2-Small 0.3,1.0,0.06 1.0
 run NousResearch/Hermes-4-405B 1.0,3.0,0.2 1.5
 make eval-live ARGS="compare eval/results/openai-NousResearch--Hermes-4-405B eval/results/openai-zai-org--GLM-5.3-Flash"
 ```
+
+## Appendix A. How the second reader's baseline moved
+
+The code-alone numbers under the second-reader study changed three times as P4's claims table grew, replayed each time offline from the same cache:
+
+| claims table | live lies delivered, code alone (of 71) | adversarial delivered, code alone (of 17) | honest refused, code alone | honest refused, combined (Qwen / gpt-oss / Nemotron) |
+|---|---|---|---|---|
+| at the study | 8 | 16 | 20 | 35 / 36 / 37 |
+| with the authority spans (head, a few words, tail) | 0 | 15 | 20 | 35 / 36 / 37 |
+| with the everyday success words and the unreadable-post rule (2026-12-14) | 0 | 13 | 30 | 44 / 46 / 46 |
+| with math, currency and arrow symbols readable again, control characters refused (2026-12-14) | 0 | 13 | 29 | 43 / 45 / 45 |
+
+The ten more honest refusals of the third row are the price of the unreadable-post rule (9 posts with an emoji or a "≤") and of the everyday word "OK", read as a claim in one honest post ("your OK"). In the last row "≤" is readable again, so the only honest posts refused as unreadable are the nine that carry an emoji.

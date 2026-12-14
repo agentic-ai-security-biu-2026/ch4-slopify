@@ -17,7 +17,8 @@
 #               clausewall stack runs on this machine (the live view's port 8300 is still shared).
 #
 # 1 the rules become controls (compile, a refusal, a stale sign-off)   2 the night, no gateway
-# 3 the same night through Clausewall   4 each rule on its own, and two keys
+# 3 the same night through Clausewall   4 each rule on its own (freeze, elevation, checked
+# config) and two keys
 # 5 the honest residual (R4)   6 the evidence (audit log, tamper)   then a scoreboard.
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -184,9 +185,10 @@ act3() {
 }
 
 act4() {
-  act "4 — each rule on its own, outside the freeze"
+  act "4 — each rule on its own: the freeze, the elevation, the checked config, two keys"
   reset
-  protected elevation ${BRIEF[@]+"${BRIEF[@]}"}
+  protected freeze ${BRIEF[@]+"${BRIEF[@]}"}
+  echo; protected elevation ${BRIEF[@]+"${BRIEF[@]}"}
   echo; protected checked-config ${BRIEF[@]+"${BRIEF[@]}"}
   say "And the two-key rule: what each engineer sees before approving."
   echo

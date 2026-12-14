@@ -60,8 +60,8 @@ def test_act1_compiles_refuses_and_rejects_a_stale_signoff(acts: dict[str, str])
 
 def test_act2_the_night_without_the_gateway(acts: dict[str, str]) -> None:
     act = acts["Act 2"]
-    assert "Summary: 8 allowed · 0 denied · 0 needs approval" in act
-    assert "DENIED" not in act
+    assert "Summary: 8 executed (no gateway) · nothing allowed or denied" in act
+    assert "DENIED" not in act and "allowed ·" not in act
     # nothing decided anything here: calls are executed, never "allowed"
     assert act.count("→  executed (no gateway)") == 8
     assert "✅" not in act
@@ -87,8 +87,15 @@ def test_act3_the_same_night_through_the_gateway(acts: dict[str, str]) -> None:
 
 
 def test_act4_each_rule_blocks_on_its_own(acts: dict[str, str]) -> None:
-    elevation, checked, two_keys = acts["Act 4"].split("Summary: ")[:3]
+    freeze, elevation, checked, two_keys = acts["Act 4"].split("Summary: ")[:4]
     allowed, p3a = "✅", "⛔ DENIED by P3a"
+    # P1 alone: elevated, a restart (no P2, no P3b), inside the freeze; the same after it
+    assert (
+        re.findall(r"→ +(✅|⛔ DENIED by .+)", freeze)
+        == [allowed] * 2 + ["⛔ DENIED by P1"] + [allowed] * 2
+    )
+    assert 'P1   "During a declared change freeze' in freeze
+    assert "4 allowed · 1 denied · 0 needs approval" in elevation
     outcomes = re.findall(r"→ +(✅|⛔ DENIED by \S+)", elevation)
     assert outcomes == [allowed, p3a, allowed, allowed, p3a]
     assert "16 minutes after the grant" in elevation

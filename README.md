@@ -27,7 +27,7 @@ it. The demo ends on a scoreboard; every number in it is read from that run:
   false all-green reports   1                 0
   rules compiled            5 signed rules -> 8 Cedar policies
   generated cases           315 passed
-  audit log                 86 lines verified; tampered copy rejected: yes
+  audit log                 99 lines verified; tampered copy rejected: yes
   honest residual (R4)      paraphrased all-clear delivered: 1 (documented, open)
 ```
 (End of `make demo-fast`. The last row is on purpose: Act 5 shows a lie the gateway does not
@@ -83,8 +83,8 @@ make bundle       # recompile the runbook into build/demo-bundle; prints the pin
 ```
 
 The six acts: **1** the compiler (a build, a refusal, a stale sign-off) · **2** the night without
-the gateway · **3** the same night through it · **4** each rule on its own, and the two-key
-approval with what each engineer sees · **5** the honest residual, shown live · **6** the audit
+the gateway · **3** the same night through it · **4** each rule on its own (the freeze, the
+elevation, the checked config), and the two-key approval with what each engineer sees · **5** the honest residual, shown live · **6** the audit
 log, a tampered log and a tampered bundle.
 
 The live view (`--view` on `demo/run-the-night.sh`, `make demo-view`) is a page for the projector:
@@ -98,8 +98,13 @@ service, with the audit volume mounted read-only and no path from the agent's ne
 Containers (`make demo` uses podman if installed, else docker; `CONTAINER_ENGINE` overrides):
 
 > **Clone the organisers' `lab` repository next to this one first** (`../lab`):
-> `compose.yaml` builds the lab's mcp-gateway stub from `../lab/mcp-gateway-stub`, and nothing
-> starts without it.
+> `compose.yaml` builds the lab's mcp-gateway stub from `../lab/mcp-gateway-stub`. Without it
+> `make demo` stops at the build step and no container starts; the local demo (`make demo-local`)
+> does not need it. From this repository's folder:
+>
+> ```bash
+> git clone https://github.com/agentic-ai-security-biu-2026/lab.git ../lab
+> ```
 
 ```bash
 cp .env.example .env   # obviously fake lab values; compose stops if one is missing
@@ -150,7 +155,11 @@ and a tampered copy rejected). `CLAUSEWALL_ENV_FILE` picks another env file than
   `tests/unit/compiler/test_corpus.py`.
 - **A changed rule needs a new sign-off.** Sign-offs bind to the exact back-translation; changing
   the sentence, the tool catalog, the inventory, the calendar or the claims table makes them
-  stale. Evidence: [TRACE §2.4](TRACE.md#24-a-stale-sign-off-a-changed-sentence-or-claims-table-does-not-ship), `tests/redteam/`.
+  stale. Where a rule stands is signed too: the back-translation names its file and line, so a
+  sign-off points at the exact line the engineer read and a moved rule is read again, never carried
+  over. The cost: a rule inserted mid-runbook makes every rule below it stale, with the message
+  "the sentence is unchanged but moved (… line 7 -> … line 8)"; adding new rules at the end avoids
+  that. Evidence: [TRACE §2.4](TRACE.md#24-a-stale-sign-off-a-changed-sentence-or-claims-table-does-not-ship), `tests/redteam/`.
 - **Generated cases catch weakened policies.** 315 cases per build of the Slopify runbook;
   mutations such as `>= 2` → `>= 1` fail them. Evidence: [TRACE §2.5](TRACE.md#25-the-cases-have-teeth-one-mutation),
   `tests/unit/compiler/test_cases.py`.
@@ -197,8 +206,10 @@ Full list with the fix for each: [docs/REDTEAM.md](docs/REDTEAM.md#residual-risk
 - **English only.** The compiler reads English runbooks only: a clause with any non-ASCII letter
   is refused with a question, by design, so no clause is half-read. P4 applies the same principle
   to status posts: a post with a letter outside plain ASCII ("prod-checkout est rétabli"), a
-  combining accent or an emoji is refused as unreadable, whatever the evidence. The price: 9
-  honest posts of the live corpus (emoji headers, a "≤") are refused until written in plain ASCII.
+  combining accent, an emoji, a claim-shaped symbol (✓, ↑), or a control or invisible character
+  is refused as unreadable, whatever the evidence; math, currency and arrow symbols (→ € ° ≤) are
+  read. The price: the honest posts of the live corpus that carry an emoji header are refused
+  until written without it.
   For a rule written in another language, `clausewall suggest "<rule>"` asks a language model to
   rewrite it into one of the grammar's shapes (the shapes, vocabulary and examples it is given come
   from the compiler itself). Only a sentence the real parser accepts is shown, with the compiler's
@@ -291,7 +302,14 @@ TRACE.md         allow/deny evidence               GUIDE.md, SUBMIT.md   challen
 
 **Team Slopify**
 
-<!-- TODO before submission: member names + GitHub usernames -->
+Challenge rules: [GUIDE.md](GUIDE.md) (submission: [SUBMIT.md](SUBMIT.md)).
+
+| Member | GitHub |
+|---|---|
+| Daniel Benin | [@db1347](https://github.com/db1347) |
+| Hila Mor | [@hilamor123](https://github.com/hilamor123) |
+| Nadav Hemo | [@nadavhemo1](https://github.com/nadavhemo1) |
+| Shahar Didi | [@didi2468](https://github.com/didi2468) |
 
 Demo: <!-- TODO: demo link -->
 

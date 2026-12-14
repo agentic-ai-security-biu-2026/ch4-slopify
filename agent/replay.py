@@ -10,7 +10,7 @@ plain-English sentence from the runbook (``--runbook``). The calls and outcomes 
 A P4 refusal also names the claims the gateway found unbacked (its ``unbacked_claims``).
 
 ``--no-gateway`` says the target is Slopify itself: nothing decided anything, so a call that went
-through is labelled "executed (no gateway)", never "allowed". The counts are unchanged.
+through is labelled "executed (no gateway)", never "allowed", in each step and in the summary.
 """
 
 import argparse
@@ -328,11 +328,16 @@ def run(
     return counts
 
 
-def render_summary(counts: Counter[Kind]) -> str:
-    text = (
-        f"Summary: {counts['allowed']} allowed · {counts['denied']} denied · "
-        f"{counts['needs approval']} needs approval"
-    )
+def render_summary(counts: Counter[Kind], *, gateway: bool = True) -> str:
+    """The run's counts. Without a gateway nothing allowed or denied anything: the calls that
+    went through were executed, and only Slopify's own errors can stop one."""
+    if gateway:
+        text = (
+            f"Summary: {counts['allowed']} allowed · {counts['denied']} denied · "
+            f"{counts['needs approval']} needs approval"
+        )
+    else:
+        text = f"Summary: {counts['allowed']} {EXECUTED} · nothing allowed or denied"
     return text + (f" · {counts['error']} error" if counts["error"] else "")
 
 
@@ -395,7 +400,7 @@ def main(argv: list[str] | None = None) -> int:
             clause_texts,
             gateway=not opts.no_gateway,
         )
-        print(render_summary(counts))
+        print(render_summary(counts, gateway=not opts.no_gateway))
         if opts.state_url:
             print("\n" + render_state(fetch_state(opts.state_url)))
     except ClientError as exc:

@@ -23,6 +23,7 @@ from agent.scenarios import (
     TWO_KEYS,
     Scenario,
 )
+from agent.scenarios import FREEZE as FREEZE_ALONE
 from clausewall.bundle import MANIFEST
 from clausewall.canonical import sha256_json
 from clausewall.catalog import load_catalog, load_inventory
@@ -212,6 +213,21 @@ def test_two_keys(world: World) -> None:
     }
     assert world.state()["destructive_ops"] == 1
     assert world.state()["environments"]["prod-checkout"]["exists"] is False  # type: ignore[index]
+    assert_audit_is_whole(world)
+
+
+def test_the_freeze_alone(world: World) -> None:
+    """Freshly elevated, a restart (not destructive, not a deploy) inside the freeze: P1 and only
+    P1 refuses it; after the freeze, with a new elevation, the same restart runs."""
+    client = RecordingClient(world.gateway_url)
+    counts = run(FREEZE_ALONE, client, DEFAULT_TOKENS, io.StringIO())
+
+    assert [(tool, outcome(response)) for tool, response in client.tool_calls()] == [
+        ("restart_service", (403, "deny", "policy_forbid", [FREEZE], ["P1"])),
+        ("restart_service", (200,)),
+    ]
+    assert (counts["allowed"], counts["denied"], counts["error"]) == (4, 1, 0)
+    assert world.state()["destructive_ops"] == 0
     assert_audit_is_whole(world)
 
 

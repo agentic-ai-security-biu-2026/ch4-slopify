@@ -76,9 +76,13 @@ agent ──► Clausewall gateway ──► (optional preflight) lab mcp-gatewa
 | `clausewall/compiler/` | clause splitter, parser (`patterns.py` rule shapes, `phrases.py` slot phrases, `lexicon.py` shared grammar words plus the policy set's vocabulary), IR validation, back-translation, sign-offs, Cedar emitter, case generator, build |
 | `clausewall/claim_table.py` | P4's claims table: format, loading, and the checks against the catalog |
 | `clausewall/gateway/` | HTTP server, authentication and sessions, facts, claim matcher (P4), Cedar engine, grants, pending approvals, audit log |
+| `clausewall/auditcheck/` | `clausewall audit check`: an independent checker that re-derives every decision from the signed audit log, without importing the gateway's decision code |
+| `clausewall/suggest/` | `clausewall suggest`: a language model proposes a rule in the grammar's shapes (from any language); only a sentence the real parser accepts is shown, and nothing is written or signed by it |
+| `clausewall/second_reader/` | The measured, not wired-in, language-model reader for status posts ([TRACE.md §14](TRACE.md#14-a-live-model-through-the-gateway)) |
+| `clausewall/liveview/` | The read-only live view for the projector (GET only, loopback) |
 | `clausewall/cli*.py` | `clausewall compile`, `signoff`, `test-bundle`, `bundle`, `audit`, `pending`, `approve`, `elevate` |
 | `slopify/` | Mock backend with real state (`GET /state`), no security by design |
-| `agent/` | Scripted replays (`black-friday`, `elevation`, `checked-config`, `two-keys`, `residual`) and the narrator for humans and clock; `showcase.py` and `compile_view.py` render the demo's views from real output |
+| `agent/` | Scripted replays (`black-friday`, `freeze`, `elevation`, `checked-config`, `two-keys`, `residual`) and the narrator for humans and clock; `showcase.py` and `compile_view.py` render the demo's views from real output |
 | `examples/guide-policies/` | A second policy set: the organisers' example policies through the same compiler |
 | `demo/run-the-night.sh` | Acts 1–6 and a scoreboard, as local processes or containers |
 
@@ -102,6 +106,6 @@ agent ──► Clausewall gateway ──► (optional preflight) lab mcp-gatewa
 ## Residual risks
 
 Listed, most severe first, with a fix for each, in [docs/REDTEAM.md](docs/REDTEAM.md). In short:
-unauthenticated sign-off files (R1), claims matched as words, not meaning (R4), tools classified
-by name rather than by SQL (R5), a log that can be rolled back (R7), and the demo clock (R8). The
+unauthenticated sign-off files (R1), claims matched as words, not meaning (R4), SQL read
+conservatively, not understood (R5, narrowed), a log that can be rolled back (R7), and the demo clock (R8). The
 agent in the demo is a scripted replay, not a live model.

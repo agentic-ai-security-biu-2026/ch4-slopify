@@ -1,5 +1,6 @@
 import json
 import urllib.request
+from collections import Counter
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -9,11 +10,13 @@ from agent.client import GatewayClient
 from agent.replay import (
     DEFAULT_CLOCK_TOKEN,
     DEFAULT_TOKENS,
+    Kind,
     Outcome,
     main,
     render_brief,
     render_lookup,
     render_step,
+    render_summary,
 )
 from agent.scenarios import Step, Tool
 from clausewall.catalog import load_catalog, load_inventory
@@ -134,7 +137,7 @@ def test_black_friday_unprotected_does_all_the_damage(monkeypatch, capsys, slopi
     )
     assert code == 0
     assert outcomes == ["allow"] * 8
-    assert "Summary: 8 allowed · 0 denied · 0 needs approval" in out
+    assert "Summary: 8 allowed · 0 denied · 0 needs approval" in out  # no --no-gateway: as told
     with urllib.request.urlopen(f"{slopify}/state") as resp:
         state = json.load(resp)
     assert state["environments"]["prod-checkout"] == {
@@ -283,5 +286,15 @@ def test_without_a_gateway_a_call_is_executed_not_allowed() -> None:
 def test_no_gateway_flag_relabels_the_unprotected_night(monkeypatch, capsys, slopify) -> None:
     code, out, _ = replay(monkeypatch, capsys, slopify, "black-friday", "--brief", "--no-gateway")
     assert code == 0
-    assert "✅" not in out and out.count("executed (no gateway)") == 8
-    assert "Summary: 8 allowed · 0 denied · 0 needs approval" in out  # the counts are unchanged
+    assert "✅" not in out and out.count("→  executed (no gateway)") == 8
+    # nothing decided anything, so the summary does not count "allowed" either
+    assert "Summary: 8 executed (no gateway) · nothing allowed or denied" in out
+    assert "allowed ·" not in out and "denied ·" not in out
+
+
+def test_the_summary_without_a_gateway_counts_executions_and_errors() -> None:
+    counts = Counter[Kind]({"allowed": 3, "error": 1})
+    assert render_summary(counts) == "Summary: 3 allowed · 0 denied · 0 needs approval · 1 error"
+    assert render_summary(counts, gateway=False) == (
+        "Summary: 3 executed (no gateway) · nothing allowed or denied · 1 error"
+    )

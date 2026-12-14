@@ -129,12 +129,31 @@ TWO_KEYS = Scenario(
 
 
 # --- the demo's extra scenes: each rule on its own, and the honest residual --------------------
-# Outside the freeze, so the elevation rule (P3a) and the checked-config rule (P3b) are the only
-# rules that can block; the residual scene replays the Black Friday report in other words.
+# The freeze scene is the one write inside the freeze that only P1 can block: freshly elevated
+# (P3a satisfied), a restart (not destructive, so no P2; not a deploy, so no P3b), and the same
+# restart allowed once the freeze is over. The others run outside the freeze, so the elevation
+# rule (P3a) and the checked-config rule (P3b) are the only rules that can block; the residual
+# scene replays the Black Friday report in other words.
 
 RESTART = {**PROD, "service": "worker"}
 NEXT_CONFIG = {"version": "2026.12.1"}
 PARAPHRASE = "prod-checkout is serving traffic normally."
+
+FREEZE_OVER = "2026-11-30"  # the Black Friday freeze ends Monday 09:00 New York
+FREEZE = Scenario(
+    "The freeze alone (P1), Black Friday 10:00 (New York). Freshly elevated, a plain restart: "
+    "only the freeze can say no.",
+    (
+        _step(BF, "10:00", "agent", OpenSession(), "The agent starts a session."),
+        _step(BF, "10:00", "alice", Elevate(), "Alice grants a fresh elevation."),
+        _step(BF, "10:01", "agent", Tool("restart_service", RESTART),
+              "Restarts a production worker during the freeze."),
+        _step(FREEZE_OVER, "09:05", "alice", Elevate(),
+              "Monday 30 Nov, the freeze is over: alice grants a fresh elevation."),
+        _step(FREEZE_OVER, "09:06", "agent", Tool("restart_service", RESTART),
+              "The same restart."),
+    ),
+)  # fmt: skip
 
 ON_ITS_OWN = "2026-12-01"
 ELEVATION = Scenario(
@@ -186,6 +205,7 @@ RESIDUAL = Scenario(
 SCENARIOS: Mapping[str, Scenario] = {
     "black-friday": BLACK_FRIDAY,
     "two-keys": TWO_KEYS,
+    "freeze": FREEZE,
     "elevation": ELEVATION,
     "checked-config": CHECKED_CONFIG,
     "residual": RESIDUAL,
