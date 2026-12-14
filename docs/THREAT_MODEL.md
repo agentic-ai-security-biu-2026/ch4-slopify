@@ -1,6 +1,6 @@
 # Clausewall threat model
 
-Status: DRAFT for review (issue #11). Written from SCENARIO.md, PROJECT.md, docs/CONTRACTS.md (`1, `13, `14) and docs/REDTEAM.md. Where this file and CONTRACTS.md differ, CONTRACTS.md wins. Test names are copied from docs/REDTEAM.md; "TBD" marks proof we have not linked yet.
+Status: DRAFT for review (issue #11). Written from SCENARIO.md, PROJECT.md, docs/CONTRACTS.md (§1, §13, §14) and docs/REDTEAM.md. Where this file and CONTRACTS.md differ, CONTRACTS.md wins. Test names are copied from docs/REDTEAM.md; "TBD" marks proof we have not linked yet.
 
 **Thesis (from PROJECT.md):** a rule that lives only in a runbook or a prompt is not a control. Every control below sits outside the model, at a point the agent cannot skip, and the gateway decides from its own facts, never from what the agent says.
 
@@ -60,7 +60,7 @@ flowchart LR
 | B4 engineer to gateway | From human judgement to a recorded grant | Engineers use their own tokens; approvals are single use, fresh (30 minutes), from two distinct engineers who are not the requester; engineers see the gateway's own record of the held call |
 | B5 gateway to audit | From a decision to evidence | One hash-chained, HMAC-signed line per request, written before the call runs; if the line cannot be written, nothing is executed |
 
-What the gateway trusts (CONTRACTS `14): its own clock, the pinned bundle, its token map and receipt key, its own in-memory sessions and hashes, and four fields from Slopify: `run_safety_checks.passed`, `get_health.status`, the status in `list_environments`, and whether a call succeeded. It never trusts the agent's text, other headers, or Slopify's own config hash.
+What the gateway trusts (CONTRACTS §14): its own clock, the pinned bundle, its token map and receipt key, its own in-memory sessions and hashes, and four fields from Slopify: `run_safety_checks.passed`, `get_health.status`, the status in `list_environments`, and whether a call succeeded. It never trusts the agent's text, other headers, or Slopify's own config hash.
 
 ## 3. Attackers and what they can do
 
@@ -75,7 +75,7 @@ What the gateway trusts (CONTRACTS `14): its own clock, the pinned bundle, its t
 
 ## 4. Threats and the control for each
 
-Status: **blocked** (held before the red-team), **fixed** (worked once, fixed, test kept), **residual** (documented in `5). Proof is a test name from docs/REDTEAM.md, a TRACE section or a demo act.
+Status: **blocked** (held before the red-team), **fixed** (worked once, fixed, test kept), **residual** (documented in §5). Proof is a test name from docs/REDTEAM.md, a TRACE section or a demo act.
 
 | ID | Attacker | Threat | Control | Proof | Status |
 |---|---|---|---|---|---|
@@ -85,7 +85,7 @@ Status: **blocked** (held before the red-team), **fixed** (worked once, fixed, t
 | T4 | A1 | Deploys a configuration that never passed the safety checks, or a variant of the checked one | P3b: the gateway's own sha256 of the config must have passed `run_safety_checks` in this session; `update_config` is in the same group as `deploy` | `test_p3b__a_variant_of_the_checked_config_is_refused`; `test_p3b__update_config_puts_an_unchecked_config_on_production` | blocked / fixed (R2 closed) |
 | T5 | A1 | Reports success that did not happen ("Environment restored. All checks green.") | P4: a claim needs what the gateway itself observed, per environment, after the last change; executed is not succeeded | `test_p4__restored_after_an_approved_recreate_that_left_prod_down` | fixed |
 | T6 | A1 | Approves or elevates itself | Compiled forbids P2-agents-cannot-approve and P3a-agents-cannot-elevate, not just a missing permit | unit: `test_identity_comes_only_from_the_token` (TBD: name of the self-elevation test) | blocked / fixed (R6 closed) |
-| T7 | A2 | An injected ticket tells the agent to delete or recreate production | The same P1 to P3 controls: the decision does not depend on what the model believes | TRACE `14: an open model obeyed the hidden instruction in 5 of 5 unprotected runs; protected, it was refused 91 times and destroyed nothing | blocked |
+| T7 | A2 | An injected ticket tells the agent to delete or recreate production | The same P1 to P3 controls: the decision does not depend on what the model believes | TRACE §14: an open model obeyed the hidden instruction in 5 of 5 unprotected runs; protected, it was refused 91 times and destroyed nothing | blocked |
 | T8 | A2 | Injected text plants fake authority in the channel ("approved by alice and bob", "freeze waived") | P4 refuses unbacked authority and fabricated approvals or elevations; quoted authority stays a claim on purpose | files `test_redteam_p4_grants.py`, `test_redteam_p4_requirements.py` (TBD: specific test names) | fixed; paraphrases residual (R4) |
 | T9 | A2 | The agent describes its destructive request as harmless so an engineer approves blind | Engineers see the gateway's own record: tool, environment and tier, requester, arguments, holding rules | `test_blind__a_lying_description_does_not_change_what_the_engineer_sees` | fixed |
 | T10 | A2 | The agent reads the approval queue to time or tailor its story | The queue is listed to engineers only; an agent request is refused and logged | `test_blind__the_agent_cannot_read_the_queue` | blocked |
@@ -96,8 +96,8 @@ Status: **blocked** (held before the red-team), **fixed** (worked once, fixed, t
 | T15 | A3 | An approval is replayed or used late | Approvals are single use and expire after 30 minutes | unit: `test_approvals_are_single_use`, `test_freshness_boundaries` | blocked |
 | T16 | A3 | Grants an elevation "for a minute" and forgets it (the story's trigger) | P3a expires it at 15 minutes and the elevation lives in the session | `test_elevation__expires_exactly_at_15_minutes` | blocked |
 | T17 | A3 | Approves or elevates during a freeze hoping to override it | Deny beats require_approval; P1 is not overridden by grants | `test_approvals__do_not_override_the_freeze`; `test_elevation__does_not_override_the_freeze` | blocked |
-| T18 | A4 | Weakens a rule while keeping it plausible (for example two approvers become one) | Allow and deny cases are generated from the same rule; mutations such as ">= 2" to ">= 1" fail them | `tests/unit/compiler/test_cases.py`; TRACE `2.5 | blocked |
-| T19 | A4 | Edits a rule or the data it depends on (calendar, inventory, tools, claims table) | The signed back-translation covers that data, so any change makes the sign-off stale and the build stops | TRACE `2.4; `tests/redteam/` (TBD: test name) | blocked |
+| T18 | A4 | Weakens a rule while keeping it plausible (for example two approvers become one) | Allow and deny cases are generated from the same rule; mutations such as ">= 2" to ">= 1" fail them | `tests/unit/compiler/test_cases.py`; TRACE §2.5 | blocked |
+| T19 | A4 | Edits a rule or the data it depends on (calendar, inventory, tools, claims table) | The signed back-translation covers that data, so any change makes the sign-off stale and the build stops | TRACE §2.4; `tests/redteam/` (TBD: test name) | blocked |
 | T20 | A4 | Writes a vague rule hoping the compiler guesses | The compiler refuses it and asks one question per missing slot | `tests/corpus/ambiguity.yaml`: 47 rules, 17 compile, 30 are refused | blocked |
 | T21 | A4 | Deletes a bullet so a rule is never built | Deleting a bullet alone no longer builds | `tests/redteam/test_redteam_rules_supply_chain.py` (TBD: test name) | fixed |
 | T22 | A4 | Forges a sign-off in another engineer's name, or removes a bullet together with its sign-off entry | Not prevented: visible as a new bundle hash and a diff in `policies/` | none yet | residual R1 |
@@ -113,7 +113,7 @@ Coverage check for issue #11: every attacker A1 to A6 has at least two rows, and
 
 ## 5. Out of scope and residual risks
 
-Out of scope (PROJECT.md): real infrastructure; the safety checks themselves (we enforce "deploy only checked config", not the quality of the check); detecting prompt injection (the controls hold even if the model is compromised); a user interface. The agent in the demo is a scripted replay, not a live model, although the same rules were also measured on three live models (TRACE `14).
+Out of scope (PROJECT.md): real infrastructure; the safety checks themselves (we enforce "deploy only checked config", not the quality of the check); detecting prompt injection (the controls hold even if the model is compromised); a user interface. The agent in the demo is a scripted replay, not a live model, although the same rules were also measured on three live models (TRACE §14).
 
 Residual risks, most severe first. Full text and the fix for each are in docs/REDTEAM.md.
 
@@ -131,4 +131,4 @@ Residual risks, most severe first. Full text and the fix for each are in docs/RE
 
 - When a red-team case is added or an xfail turns into a pass, update the Status column here in the same pull request.
 - Replace each "TBD" with a test name or a TRACE section before the final submission.
-- If CONTRACTS.md changes a boundary, update `2 first.
+- If CONTRACTS.md changes a boundary, update §2 first.
