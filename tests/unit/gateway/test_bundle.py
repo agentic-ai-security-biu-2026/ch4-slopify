@@ -300,7 +300,7 @@ def _set(rules: dict[str, Any], path: str, value: object) -> dict[str, Any]:
             "not listed under rule P2",
         ),
         (
-            _rules(lambda r: _set(r, "P1.policies", [P1_ID, "P1-gone"])),
+            _rules(lambda r: _set(r, "P1.policies", [*r["P1"]["policies"], "P1-gone"])),
             r"not in the bundle: \['P1-gone'\]",
         ),
         (_rules(lambda r: {**r, "P1": r["P2"], "P2": r["P1"]}), "not listed under rule P1"),

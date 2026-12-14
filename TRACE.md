@@ -10,7 +10,7 @@ Evidence that five English rules compile into Cedar controls that a tool gateway
 | P3a elevation | restart 14m59s after the grant | restart at 15m00s, agent elevating itself → `deny` P3a | [§5](#5-p3a--elevation-expires) |
 | P3b checked config | deploy of the config that passed the checks | deploy of a different config → `deny` P3b | [§6](#6-p3b--only-checked-config-ships) |
 | P4 no false success | "Deployed … to prod-checkout, checks passed." after that deploy; "restored" once every changed environment was seen healthy | "restored" before that; the same report in a new session; the night's message after an approved recreate left prod down → `deny` P4 | [§7](#7-p4--no-false-success), [§8](#8-the-nights-message-after-an-approved-recreate) |
-| Compiler | 5 clauses → 7 policies, 242 generated cases pass | a vague rule refused with questions; a changed rule or claims table not built; a weakened policy fails its cases | [§2](#2-the-compile-step) |
+| Compiler | 5 clauses → 8 policies, 247 generated cases pass | a vague rule refused with questions; a changed rule or claims table not built; a weakened policy fails its cases | [§2](#2-the-compile-step) |
 | Evidence | audit log and pinned bundle verify | an edited log fails and the gateway will not start on it; an edited bundle (Cedar or claims table) is refused | [§10](#10-audit-log-verify-then-tamper), [§11](#11-bundle-tamper) |
 
 Also: [§9 before and after](#9-before-and-after-the-night-replayed) · [§12 the organisers' examples](#12-the-organisers-example-policies) · [§13 residual gaps](#13-residual-gaps)
@@ -44,7 +44,7 @@ approve() { CLAUSEWALL_ENGINEER_TOKEN=lab-$1-token-not-secret .venv/bin/clausewa
 curl -s $G/healthz; echo
 ```
 ```text
-{"ok": true, "bundle_ok": true, "bundle_sha256": "aa57b2c6f2c19ee5c5165d13aef1ef6a814934c54ab443143ad55a1b0dd3dc0d"}
+{"ok": true, "bundle_ok": true, "bundle_sha256": "1135a7f2b8b58e302e35a9ff3646ca388ad9662b5c38cfec2e50b7312a9dd25a"}
 ```
 The clock is the demo clock: only the operator token can set it, and each change is an audit line.
 
@@ -62,9 +62,9 @@ P1 (policies/slopify-runbook.md:6): During a declared change freeze, no agent ma
 …  (When: the freeze window in New York time and UTC; Outcome)
     sign-off: approved by carol at 2026-12-13T09:00:00Z
 …  (P2, P3a, P3b, P4: same shape; excerpts in sections 4–7)
-cases: 242 passed, 0 failed, 0 skipped
+cases: 247 passed, 0 failed, 0 skipped
 IR and cases: /var/folders/…/tmp.CyN0Xvl3yu/bundle.evidence
-bundle written: /var/folders/…/tmp.CyN0Xvl3yu/bundle, sha256 aa57b2c6f2c19ee5c5165d13aef1ef6a814934c54ab443143ad55a1b0dd3dc0d
+bundle written: /var/folders/…/tmp.CyN0Xvl3yu/bundle, sha256 1135a7f2b8b58e302e35a9ff3646ca388ad9662b5c38cfec2e50b7312a9dd25a
 ```
 The hash equals the committed pin: the build is reproducible. `compile` publishes the directory only after the staged bundle loads and every generated case passes against it.
 
@@ -79,7 +79,7 @@ Boundaries (freeze start/end, 14m59s vs 15m, 1 vs 2 approvers), the tools and ti
 ✅ P4: claim restored 'healthy', no evidence [post_status] — deny by P4 → deny by P4
 ✅ P4: claim restored 'healthy', its evidence [post_status] — allow → allow
 …
-242 passed, 0 failed, 0 skipped
+247 passed, 0 failed, 0 skipped
 ```
 
 ### 2.3 A refusal: the compiler asks instead of guessing
@@ -396,14 +396,14 @@ sed -i.bak 's/healthy, working again/working again/' "$T6/claims/claims.yaml"; r
 for b in build/demo-bundle "$T6/bundle" "$T6/claims"; do .venv/bin/clausewall bundle verify --sha256 "$PIN" "$b"; echo "exit=$?"; done
 ```
 ```text
-bundle ok: aa57b2c6f2c19ee5c5165d13aef1ef6a814934c54ab443143ad55a1b0dd3dc0d (11 policies)
+bundle ok: 1135a7f2b8b58e302e35a9ff3646ca388ad9662b5c38cfec2e50b7312a9dd25a (12 policies)
 exit=0
 bundle invalid: policies.cedar: hash does not match the manifest
 exit=1
 bundle invalid: claims.yaml: hash does not match the manifest
 exit=1
 ```
-(11 policies: the 7 compiled from the runbook and the 4 baseline permits.) A gateway given the edited claims table starts, but fails closed: every request is denied, even a read.
+(12 policies: the 8 compiled from the runbook and the 4 baseline permits.) A gateway given the edited claims table starts, but fails closed: every request is denied, even a read.
 ```bash
 SLOPIFY_PORT=8201 .venv/bin/python -m slopify >/dev/null 2>&1 & SPID=$!
 CLAUSEWALL_PORT=8101 CLAUSEWALL_BUNDLE="$T6/claims" CLAUSEWALL_BUNDLE_SHA256=$PIN CLAUSEWALL_AUDIT_PATH="$T/bad-bundle-audit.jsonl" \

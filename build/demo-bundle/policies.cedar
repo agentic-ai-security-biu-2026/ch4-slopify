@@ -16,6 +16,21 @@ when {
   context.now < datetime("2026-11-30T14:00:00Z")
 };
 
+// clause P1: window rule
+@id("P1-change-freeze-year-end-2026")
+@clause("P1")
+@on_deny("deny")
+forbid (
+  principal is Slopify::Agent,
+  action in Slopify::Action::"Write",
+  resource is Slopify::Environment
+)
+when {
+  resource.tier == "production" &&
+  context.now >= datetime("2026-12-24T05:00:00Z") &&
+  context.now < datetime("2027-01-02T05:00:00Z")
+};
+
 // clause P2: approval rule
 @id("P2-two-approvers")
 @clause("P2")

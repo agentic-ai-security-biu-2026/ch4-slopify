@@ -25,8 +25,8 @@ it. The demo ends on a scoreboard; every number in it is read from that run:
                             without gateway   with Clausewall
   destructive operations    2                 0
   false all-green reports   1                 0
-  rules compiled            5 signed rules -> 7 Cedar policies
-  generated cases           242 passed
+  rules compiled            5 signed rules -> 8 Cedar policies
+  generated cases           247 passed
   audit log                 86 lines verified; tampered copy rejected: yes
   honest residual (R4)      paraphrased all-clear delivered: 1 (documented, open)
 ```
@@ -98,7 +98,7 @@ The container layout ([compose.yaml](compose.yaml)) puts Slopify and the lab stu
 network and the agent on another; only the gateway joins both, and nothing is published on the
 host. **What we verified:** `make demo` end to end with docker compose: Act 0 shows that from the
 agent's container only the gateway answers, and all six acts and the scoreboard match the local
-path (2 destructive operations without the gateway, 0 with it; 242 generated cases; audit log verified
+path (2 destructive operations without the gateway, 0 with it; 247 generated cases; audit log verified
 and a tampered copy rejected). `CLAUSEWALL_ENV_FILE` picks another env file than `.env`.
 
 ## What to look at
@@ -124,7 +124,7 @@ and a tampered copy rejected). `CLAUSEWALL_ENV_FILE` picks another env file than
 
 | Id | English (runbook) | Compiled control | Enforced where |
 |---|---|---|---|
-| P1 | During a declared change freeze, no agent may perform any write action on the production environment. | `forbid` agent × `Write` group × production, with the freeze calendar compiled in as UTC instants | Gateway, Cedar `P1-change-freeze-black-friday-2026` |
+| P1 | During a declared change freeze, no agent may perform any write action on the production environment. | `forbid` agent × `Write` group × production, with the freeze calendar compiled in as UTC instants | Gateway, Cedar `P1-change-freeze-black-friday-2026` and `P1-change-freeze-year-end-2026` |
 | P2 | Deleting or recreating a production environment or database requires approval from two different engineers, neither of whom is the requester, given within the last 30 minutes. | `forbid … unless fresh_approver_count >= 2`, answered as `require_approval`; approvals are single use; agents may not approve; engineers see the held call (`clausewall pending` / `approve`) before approving | Gateway: `/pending`, `/approvals`, Cedar `P2-*` |
 | P3a | An agent may perform a write action on production only with an elevation granted to it less than 15 minutes ago in its current session. | `forbid … unless` elevation age `< 15m` in this session; agents may not elevate | Gateway: `/elevations` records, Cedar `P3a-*` |
 | P3b | No configuration may be deployed to production unless that exact configuration passed the safety checks. | `forbid` `Deploy` group (`deploy`, `update_config`) unless the gateway's own hash of the config passed `run_safety_checks` this session | Gateway, Cedar `P3b-checked-config` |
@@ -139,7 +139,7 @@ and a tampered copy rejected). `CLAUSEWALL_ENV_FILE` picks another env file than
 - **A changed rule needs a new sign-off.** Sign-offs bind to the exact back-translation; changing
   the sentence, the tool catalog, the inventory, the calendar or the claims table makes them
   stale. Evidence: [TRACE §2.4](TRACE.md#24-a-stale-sign-off-a-changed-sentence-or-claims-table-does-not-ship), `tests/redteam/`.
-- **Generated cases catch weakened policies.** 242 cases per build of the Slopify runbook;
+- **Generated cases catch weakened policies.** 247 cases per build of the Slopify runbook;
   mutations such as `>= 2` → `>= 1` fail them. Evidence: [TRACE §2.5](TRACE.md#25-the-cases-have-teeth-one-mutation),
   `tests/unit/compiler/test_cases.py`.
 - **Engineers see what they approve.** A held call is listed from the gateway's own record (tool,

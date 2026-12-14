@@ -161,11 +161,11 @@ def test_every_golden_case_is_isolated_and_blames_only_its_rule() -> None:
 
 def test_one_fact_perturbed_the_rest_satisfy_every_other_rule() -> None:
     """A freeze deploy is also under P2-free P3a/P3b: their facts are held satisfied."""
-    case = find(of(CASES, "P1"), "inside (")
+    case = find(of(CASES, "P1"), "black-friday-2026 inside (")
     assert (case.tool, case.expect, case.blame) == ("deploy", "deny", ("P1",))
     assert case.elevation_granted_at == "2026-11-28T18:22:30Z"  # 7m30s old, max 15m
     assert case.config_sha256 in case.checked_config_sha256s
-    destructive = find(of(CASES, "P1"), "at start (")
+    destructive = find(of(CASES, "P1"), "black-friday-2026 at start (")
     assert (destructive.tool, destructive.fresh_approver_count) == ("delete_environment", 2)
     flipped = find(of(CASES, "P3a"), "15m old")
     held = find(of(CASES, "P3a"), "14m59s old")
