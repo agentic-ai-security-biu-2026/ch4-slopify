@@ -8,6 +8,7 @@ from clausewall.cli_audit import add_audit_commands
 from clausewall.cli_bundle import add_bundle_commands
 from clausewall.cli_grants import add_grant_commands
 from clausewall.compiler.cli import add_compiler_commands
+from clausewall.suggest.cli import add_suggest_command
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -19,6 +20,7 @@ def build_parser() -> argparse.ArgumentParser:
     add_audit_commands(commands)
     add_grant_commands(commands)
     add_compiler_commands(commands)
+    add_suggest_command(commands)
     return parser
 
 

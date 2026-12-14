@@ -1,0 +1,173 @@
+"""`clausewall suggest "<rule in any language>"`: propose a controlled-English rule; never decide.
+
+Exit codes: 0 a proposal the grammar accepts is shown; 1 no proposal was accepted (the grammar
+refused every attempt, the model declined, or the spend cap stopped it); 2 it cannot run (no
+credentials, an unpriced model, unusable input or policy files). Nothing is ever written.
+
+The sentence is untrusted input to the model. Whatever it says (a prompt injection included), it
+can only produce a proposal, which must still pass the grammar and an engineer's sign-off.
+"""
+
+import argparse
+import re
+import sys
+from collections.abc import Callable
+from pathlib import Path
+
+from agent.live.env import load_env_file, missing_credentials
+from agent.live.model import Model
+from clausewall.bundle import BundleError
+from clausewall.compiler.clauses import ClauseError
+from clausewall.suggest.assistant import MAX_ATTEMPTS, Suggestion, safe_reply, suggest
+from clausewall.suggest.budget import Budget, BudgetError, rate_for
+from clausewall.suggest.grammar import load_grammar, runbook_block
+from clausewall.suggest.sanitize import InputError, clean_input, clean_text
+
+DEFAULT_PROVIDER = "openai"
+# The cheap model of the project's own live eval (eval/results/openai-Qwen--Qwen3-30B-...).
+DEFAULT_MODELS = {"openai": "Qwen/Qwen3-30B-A3B-Instruct-2507", "claude": "claude-haiku-5-5"}
+DEFAULT_MAX_USD = 0.05
+OPENAI_MAX_TOKENS = 400  # one sentence; also the worst case the spend cap reserves
+CANNOT_RUN, NOT_ACCEPTED = 2, 1
+NOTHING_ENFORCED = (
+    "Nothing is enforced. This is a proposal only: it is enforced once the sentence is added to "
+    "the runbook and an engineer signs off its back-translation (`clausewall signoff`), like "
+    "any other rule. The model only proposes; the grammar checked it, and a person decides."
+)
+TRANSLATION_LABEL = (
+    "Machine translation, for reading only (the English back-translation above is what is signed):"
+)
+
+ModelFactory = Callable[[str, str], Model]
+_CLAUSE_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]*")  # as clauses.py reads a bullet's id
+
+
+def clause_id(text: str) -> str:
+    if not _CLAUSE_ID.fullmatch(text) or len(text) > 40:
+        raise argparse.ArgumentTypeError("letters, digits, '_' and '-', starting alphanumeric")
+    return text
+
+
+def build_model(provider: str, model: str) -> Model:
+    """A live adapter from ``agent.live``; the Claude SDK is imported only when asked for."""
+    if provider == "claude":
+        from agent.live.claude_model import ClaudeModel  # the only importer of anthropic
+
+        return ClaudeModel(model, effort="low", fallback=False)
+    from agent.live.openai_model import OpenAICompatibleModel
+
+    return OpenAICompatibleModel(model, max_tokens=OPENAI_MAX_TOKENS)
+
+
+def _indent(text: str) -> str:
+    return "\n".join(f"    {line}" for line in text.rstrip("\n").splitlines())
+
+
+def render(result: Suggestion, clause_id: str, existing: frozenset[str]) -> list[str]:
+    lines = [f"Original:\n    {result.original}"]
+    for n, attempt in enumerate(result.attempts, 1):
+        if attempt.feedback is None:
+            continue
+        lines += [
+            f"Attempt {n} refused by the grammar: {attempt.proposal or safe_reply(attempt.reply)}",
+            _indent(attempt.feedback),
+        ]
+    if result.accepted is None:
+        return [*lines, f"NO PROPOSAL: {result.stopped}", NOTHING_ENFORCED]
+    accepted = result.accepted
+    lines += [
+        f"Proposed rule (accepted by the grammar):\n    {accepted.sentence}",
+        f"Back-translation (what an engineer would sign):\n{_indent(accepted.back_translation)}",
+    ]
+    if result.translation:
+        translated = "\n".join(clean_text(line) for line in result.translation.splitlines())
+        lines += [TRANSLATION_LABEL, _indent(translated)]
+    lines += [
+        "Suggested runbook text (not written anywhere):",
+        _indent(runbook_block(clause_id, accepted.sentence, result.original)),
+    ]
+    if clause_id in existing:
+        lines.append(f"    note: the runbook already has a clause {clause_id}; pick a new id")
+    return [*lines, f"Estimated model spend: ${result.spent_usd:.4f}", NOTHING_ENFORCED]
+
+
+def run(args: argparse.Namespace, factory: ModelFactory = build_model) -> int:
+    try:
+        sentence = clean_input(args.sentence)
+    except InputError as exc:
+        print(f"NOT SUGGESTED: {exc}", file=sys.stderr)
+        return CANNOT_RUN
+    model_name = args.model or DEFAULT_MODELS[args.provider]
+    rate = rate_for(args.provider, model_name)
+    if rate is None:
+        print(
+            f"NOT SUGGESTED: no price for {model_name}; refusing to spend unpriced", file=sys.stderr
+        )
+        return CANNOT_RUN
+    load_env_file(Path(args.env_file))
+    problem = missing_credentials(args.provider)
+    if problem:
+        print(
+            f"NOT SUGGESTED: no model key configured ({problem}). The compiler, gateway and "
+            "demo need no key; only `suggest` does.",
+            file=sys.stderr,
+        )
+        return CANNOT_RUN
+    try:
+        grammar = load_grammar(Path.cwd(), args.runbook, args.policies_dir)
+        model = factory(args.provider, model_name)
+        budget = Budget(rate, args.max_usd, _max_tokens(model))
+    except (ClauseError, BundleError, BudgetError, OSError, ValueError, ImportError) as exc:
+        print(f"NOT SUGGESTED: {exc}", file=sys.stderr)
+        return CANNOT_RUN
+    result = suggest(sentence, grammar, model, budget, args.attempts, args.translate)
+    print("\n".join(render(result, args.id, grammar.clause_ids)))
+    return 0 if result.accepted is not None else NOT_ACCEPTED
+
+
+def _max_tokens(model: Model) -> int:
+    value = model.settings.get("max_tokens")
+    return value if isinstance(value, int) else 0
+
+
+def add_suggest_command(commands: "argparse._SubParsersAction[argparse.ArgumentParser]") -> None:
+    """Register `suggest`; its handler is `set_defaults(run=...)` returning an exit code."""
+    cmd = commands.add_parser(
+        "suggest",
+        help="ask a language model to PROPOSE a controlled-English rule (it never decides)",
+        description=__doc__,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    cmd.add_argument("sentence", help="the rule, in any language or free English")
+    cmd.add_argument("--provider", choices=tuple(DEFAULT_MODELS), default=DEFAULT_PROVIDER)
+    cmd.add_argument(
+        "--model", help=f"default: {DEFAULT_MODELS['openai']} (openai), claude-haiku-5-5 (claude)"
+    )
+    cmd.add_argument(
+        "--max-usd",
+        type=float,
+        default=DEFAULT_MAX_USD,
+        help=f"estimated spend cap for this run (default {DEFAULT_MAX_USD})",
+    )
+    cmd.add_argument(
+        "--attempts",
+        type=int,
+        choices=range(1, 6),
+        default=MAX_ATTEMPTS,
+        metavar="1-5",
+        help=f"proposals to try (default {MAX_ATTEMPTS})",
+    )
+    cmd.add_argument(
+        "--translate",
+        action="store_true",
+        help="also machine-translate the back-translation, for reading only",
+    )
+    cmd.add_argument(
+        "--id", type=clause_id, default="NEW1", help="clause id for the suggested runbook line"
+    )
+    cmd.add_argument("--runbook", type=Path, default=Path("policies/slopify-runbook.md"))
+    cmd.add_argument("--policies-dir", type=Path, default=Path("policies"))
+    cmd.add_argument(
+        "--env-file", default=".env.live", help="optional KEY=value file (git-ignored)"
+    )
+    cmd.set_defaults(run=run)
