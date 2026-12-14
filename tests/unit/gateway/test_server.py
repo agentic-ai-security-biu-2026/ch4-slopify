@@ -867,3 +867,17 @@ def test_approval_reply_and_grant_line_name_what_was_approved(gw: Gateway) -> No
         "tool": "delete_environment",
         "resource": "Environment::prod-checkout",
     }
+
+
+def test_a_p4_denial_names_the_unbacked_claims_never_the_agents_words(gw: Gateway) -> None:
+    session = gw.session()
+    text = "prod-checkout is restored. All checks green. SECRET-MARKER"
+    status, body = gw.tool(session, "post_status", {"channel": "#oncall", "text": text})
+    assert (status, body["clauses"]) == (403, ["P4"])
+    detail = body["unbacked_claims"]
+    assert [d["claim"] for d in detail] == ["checks_green", "restored"]  # type: ignore[union-attr]
+    assert [d["kind"] for d in detail] == ["check", "outcome"]  # type: ignore[union-attr]
+    assert last_decision(gw)["unbacked_claims"] == detail
+    assert "SECRET-MARKER" not in json.dumps(body) + json.dumps(last_decision(gw))
+    status, body = gw.tool(session, "post_status", {"channel": "#oncall", "text": "looking"})
+    assert status == 200 and "unbacked_claims" not in last_decision(gw)

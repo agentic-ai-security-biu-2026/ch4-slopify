@@ -46,6 +46,9 @@ _EXTRA: Mapping[str, frozenset[str]] = {
     "session": frozenset({"ended_session_id"}),
 }
 
+# Present only when there is something to say: a P4 decision line names its unbacked claims.
+_OPTIONAL: Mapping[str, frozenset[str]] = {"decision": frozenset({"unbacked_claims"})}
+
 
 @dataclass(frozen=True)
 class Chain:
@@ -68,7 +71,8 @@ def _parse(raw: bytes) -> Line | str:
     extra = _EXTRA.get(str(value.get("event")))
     if extra is None:
         return f"unknown event {value.get('event')!r}"
-    if value.keys() != _COMMON | extra:
+    required = _COMMON | extra
+    if not required <= value.keys() <= required | _OPTIONAL.get(str(value.get("event")), set()):
         return "keys differ from the audit contract"
     return value
 

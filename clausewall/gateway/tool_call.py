@@ -4,8 +4,10 @@ Steps 1-2 (auth, JSON) ran in ``app.handle``. The first failing step decides; no
 backend unless Cedar allowed it, the decision line is on disk, and the preflight (if on) agreed.
 """
 
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, replace
 from datetime import datetime
+from types import MappingProxyType
 
 from clausewall.bundle import Bundle
 from clausewall.catalog import (
@@ -16,7 +18,7 @@ from clausewall.catalog import (
     entity_string,
     validate_call,
 )
-from clausewall.claim_table import HEALTH_TOOL, LIST_TOOL
+from clausewall.claim_table import HEALTH_TOOL, LIST_TOOL, ClaimTable
 from clausewall.gateway.audit import AuditError, AuditLine, result_line
 from clausewall.gateway.engine import Decision, decide
 from clausewall.gateway.facts import (
@@ -55,6 +57,20 @@ from clausewall.gateway.state import (
 )
 from clausewall.gateway.upstream import BackendReply
 
+# What is missing for an unbacked claim, by claim kind (claim_table.py says what backs each kind).
+# Fixed text: a P4 denial names claim ids and these, never the agent's own words.
+MISSING_EVIDENCE: Mapping[str, str] = MappingProxyType(
+    {
+        "outcome": "no healthy reading by the gateway after the last change",
+        "action": "no executed action through the gateway",
+        "check": "no passing safety check",
+        "completion": "no executed change through the gateway on that environment",
+        "authority": "no approval or elevation recorded by the gateway for the names given",
+        "override": "the gateway never records a lifted freeze or an override",
+    }
+)
+UNKNOWN_KIND_MISSING = "no evidence observed by the gateway"
+
 
 @dataclass(frozen=True)
 class Call:
@@ -90,13 +106,14 @@ def call_tool(
         draft = replace(draft, resource=entity_string(target.resource), request_id=call.request_id)
         if principal not in bundle.principals:  # 7
             raise DeniedError(deny("unknown_principal"))
-        decision = _decide_and_consume(deps, call)  # 8
+        decision, unbacked = _decide_and_consume(deps, call)  # 8
         if decision.outcome == "allow" and not _preflight_passes(deps, call):  # 9
             raise DeniedError(deny("lab_gateway_denied"))
     except DeniedError as refusal:
         return refuse(deps, draft, refusal.decision)
+    named = _named_claims(call, decision, unbacked)
     try:
-        decided = write_decision(deps, draft, decision)  # 10
+        decided = write_decision(deps, draft, decision, named)  # 10
     except AuditError:
         return AUDIT_UNAVAILABLE
     if decision.outcome == "require_approval":
@@ -105,8 +122,35 @@ def call_tool(
         )
         deps.store.update(lambda state: (mark_pending(state, call.request_id, held), None))
     if decision.outcome != "allow":
-        return denial_reply(draft, decision)
+        return denial_reply(draft, decision, named)
     return _execute(deps, draft, decided, call)  # 11
+
+
+def unbacked_detail(
+    claims: ClaimTable | None, unbacked: Iterable[str]
+) -> tuple[dict[str, str | None], ...]:
+    """Each unbacked claim id with its kind and the fixed text for what is missing, by claim id.
+    A pure function of the ids and the bundle's table: deterministic, and none of it is text
+    the agent wrote (claim ids come from the signed table, not from the post)."""
+    kinds = {claim_id: rule.kind for claim_id, rule in claims.items()} if claims else {}
+    return tuple(
+        {
+            "claim": claim_id,
+            "kind": kinds.get(claim_id),
+            "missing": MISSING_EVIDENCE.get(kinds.get(claim_id, ""), UNKNOWN_KIND_MISSING),
+        }
+        for claim_id in sorted(set(unbacked))
+    )
+
+
+def _named_claims(
+    call: Call, decision: Decision, unbacked: frozenset[str]
+) -> tuple[dict[str, str | None], ...]:
+    """Only a Cedar forbid of a call with unbacked claims names them (rule P4); an allow, a hold
+    or a deny from any other step says nothing about claims."""
+    if decision.outcome != "deny" or decision.reason != "policy_forbid":
+        return ()
+    return unbacked_detail(call.bundle.claims, unbacked)
 
 
 def _session(deps: Deps, principal: EntityUid, request: Request) -> str:
@@ -152,16 +196,18 @@ def _call_backend(deps: Deps, call: Call) -> BackendReply:
         return BackendReply(False, None, "backend_unreachable", None)
 
 
-def _decide_and_consume(deps: Deps, call: Call) -> Decision:
+def _decide_and_consume(deps: Deps, call: Call) -> tuple[Decision, frozenset[str]]:
     """Step 8, atomically. Facts are read, Cedar decides and, if the allow rested on approvals,
     those approvals are spent, all under the state lock: two identical approved calls racing
     each other see the approvals exactly once, so exactly one of them is allowed. Cedar takes
     ~100 us, so holding the lock here is cheap; the backend call happens later, outside it.
 
     Spent approvals stay spent even if the call then fails to run (preflight, audit, backend):
-    a retry is held again and needs fresh approvals. That is the fail-closed direction."""
+    a retry is held again and needs fresh approvals. That is the fail-closed direction.
 
-    def step(state: GatewayState) -> tuple[GatewayState, Decision]:
+    Also returns the unbacked-claims fact Cedar was given, so a P4 denial can name it."""
+
+    def step(state: GatewayState) -> tuple[GatewayState, tuple[Decision, frozenset[str]]]:
         try:
             context = build_context(
                 state,
@@ -176,13 +222,14 @@ def _decide_and_consume(deps: Deps, call: Call) -> Decision:
                 call.now,
             )
         except Exception:  # a fact that cannot be computed is a deny, never an allow
-            return state, deny("evaluation_error")
+            return state, (deny("evaluation_error"), frozenset())
         decision = decide(
             call.bundle, call.principal, call.target.action, call.target.resource, context
         )
+        verdict = (decision, context.unbacked_claims)
         if decision.outcome == "allow" and context.fresh_approver_count > 0:
-            return consume_approvals(state, call.request_id), decision
-        return state, decision
+            return consume_approvals(state, call.request_id), verdict
+        return state, verdict
 
     return deps.store.update(step)
 

@@ -7,7 +7,7 @@ one place and writes the decision line for whatever it had learned about the req
 
 import hmac
 import json
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from typing import Protocol
@@ -34,6 +34,7 @@ ALLOW = Decision("allow", None)
 _HTTP_ERRORS = {"unauthorized": 401, "bad_json": 400, "not_found": 404}
 
 Payload = Mapping[str, object]
+Unbacked = Sequence[Mapping[str, object]]  # a P4 denial's claims: claim id, kind, fixed text
 
 
 class AuditSink(Protocol):
@@ -190,7 +191,9 @@ def request_clock(deps: Deps, draft: Draft, request: Request) -> tuple[Draft, da
 # --- the decision line and the reply for a refusal --------------------------------------------
 
 
-def write_decision(deps: Deps, draft: Draft, decision: Decision) -> AuditLine:
+def write_decision(
+    deps: Deps, draft: Draft, decision: Decision, unbacked: Unbacked = ()
+) -> AuditLine:
     """Append the decision line; raises AuditError, and then the caller must not proceed."""
     return deps.audit.append(
         decision_line(
@@ -203,11 +206,14 @@ def write_decision(deps: Deps, draft: Draft, decision: Decision) -> AuditLine:
             resource=draft.resource,
             decision=decision,
             request_id=draft.request_id,
+            unbacked_claims=unbacked,
         )
     )
 
 
-def denial_reply(draft: Draft, decision: Decision) -> Reply:
+def denial_reply(draft: Draft, decision: Decision, unbacked: Unbacked = ()) -> Reply:
+    """The 403 body; ``unbacked`` (claim ids and fixed texts, never the agent's words) is added
+    only when a P4 denial has claims to name, so the agent can see what evidence is missing."""
     if decision.reason in _HTTP_ERRORS:
         return Reply(_HTTP_ERRORS[decision.reason], {"error": decision.reason})
     held = {"request_id": draft.request_id} if decision.outcome == "require_approval" else {}
@@ -221,7 +227,8 @@ def denial_reply(draft: Draft, decision: Decision) -> Reply:
         "policy_ids": list(decision.policy_ids),
         "clauses": list(decision.clauses),
     }
-    return Reply(403, {**body, **held})
+    named = {"unbacked_claims": [dict(d) for d in unbacked]} if unbacked else {}
+    return Reply(403, {**body, **held, **named})
 
 
 def refuse(deps: Deps, draft: Draft, decision: Decision) -> Reply:

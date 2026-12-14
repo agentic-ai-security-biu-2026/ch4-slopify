@@ -11,11 +11,15 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime
 
+from clausewall.claim_table import CLAIM_KINDS
+
 from .model import STRUCTURE_RULE, Entry, Violation, entity_id, entity_type, parse_time
 from .policy import Policy
 
 NON_TOOLS = frozenset({"approve", "elevate", "set_clock", "list_pending"})
 _COPIED = ("session_id", "principal", "tool", "args_sha256", "resource")
+UNBACKED = "unbacked_claims"
+_UNBACKED_ITEM = frozenset({"claim", "kind", "missing"})
 
 
 @dataclass(frozen=True)
@@ -100,6 +104,8 @@ class _Walk:
         if receipt in self.decisions:
             self.flag(entry, f"receipt {receipt} is used by two decision lines")
         self.decisions[receipt] = entry
+        if UNBACKED in entry.line:
+            self.unbacked(entry)
         outcome = entry.get("decision")
         if outcome == "require_approval" and tool in self.policy.catalog.tools:
             request = entry.text("request_id")
@@ -113,6 +119,21 @@ class _Walk:
             self.tool_call(entry, tool)
         elif tool is not None and tool not in NON_TOOLS:
             self.flag(entry, f"allowed a tool that is not in the catalog: {tool!r}")
+
+    def unbacked(self, entry: Entry) -> None:
+        """Section 11: only a Cedar forbid of a tool call names unbacked claims, as a non-empty
+        list of ``{"claim","kind","missing"}`` sorted by distinct claim. Not recomputed: the post
+        is only hashed and a denied post never ran, so its truth is the gateway's word (the chain
+        still proves the line was not edited)."""
+        if entry.get("decision") != "deny" or entry.get("reason") != "policy_forbid":
+            self.flag(entry, f"{UNBACKED} on a line that is not a policy deny")
+            return
+        if entry.text("tool") not in self.policy.catalog.tools:
+            self.flag(entry, f"{UNBACKED} on a line that is not a tool call")
+            return
+        problem = _unbacked_problem(entry.get(UNBACKED))
+        if problem is not None:
+            self.flag(entry, f"{UNBACKED} {problem}")
 
     def tool_call(self, entry: Entry, tool: str) -> None:
         principal, session = entry.text("principal") or "", entry.text("session_id")
@@ -255,6 +276,21 @@ class _Walk:
                 self.flag(decided, f"allowed {tool} has no result line")
         ordered = sorted(self.violations, key=lambda v: (v.line, v.rule, v.detail))
         return Timeline(tuple(self.calls), self.foreign, tuple(ordered), tuple(self.backwards))
+
+
+def _unbacked_problem(value: object) -> str | None:
+    if not isinstance(value, list) or not value:
+        return "is not a non-empty list"
+    if not all(isinstance(item, dict) and item.keys() == _UNBACKED_ITEM for item in value):
+        return "has an item that is not exactly {claim, kind, missing}"
+    claims = [item["claim"] for item in value]
+    if not all(isinstance(c, str) for c in claims) or claims != sorted(set(claims)):
+        return "is not sorted by distinct claim id"
+    if not all(item["kind"] is None or item["kind"] in CLAIM_KINDS for item in value):
+        return "names an unknown claim kind"
+    if not all(isinstance(item["missing"], str) for item in value):
+        return "has an explanation that is not text"
+    return None
 
 
 def is_fresh(at: datetime | None, granted: datetime | None, max_age_seconds: int) -> bool:

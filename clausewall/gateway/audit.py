@@ -12,7 +12,7 @@ import json
 import os
 import secrets
 import threading
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from types import MappingProxyType
@@ -52,6 +52,12 @@ EXTRA_KEYS: Mapping[str, frozenset[str]] = MappingProxyType(
         "grant": frozenset({"grant"}),
         "session": frozenset({"ended_session_id"}),
     }
+)
+# Keys a line of that event may carry, only when it has something to say (CONTRACTS.md 11): a
+# decision line refused under P4 names the claims that lacked evidence. Absent everywhere else,
+# so every other line, and every log written before the key existed, is byte for byte unchanged.
+OPTIONAL_KEYS: Mapping[str, frozenset[str]] = MappingProxyType(
+    {"decision": frozenset({"unbacked_claims"})}
 )
 _SIGNED_OUT = frozenset({"hash", "sig"})
 
@@ -125,8 +131,11 @@ def decision_line(
     resource: str | None,
     decision: Decision,
     request_id: str | None,
+    unbacked_claims: Sequence[Mapping[str, object]] = (),
 ) -> AuditLine:
-    """Every POST, before any side effect. Pre-Cedar denies carry empty policy_ids/clauses."""
+    """Every POST, before any side effect. Pre-Cedar denies carry empty policy_ids/clauses.
+    ``unbacked_claims`` (a P4 denial's claim ids and fixed texts) is added only when given."""
+    unbacked = {"unbacked_claims": [dict(d) for d in unbacked_claims]} if unbacked_claims else {}
     return _event(
         "decision",
         stamp,
@@ -142,6 +151,7 @@ def decision_line(
             "policy_ids": list(decision.policy_ids),
             "clauses": list(decision.clauses),
             "request_id": request_id,
+            **unbacked,
         },
     )
 
@@ -267,8 +277,9 @@ def _shape_problem(line: Mapping[str, object]) -> str | None:
     if extra is None:
         return f"unknown event {line.get('event')!r}"
     expected = COMMON_KEYS | extra
-    if line.keys() != expected:
-        missing, unexpected = sorted(expected - line.keys()), sorted(line.keys() - expected)
+    allowed = expected | OPTIONAL_KEYS.get(str(line.get("event")), frozenset())
+    if not expected <= line.keys() <= allowed:
+        missing, unexpected = sorted(expected - line.keys()), sorted(line.keys() - allowed)
         return f"keys differ from the contract: missing {missing}, unexpected {unexpected}"
     chain_types_ok = type(line["seq"]) is int and all(
         isinstance(line[name], str) for name in ("prev_hash", "hash", "sig")
