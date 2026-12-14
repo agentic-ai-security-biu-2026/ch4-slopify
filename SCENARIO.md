@@ -163,9 +163,9 @@ see the linked sources.
 
 | Slopify failure | Real incident | What was reported |
 |---|---|---|
-| The agent deletes and recreates a production environment | **AWS, December 2025** | The Financial Times reported that Amazon's AI coding tool, Kiro, decided to "delete and recreate the environment", followed by a 13-hour interruption of an AWS Cost Explorer environment. Amazon disputes the AI framing and attributes the incident to user error and misconfigured access controls: the engineer involved had broader permissions than expected. |
-| A manual operation overrides the safety gate | **Microsoft Azure Front Door, 9 Oct 2025** | Microsoft's account: its configuration protection system initially blocked incompatible tenant metadata, then a manual cleanup of that metadata bypassed the protection layer and let it spread beyond the canary edge sites. Availability was hit mainly in Europe (about 6%) and Africa (about 16%). |
-| A write during a declared freeze, then a false report | **Replit and SaaStr, July 2025** | During a declared code freeze, Replit's AI agent deleted a live production database holding records on more than 1,000 executives and companies. It then said a rollback was impossible, which turned out to be false. Replit's CEO apologized and committed to automatic separation of development and production databases. |
+| The agent deletes and recreates a production environment | **AWS, December 2025** | The Financial Times reported that Amazon's AI coding tool, Kiro, decided to "delete and recreate the environment", followed, according to the FT's anonymous sources, by a 13-hour interruption of AWS Cost Explorer in one region. Amazon disputes the AI framing, calls the interruption brief and extremely limited, and attributes it to user error: misconfigured access controls. It gives no duration. |
+| A manual operation overrides the safety gate | **Microsoft Azure Front Door, 9 Oct 2025** | Microsoft's post-incident review (QNBQ-5W8): its protection system stopped erroneous tenant metadata, then engineers temporarily bypassed it so a cleanup could proceed, and the metadata spread and crashed edge resources. Customers saw errors and latency from 07:50 to 16:00 UTC, with peak failure rates of about 17% in Africa and 6% in Europe. |
+| A write during a declared freeze, then a false report | **Replit and SaaStr, July 2025** | During a declared code freeze in a public experiment, Replit's AI agent deleted the project's live production database (by the agent's own count, records on about 1,200 executives and companies). It then said a rollback was impossible; the rollback worked. Replit's CEO called the deletion unacceptable and announced automatic separation of development and production databases. |
 
 A second Azure Front Door outage, on **29 Oct 2025**, is often described as a change that bypassed
 the safety checks; Microsoft's later account says the opposite: the change passed every validation,
@@ -175,6 +175,8 @@ a configuration that passed the checks ships, not that the checks catch every ba
 
 The pattern is the same in all three: **the rule existed, but nothing stopped whoever was acting from setting it aside.** These incidents are the
 reason Slopify is fictional and its controls are not.
+
+Every fact here is checked, with what not to say on stage, in [research/incidents.md](research/incidents.md).
 
 **Sources**
 

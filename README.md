@@ -231,6 +231,9 @@ paper abstracts, not every system's internals):
   ([TRACE.md section 14](TRACE.md#14-a-live-model-through-the-gateway)), including what it taught us
   about our own rule P4.
 
+A cell-by-cell comparison with AgentCore Policy, Sondera and the PCAS paper, with sources, is in
+[research/comparison.md](research/comparison.md).
+
 Sources: [AgentCore Policy](https://docs.aws.amazon.com/bedrock-agentcore/latest/devguide/policy.html),
 [Progent](https://arxiv.org/abs/2504.11703), [AgentSpec](https://arxiv.org/abs/2503.18666).
 
