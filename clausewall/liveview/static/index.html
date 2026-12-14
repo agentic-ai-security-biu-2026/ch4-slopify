@@ -1,0 +1,72 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Clausewall — live</title>
+  <link rel="stylesheet" href="/view.css">
+  <script src="/view.js" defer></script>
+</head>
+<body>
+  <header class="top">
+    <div class="brand">
+      <h1>Clausewall <span class="dash">— live</span></h1>
+      <p class="sub">Every gateway decision, the production it guards, and the log that records it.</p>
+    </div>
+    <div id="path" class="pill pill-idle" role="status">connecting…</div>
+  </header>
+
+  <main class="grid">
+    <section class="panel feed-panel" aria-labelledby="feed-title">
+      <div class="panel-head">
+        <h2 id="feed-title">Decisions</h2>
+        <span id="feed-count" class="muted"></span>
+      </div>
+      <div id="feed-empty" class="empty">
+        <p class="empty-title">No gateway decisions yet</p>
+        <p class="muted">Whatever happens to production now is not going through Clausewall.</p>
+      </div>
+      <ol id="feed" class="feed" aria-live="polite"></ol>
+    </section>
+
+    <div class="side">
+      <section class="panel" aria-labelledby="prod-title">
+        <div class="panel-head">
+          <h2 id="prod-title">Production</h2>
+          <span id="state-note" class="muted">Slopify /state</span>
+        </div>
+        <div id="alarm" class="alarm" hidden>
+          Production changed and the gateway recorded nothing: the agent is not going through Clausewall.
+        </div>
+        <div id="envs" class="envs"></div>
+        <div class="facts">
+          <span class="k">destructive operations</span>
+          <span id="ops" class="v">–</span>
+        </div>
+        <div class="oncall">
+          <span class="k">#oncall, latest</span>
+          <p id="oncall-text" class="oncall-text muted">nothing posted</p>
+        </div>
+      </section>
+
+      <section class="panel" aria-labelledby="log-title">
+        <div class="panel-head">
+          <h2 id="log-title">Audit log</h2>
+          <span class="muted">recomputed by this page's server</span>
+        </div>
+        <div class="integrity">
+          <div id="int-mark" class="int-mark int-idle">·</div>
+          <div>
+            <div id="int-title" class="int-title">checking…</div>
+            <div id="int-detail" class="muted"></div>
+          </div>
+        </div>
+        <p class="note">Hash chain verified; signatures are checked by <code>clausewall audit verify</code>.
+          This viewer holds no key.</p>
+      </section>
+    </div>
+  </main>
+
+  <footer class="foot">Read-only view · GET only · holds no keys or tokens</footer>
+</body>
+</html>

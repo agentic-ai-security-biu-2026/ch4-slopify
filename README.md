@@ -76,6 +76,7 @@ Local, no container runtime (Python 3.12+; uses `uv` if present, else `venv` + `
 make setup        # .venv with the project and dev tools
 make demo-local   # six acts and a scoreboard, as local processes; Enter between acts
 make demo-fast    # the same with no pauses (seconds); ARGS="--act 5" runs one act, ARGS="--verbose" shows everything
+make demo-view    # demo-local plus the live view: open the printed URL next to the terminal
 make test         # the whole suite; the strict xfails are the open red-team findings
 make lint         # ruff, format check and mypy --strict
 make bundle       # recompile the runbook into build/demo-bundle; prints the pin and the lab-stub allowlist
@@ -85,6 +86,14 @@ The six acts: **1** the compiler (a build, a refusal, a stale sign-off) · **2**
 the gateway · **3** the same night through it · **4** each rule on its own, and the two-key
 approval with what each engineer sees · **5** the honest residual, shown live · **6** the audit
 log, a tampered log and a tampered bundle.
+
+The live view (`--view` on `demo/run-the-night.sh`, `make demo-view`) is a page for the projector:
+each gateway decision as it happens with the runbook sentence of the rule that refused it, the
+production environments from Slopify's `/state`, and the audit log's hash chain. It is read-only
+by construction: GET only, loopback only, a strict CSP, no key or token, and log text rendered as
+text, never as markup. It recomputes the hash chain without the signing key, so signatures are
+still checked by `clausewall audit verify` (Act 6). In containers it runs as the opt-in `liveview`
+service, with the audit volume mounted read-only and no path from the agent's network.
 
 Containers (`make demo` uses podman if installed, else docker; `CONTAINER_ENGINE` overrides):
 
@@ -244,7 +253,7 @@ Sources: [AgentCore Policy](https://docs.aws.amazon.com/bedrock-agentcore/latest
 
 ```text
 policies/        the runbook and the data files it compiles against; claims.yaml, vocabulary.yaml, signoff.json
-clausewall/      compiler/ (runbook → IR → Cedar bundle), gateway/ (enforcement), claim_table.py, CLI
+clausewall/      compiler/ (runbook → IR → Cedar bundle), gateway/ (enforcement), liveview/ (read-only demo page), claim_table.py, CLI
 slopify/         mock Slopify backend: real state, no security inside by design
 agent/           the scripted agent that replays the night; live/ runs a real model through six scenarios
 build/           the committed demo bundle and its evidence (IR, cases)

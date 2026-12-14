@@ -47,8 +47,21 @@ def test_env_example_matches_the_committed_bundle(capsys: pytest.CaptureFixture[
 
 
 def test_every_network_is_internal_and_nothing_is_published() -> None:
-    assert all(net["internal"] is True for net in COMPOSE["networks"].values())
-    assert not any("ports" in service for service in SERVICES.values())
+    # The one exception is the opt-in live view: its own network, a loopback-only port.
+    nets = COMPOSE["networks"]
+    assert all(net["internal"] is True for name, net in nets.items() if name != "view")
+    assert not any("ports" in s for name, s in SERVICES.items() if name != "liveview")
+    assert [name for name, s in SERVICES.items() if "view" in s.get("networks", [])] == ["liveview"]
+
+
+def test_the_live_view_is_opt_in_read_only_and_off_the_agents_network() -> None:
+    view = SERVICES["liveview"]
+    assert view["profiles"] == ["view"]
+    assert view["ports"] == ["127.0.0.1:8300:8300"]
+    assert sorted(view["networks"]) == ["backend", "view"]
+    assert view["volumes"] == ["audit:/var/lib/clausewall/audit:ro"]
+    assert "environment" not in view  # no key, no token
+    assert "--slopify" in view["command"] and "http://slopify:8200" in view["command"]
 
 
 def test_only_the_gateway_bridges_the_agent_and_the_backend() -> None:
@@ -61,7 +74,8 @@ def test_only_the_gateway_bridges_the_agent_and_the_backend() -> None:
 
 def test_the_baseline_is_opt_in() -> None:
     assert SERVICES["unprotected-agent"]["profiles"] == ["unprotected"]
-    assert all("profiles" not in s for name, s in SERVICES.items() if name != "unprotected-agent")
+    opt_in = ("unprotected-agent", "liveview")
+    assert all("profiles" not in s for name, s in SERVICES.items() if name not in opt_in)
 
 
 def test_the_agent_never_holds_the_audit_log_or_backend_url() -> None:
