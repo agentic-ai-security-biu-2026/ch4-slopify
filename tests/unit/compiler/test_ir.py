@@ -125,10 +125,11 @@ def test_duration_seconds() -> None:
 
 def test_freeze_calendar_converts_local_time_to_utc() -> None:
     calendar = load_calendar(ROOT / "policies" / "freeze.yaml")
-    ((window_id, start, end),) = calendar.utc_windows()
-    assert window_id == "black-friday-2026"
-    assert start.isoformat() == "2026-11-26T23:00:00+00:00"
-    assert end.isoformat() == "2026-11-30T14:00:00+00:00"
+    windows = [(w, s.isoformat(), e.isoformat()) for w, s, e in calendar.utc_windows()]
+    assert windows == [
+        ("black-friday-2026", "2026-11-26T23:00:00+00:00", "2026-11-30T14:00:00+00:00"),
+        ("year-end-2026", "2026-12-24T05:00:00+00:00", "2027-01-02T05:00:00+00:00"),
+    ]
 
 
 def _window(start: str, end: str, window_id: str = "w") -> dict:

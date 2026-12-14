@@ -74,7 +74,7 @@ def test_refused_cases_logged_as_allowed_are_flagged(tmp_path: Path) -> None:
                 assert clause in flagged, (case["name"], flagged)
                 tally[f"{clause} flagged"] += 1
     assert tally == {
-        "P1 flagged": 6,
+        "P1 flagged": 9,
         "P2 flagged": 5,
         "P3a flagged": 8,
         "P3b flagged": 3,

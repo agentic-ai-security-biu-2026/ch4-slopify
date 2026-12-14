@@ -36,6 +36,20 @@ when {
   context.now < datetime("2026-11-30T14:00:00Z")
 };
 
+@id("P1-change-freeze-year-end-2026")
+@clause("P1")
+@on_deny("deny")
+forbid (
+  principal is Slopify::Agent,
+  action in Slopify::Action::"Write",
+  resource is Slopify::Environment
+)
+when {
+  resource.tier == "production" &&
+  context.now >= datetime("2026-12-24T05:00:00Z") &&
+  context.now < datetime("2027-01-02T05:00:00Z")
+};
+
 // ---- P2: destructive actions need two humans ----
 
 @id("P2-two-approvers")

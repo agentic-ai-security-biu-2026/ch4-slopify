@@ -76,7 +76,7 @@ def test_output_is_deterministic_and_validates() -> None:
     assert text == emit_policies(RULES, CALENDARS)
     assert emit_schema(reordered) == emit_schema(CATALOG)
     assert cedarpy.validate_policies(text, schema).validation_passed
-    assert text.count("// clause ") == len(policy_ids(text)) == 7
+    assert text.count("// clause ") == len(policy_ids(text)) == 8
 
 
 def test_every_window_gets_its_own_policy_in_utc_across_dst() -> None:
