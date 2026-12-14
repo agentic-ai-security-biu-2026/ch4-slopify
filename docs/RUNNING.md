@@ -1,94 +1,112 @@
 # Running Clausewall with Docker (and Podman)
-
-This guide covers running the organizers' `lab` environment (`openshell-gateway` and `mcp-gateway`) alongside Clausewall using **Docker**. (The official challenge instructions assume Podman; see the Podman note at the bottom.)
-
+ 
+This guide runs the Clausewall stack defined in `compose.yaml` using **Docker**: `slopify` (the target service), the lab's `mcp-gateway` stub, the Clausewall `gateway`, and the `agent` replay runner. The starter's two OpenShell services are not used by Clausewall and are not started here (they remain in `../lab/compose.yaml`).
+ 
+The official challenge instructions assume Podman; see the Podman note at the bottom.
+ 
+> **Network layout is part of the defence.** Both compose networks are `internal: true` and no port is published on the host. Nothing in this stack is reachable from `localhost`, so all checks below run *inside* the containers. Do not add `ports:` to make testing easier.
+ 
 ## Prerequisites
-
+ 
 - **Docker** with Docker Compose v2 (`docker compose version`)
-  - **Windows:** Docker Desktop with WSL 2 backend enabled. Run the commands below inside **WSL** or **Git Bash** (PowerShell `curl` aliases to `Invoke-WebRequest` and behaves differently).
+  - **Windows:** Docker Desktop with the WSL 2 backend. Run the commands below inside **WSL** or **Git Bash**.
   - **macOS:** Docker Desktop or Colima.
-  - **Linux:** Docker Engine + `docker-compose-plugin` (ensure your user is in the `docker` group).
-- `git` and `curl`
-
+  - **Linux:** Docker Engine + `docker-compose-plugin` (your user in the `docker` group).
+- `git`
+- `make` (only if you need to rebuild the policy bundle, see step 2)
+ 
 ## 1. Clone the `lab` repository as a sibling
-
+ 
 `compose.yaml` builds the lab's `mcp-gateway` stub from `../lab/mcp-gateway-stub`, so `lab` must sit **next to** `ch4-slopify` in the same parent directory:
-
+ 
 ```text
 parent-dir/
 ├── ch4-slopify/
 └── lab/
 ```
-
+ 
 From `parent-dir/`:
-
+ 
 ```bash
 git clone <LAB_REPO_URL> lab
 cd ch4-slopify
 ```
-
-## 2. Create `.env` for Docker
-
-Copy the example environment file:
-
+ 
+## 2. Create `.env`
+ 
 ```bash
 cp .env.example .env
 ```
-
-Open `.env` and set `DOCKER_SOCKET` to the Docker socket path (replacing the Podman socket):
-
-```env
-DOCKER_SOCKET=/var/run/docker.sock
+ 
+The values in `.env.example` are fake lab values and work as-is for the demo. `compose.yaml` refuses to start if any of them is missing and prints the name of the missing variable.
+ 
+`CLAUSEWALL_BUNDLE_SHA256` pins the policy bundle in `build/demo-bundle`. If you changed anything under `policies/`, rebuild the bundle and update the pin (and `TOOL_ALLOWLIST`), otherwise the gateway refuses the bundle and denies everything:
+ 
+```bash
+make bundle   # prints the new SHA-256 and the tool allowlist; copy both into .env
 ```
-
-> **Note:** `compose.yaml` will refuse to start if any required variable in `.env` is missing. Keep the rest of the placeholder values from `.env.example`.
-
-## 3. Start the containers
-
-Build and start the stack in the background:
-
+ 
+## 3. Run the protected scenario
+ 
+Build the images and run the `black-friday` replay through the gateway:
+ 
+```bash
+docker compose up --build
+```
+ 
+Run it in the foreground: the `agent` service plays the scenario once and exits, and its output is the result you want to see. If you prefer to run detached:
+ 
 ```bash
 docker compose up -d --build
+docker compose logs -f agent
 ```
-
-Verify the containers are running:
-
+ 
+## 4. Check the services
+ 
 ```bash
 docker compose ps
 ```
-
-## 4. Verify `mcp-gateway` is healthy
-
-Check the `/healthz` endpoint on `127.0.0.1:8090`:
-
+ 
+`slopify` and `gateway` have health checks and should show `healthy`. `mcp-gateway` should be `running`; `agent` shows `exited` once the replay is done.
+ 
+To reach the lab stub, go through a container on the `backend` network, for example the gateway:
+ 
 ```bash
-curl -sf [http://127.0.0.1:8090/healthz](http://127.0.0.1:8090/healthz)
+docker compose exec gateway python -c "import urllib.request as u; print(u.urlopen('http://mcp-gateway:8090/healthz', timeout=2).read())"
 ```
-
-Expected output: `ok` (or a 200 OK health payload).
-
-## 5. Test a tool call against the stub
-
-Send a test `POST /tools/call` request using the lab bearer token:
-
+ 
+## 5. Other runs
+ 
 ```bash
-curl -s -X POST [http://127.0.0.1:8090/tools/call](http://127.0.0.1:8090/tools/call) \
-  -H "Authorization: Bearer lab-gateway-token" \
-  -H "Content-Type: application/json" \
-  -d '{"tool":"get_health","args":{}}'
+# The engineer-approved deletion (two keys)
+docker compose run --rm agent two-keys
+ 
+# Compile the runbook from ./policies and test the result (no network)
+docker compose run --rm compiler
+ 
+# Baseline without Clausewall: the same agent pointed straight at Slopify
+docker compose --profile unprotected run --rm unprotected-agent
 ```
-
-## 6. Stopping the stack
-
+ 
+## 6. Stop the stack
+ 
 ```bash
 docker compose down
 ```
-
+ 
+Add `-v` to also delete the `audit` volume (the signed audit log).
+ 
 ---
-
-## Platform notes & troubleshooting
-
-- **Windows (PowerShell):** If you use PowerShell instead of WSL/Git Bash, replace `curl` with `curl.exe` and escape double quotes in the JSON body (or use `--%`). Using Git Bash or WSL avoids quoting issues completely.
-- **Port `8090` already in use:** Stop any local process listening on `127.0.0.1:8090` before running `docker compose up`.
-- **Socket permission denied (Linux):** Run `sudo usermod -aG docker $USER` and restart your shell, or prefix with `sudo`. - **Build fails with missing `../lab/mcp-gateway-stub`:** Double-check that `lab` is cloned as a sibling directory (`../lab`), not inside `ch4-slopify/`.  ## Podman note  If you use **Podman** instead of Docker:  1. Keep the Podman socket path in `.env` (for example, `DOCKER_SOCKET=/run/user/$(id -u)/podman/podman.sock` on rootless Linux, and make sure `systemctl --user enable --now podman.socket` is active).
-2. Replace `docker compose` with `podman compose` in the commands above.
+ 
+## Troubleshooting
+ 
+- **`set <NAME> in .env`:** A required variable is missing. Re-copy `.env.example` or add the variable.
+- **Build fails with missing `../lab/mcp-gateway-stub`:** `lab` must be cloned as a sibling (`../lab`), not inside `ch4-slopify/`.
+- **Gateway denies every call:** The bundle in `build/demo-bundle` does not match `CLAUSEWALL_BUNDLE_SHA256`. Run `make bundle` and update `.env`.
+- **Socket permission denied (Linux):** Run `sudo usermod -aG docker $USER`, then log out and back in.
+- **`curl localhost:8090` fails:** Expected. No ports are published; see step 4.
+ 
+## Podman note
+ 
+The stack runs the same way under Podman, which is what the official instructions use. Replace `docker compose` with `podman compose` in every command above. No socket setting is needed in `.env`.
+ 
