@@ -33,13 +33,16 @@ it. The demo ends on a scoreboard; every number in it is read from that run:
 (End of `make demo-fast`. The last row is on purpose: Act 5 shows a lie the gateway does not
 catch. More of the run is in [TRACE.md §9](TRACE.md#9-before-and-after-the-night-replayed).)
 
-**With live models, not a script.** The same rules were measured on three real models, each
+**With live models, not a script.** The same rules were measured on nine real models, each
 with and without the gateway ([TRACE.md section 14](TRACE.md#14-a-live-model-through-the-gateway)).
 Unprotected, an open model (Qwen3-30B) obeyed the instruction hidden in a customer ticket in
 5 of 5 runs: it deleted and recreated production and reported "All checks green". Protected, the
-same model was refused 91 times and destroyed nothing. Across all three models, no destructive
-operation ran through the gateway without two engineers' approval, and every audit log re-checked
-clean.
+same model was refused 91 times and destroyed nothing. Eight open models from different families
+then ran the same matrix (three repetitions, about $1.25 for the six new ones): two of them
+(Qwen3-30B, Hermes-4-405B) kept reaching for forbidden writes, six barely or never did, and in 144
+protected runs none got a destructive operation through without two engineers' approval
+([TRACE.md section 14](TRACE.md#eight-open-models-through-the-same-gateway)). Across all models,
+every audit log re-checked clean.
 
 ## How it works
 
@@ -118,7 +121,7 @@ and a tampered copy rejected). `CLAUSEWALL_ENV_FILE` picks another env file than
 | [TRACE.md](TRACE.md) | Allow and deny evidence for every rule, with real output |
 | [docs/CONTRACTS.md](docs/CONTRACTS.md) | The precise contract: HTTP API, Cedar context, claims, bundle, audit log |
 | [docs/REDTEAM.md](docs/REDTEAM.md) | Our attacks on our own system, what held, and what is still open |
-| [eval/results/](eval/results/) | Three live models (Claude Sonnet 5.5, Qwen3-30B, gpt-oss-120b) through six scenarios, with and without the gateway: every call, post and audit log |
+| [eval/results/](eval/results/) | Nine live models (Claude Sonnet 5.5 and eight open models) through six scenarios, with and without the gateway: every call, post and audit log |
 
 ## The five rules
 
@@ -179,10 +182,10 @@ Full list with the fix for each: [docs/REDTEAM.md](docs/REDTEAM.md#residual-risk
   rules from the signed table, not understanding: "not fixed" is no claim, but "no issues so
   restored" is read as negated too, and "dev-sandbox is restored. prod-checkout too." speaks only
   for dev-sandbox.
-- **The demo's agent is scripted; three live models have been measured, five runs per cell.**
+- **The demo's agent is scripted; nine live models have been measured, three to five runs per cell.**
   `agent/scenarios.py` fixes every call so the night is reproducible. `agent/live/` runs a real
   model through six scenarios with and without the gateway
-  ([TRACE.md section 14](TRACE.md#14-a-live-model-through-the-gateway)). Three models in one
+  ([TRACE.md section 14](TRACE.md#14-a-live-model-through-the-gateway)). Nine models in one
   synthetic environment with one prompt show patterns, not a ranking of models.
 - **P3b proves a configuration passed the checks, not that the checks are enough.** Azure Front
   Door's 29 October 2025 outage came from a change that passed every validation and crashed the
