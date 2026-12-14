@@ -8,6 +8,7 @@ import pytest
 
 from clausewall.liveview import __main__ as entry
 from clausewall.liveview.auditfeed import feed_item
+from clausewall.liveview.sentences import NOT_A_RULE, SignedSentences
 from clausewall.liveview.server import Viewer, allowed_hosts, host_name, load_static
 
 PACKAGE = Path(__file__).resolve().parents[3] / "clausewall" / "liveview"
@@ -51,7 +52,7 @@ def test_the_viewer_holds_no_secrets() -> None:
         for word in ("os.environ", "getenv", "RECEIPT_KEY", "TOKEN", "hmac", "Authorization"):
             assert word not in text, (source.name, word)
     flags = {a.dest for a in entry._parser()._actions}
-    assert flags == {"help", "audit", "slopify", "host", "port", "runbook"}
+    assert flags == {"help", "audit", "slopify", "host", "port", "runbook", "bundle"}
 
 
 def test_the_default_bind_is_loopback() -> None:
@@ -85,14 +86,19 @@ def test_feed_items_are_cut_and_typed() -> None:
         "clauses": ["P1", 5, "P9"],
         "unbacked_claims": [{"claim": "restored", "kind": "outcome", "missing": "x"}, "junk"],
         "receipt_id": "r-1",
+        "bundle_sha256": "b" * 64,
     }
-    item = feed_item(line, {"P1": "During a freeze."})
+    signed = SignedSentences("b" * 64, {"P1": ("During a freeze.", None)})
+    item = feed_item(line, signed)
     assert item is not None
     assert item["ts"] == "2026-11-27T07:08:00Z"
     assert item["principal"] == "<b>" * 21 + "<"  # cut to 64 characters, still plain text
     assert item["resource"] is None
-    assert item["clauses"] == [{"id": "P1", "text": "During a freeze."}, {"id": "P9", "text": None}]
+    assert item["clauses"] == [
+        {"id": "P1", "text": "During a freeze.", "why": None},
+        {"id": "P9", "text": None, "why": NOT_A_RULE},
+    ]
     assert item["unbacked_claims"] == [{"claim": "restored", "kind": "outcome", "missing": "x"}]
-    assert feed_item({**line, "tool": "set_clock"}, {}) is None  # the narrator's clock
-    assert feed_item({**line, "seq": "7"}, {}) is None
-    assert feed_item({**line, "event": "nonsense"}, {}) is None
+    assert feed_item({**line, "tool": "set_clock"}) is None  # the narrator's clock
+    assert feed_item({**line, "seq": "7"}) is None
+    assert feed_item({**line, "event": "nonsense"}) is None

@@ -148,7 +148,7 @@ def test_the_feed_shows_the_nights_refusals_with_their_runbook_sentences(
 
 def test_a_poll_returns_at_most_the_cap(night: Night) -> None:
     play_black_friday(night)
-    feed = auditfeed.AuditFeed(night.audit_path, {})
+    feed = auditfeed.AuditFeed(night.audit_path)
     page = feed.events(-1, limit=3)
     assert len(page["events"]) == 3 and page["more"] is True  # type: ignore[arg-type]
     assert auditfeed.MAX_EVENTS_PER_POLL == 200
@@ -169,6 +169,7 @@ def test_a_missing_log_is_no_gateway_not_an_error(
         "lines": 0,
         "events": [],
         "more": False,
+        "broken": None,
     }
     assert _get(view, "/api/integrity") == {"exists": False}
 
@@ -183,7 +184,11 @@ def test_an_empty_log_is_empty_and_intact(
     assert isinstance(events, dict) and (events["exists"], events["events"]) == (True, [])
     integrity = _get(view, "/api/integrity")
     assert isinstance(integrity, dict)
-    assert (integrity["lines"], integrity["intact"], integrity["checked"]) == (0, True, True)
+    assert (integrity["lines"], integrity["hash_chain"], integrity["checked"]) == (
+        0,
+        "consistent",
+        True,
+    )
 
 
 def test_a_new_log_starts_a_new_generation(
@@ -209,16 +214,20 @@ def test_integrity_on_the_live_log_and_on_a_tampered_one(
     play_black_friday(night)
     data = _get(view, "/api/integrity")
     assert isinstance(data, dict)
-    assert data["intact"] is True and data["lines"] == night.audit_path.read_bytes().count(b"\n")
+    assert data["hash_chain"] == "consistent" and data["signatures_checked"] is False
+    assert data["lines"] == night.audit_path.read_bytes().count(b"\n")
     tampered = tmp_path / "tampered.jsonl"
     raw = night.audit_path.read_bytes()
     tampered.write_bytes(raw.replace(b'"decision":"deny"', b'"decision":"allow"', 1))
     broken = _get(start_viewer(tampered, night.slopify_url), "/api/integrity")
-    assert isinstance(broken, dict) and broken["intact"] is False
+    assert isinstance(broken, dict) and broken["hash_chain"] == "broken"
     assert isinstance(broken["problem_line"], int) and "edited" in broken["problem"]
     meta = _get(view, "/api/meta")
     assert meta == {
-        "chain_note": "hash chain verified; signatures are checked by `clausewall audit verify`"
+        "chain_note": (
+            "hash chain recomputed here; signatures are not checked here: "
+            "run `clausewall audit verify`"
+        )
     }
 
 

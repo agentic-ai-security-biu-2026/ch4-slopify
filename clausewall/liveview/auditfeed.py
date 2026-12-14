@@ -5,42 +5,36 @@ newline (a line still being written waits for the next poll). If the file is rep
 (a new demo run), reading starts over under a new ``generation`` so the page clears its feed.
 Every value taken from a line is type-checked and cut to a fixed length: the page renders text
 only, but nothing from the log is trusted to be the shape the gateway promised.
+
+Each line is checked against the hash chain as it is read (``chain.step``). The first line that
+breaks it stops the feed: nothing after it is shown, and the poll reports where and why. So a
+line with a forged ``seq`` or a spliced-in line never reaches the page, and the page's ``after``
+cursor only ever moves one real ``seq`` at a time. Signatures are not checked here (no key).
 """
 
-import json
 import os
-import re
 import threading
 from collections import deque
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
-from clausewall.liveview.chain import ChainReport, check_chain
+from clausewall.liveview.chain import START, ChainReport, Line, check_chain, step
+from clausewall.liveview.sentences import NONE, SignedSentences
 
 MAX_READ_BYTES = 1024 * 1024  # per poll
 MAX_LOG_BYTES = 32 * 1024 * 1024  # the integrity check reads the whole file, up to this
 MAX_ITEMS = 5000  # feed items kept in memory
 MAX_EVENTS_PER_POLL = 200
-MAX_TEXT = 240
 # The operator's demo clock is the narrator, not a participant: its lines are not shown.
 HIDDEN_TOOLS = frozenset({"set_clock"})
 OUTCOMES = {"allow": "allowed", "deny": "denied", "require_approval": "held"}
-_RUNBOOK_LINE = re.compile(r"^- \*\*(?P<id>[A-Za-z0-9]+)\*\* — (?P<text>.+)$")
 
 Item = dict[str, object]
 
 
-def load_clause_texts(path: Path | None) -> Mapping[str, str]:
-    """Clause id -> sentence from the runbook's ``- **P1** — ...`` bullets; none if unreadable."""
-    if path is None:
-        return {}
-    try:
-        lines = path.read_text(encoding="utf-8").splitlines()
-    except (OSError, UnicodeDecodeError):
-        return {}
-    found = (_RUNBOOK_LINE.match(line.strip()) for line in lines)
-    return {m["id"]: m["text"][:MAX_TEXT] for m in found if m}
+MAX_TEXT = 240
+VERIFY_HINT = "signatures not checked here: run `clausewall audit verify`"
 
 
 def _text(value: object, limit: int = MAX_TEXT) -> str | None:
@@ -60,7 +54,12 @@ def _unbacked(value: object) -> list[Item]:
     return [{k: _text(c.get(k), 120) for k in ("claim", "kind", "missing")} for c in claims]
 
 
-def _decision(line: Mapping[str, object], clause_texts: Mapping[str, str]) -> Item | None:
+def _clause(clause_id: str, line: Mapping[str, object], sentences: SignedSentences) -> Item:
+    text, why = sentences.lookup(clause_id, line.get("bundle_sha256"))
+    return {"id": clause_id, "text": text, "why": why}
+
+
+def _decision(line: Mapping[str, object], sentences: SignedSentences) -> Item | None:
     tool = line.get("tool")
     if tool is None or tool in HIDDEN_TOOLS:  # tool null: POST /sessions, its session line follows
         return None
@@ -74,7 +73,7 @@ def _decision(line: Mapping[str, object], clause_texts: Mapping[str, str]) -> It
         "tool": _text(tool, 64),
         "resource": _text(line.get("resource"), 120),
         "reason": _text(line.get("reason"), 120),
-        "clauses": [{"id": c, "text": clause_texts.get(c)} for c in clauses],
+        "clauses": [_clause(c, line, sentences) for c in clauses],
         "unbacked_claims": _unbacked(line.get("unbacked_claims")),
     }
 
@@ -91,14 +90,14 @@ def _grant(line: Mapping[str, object]) -> Item:
     }
 
 
-def feed_item(line: Mapping[str, object], clause_texts: Mapping[str, str]) -> Item | None:
+def feed_item(line: Mapping[str, object], sentences: SignedSentences = NONE) -> Item | None:
     """What the page shows for one audit line, or None for lines it does not show."""
     seq = line.get("seq")
     if type(seq) is not int:
         return None
     match line.get("event"):
         case "decision":
-            body = _decision(line, clause_texts)
+            body = _decision(line, sentences)
         case "result":
             body = {
                 "kind": "result",
@@ -143,14 +142,16 @@ def _stat(path: Path) -> _Stat | None:
 class AuditFeed:
     """Thread-safe reader of one audit log. Never writes to it, never holds the receipt key."""
 
-    def __init__(self, path: Path, clause_texts: Mapping[str, str]) -> None:
+    def __init__(self, path: Path, sentences: SignedSentences = NONE) -> None:
         self._path = path
-        self._clause_texts = clause_texts
+        self._sentences = sentences
         self._lock = threading.Lock()
         self._generation = 0
         self._file_id: _FileId | None = None
         self._offset = 0
         self._lines = 0
+        self._link = START
+        self._broken: Mapping[str, object] | None = None  # the first line that broke the chain
         self._items: deque[tuple[int, Item]] = deque(maxlen=MAX_ITEMS)
         self._integrity_key: _Stat | None = None
         self._integrity: Mapping[str, object] = {}
@@ -158,6 +159,7 @@ class AuditFeed:
     def _restart(self, file_id: _FileId | None) -> None:
         self._generation += 1
         self._file_id, self._offset, self._lines = file_id, 0, 0
+        self._link, self._broken = START, None
         self._items.clear()
 
     def _read_new(self, stat: _Stat) -> None:
@@ -180,13 +182,18 @@ class AuditFeed:
         self._offset += end + 1
 
     def _add(self, raw: bytes) -> None:
-        try:
-            line = json.loads(raw)
-        except (ValueError, RecursionError):
+        if self._broken is not None:
+            return  # nothing after a broken link is shown
+        line, problem, self._link = step(raw, self._link)
+        if problem is not None or line is None:
+            self._broken = {"line": self._lines, "problem": problem}
             return
-        item = feed_item(line, self._clause_texts) if isinstance(line, dict) else None
+        self._show(line)
+
+    def _show(self, line: Line) -> None:
+        item = feed_item(line, self._sentences)
         if item is not None:
-            self._items.append((line["seq"], item))
+            self._items.append((self._link.seq - 1, item))
 
     def events(self, after: int, limit: int = MAX_EVENTS_PER_POLL) -> Mapping[str, object]:
         """Feed items with ``seq > after``, oldest first, at most ``limit``."""
@@ -204,6 +211,7 @@ class AuditFeed:
                 "lines": self._lines,
                 "events": newer[:limit],
                 "more": len(newer) > limit,
+                "broken": self._broken,
             }
 
     def integrity(self) -> Mapping[str, object]:
@@ -228,9 +236,12 @@ class AuditFeed:
 
 
 def _report(report: ChainReport) -> Mapping[str, object]:
+    """Says what was recomputed and, as plainly, what was not: never "verified" or "intact"."""
     return {
         "lines": report.lines,
-        "intact": report.intact,
+        "hash_chain": "consistent" if report.consistent else "broken",
+        "signatures_checked": False,
+        "note": VERIFY_HINT,
         "problem_line": report.problem_line,
         "problem": report.problem,
         "head_seq": report.head_seq,

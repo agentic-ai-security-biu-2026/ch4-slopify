@@ -8,11 +8,13 @@ import sys
 from collections.abc import Sequence
 from pathlib import Path
 
-from clausewall.liveview.auditfeed import AuditFeed, load_clause_texts
+from clausewall.liveview.auditfeed import AuditFeed
+from clausewall.liveview.sentences import load_signed_sentences
 from clausewall.liveview.server import Viewer, allowed_hosts, load_static, make_server
 from clausewall.liveview.slopify_state import SlopifyState, StateUrlError
 
 DEFAULT_RUNBOOK = Path("policies/slopify-runbook.md")
+DEFAULT_BUNDLE = Path("build/demo-bundle")
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -23,6 +25,12 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--port", type=int, default=8300)
     parser.add_argument(
         "--runbook", type=Path, default=DEFAULT_RUNBOOK, help="clause sentences (optional)"
+    )
+    parser.add_argument(
+        "--bundle",
+        type=Path,
+        default=DEFAULT_BUNDLE,
+        help="the compiled bundle; a runbook sentence is shown only if this bundle signed it",
     )
     return parser
 
@@ -35,7 +43,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         print(f"liveview refused to start: {exc}", file=sys.stderr)
         return 2
     viewer = Viewer(
-        feed=AuditFeed(opts.audit, load_clause_texts(opts.runbook)),
+        feed=AuditFeed(opts.audit, load_signed_sentences(opts.runbook, opts.bundle)),
         state=state,
         static=load_static(),
         allowed_hosts=allowed_hosts(opts.host),

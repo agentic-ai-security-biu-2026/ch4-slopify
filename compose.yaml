@@ -155,10 +155,14 @@ services:
       - 0.0.0.0
       - --port
       - "8300"
+      - --bundle
+      - /bundle
     depends_on:
       slopify: {condition: service_healthy}
     volumes:
       - audit:/var/lib/clausewall/audit:ro
+      # The signed bundle, read only: a rule's sentence is shown only if it matches the bundle.
+      - ./build/demo-bundle:/bundle:ro,z
     networks: [backend, view]
     ports:
       - "127.0.0.1:8300:8300"

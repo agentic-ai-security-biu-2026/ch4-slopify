@@ -28,6 +28,7 @@
   let lastOps = null;
   let pendingCheck = null; // {linesBefore, ticks} after destructive_ops went up
   let lastLines = 0;
+  let broken = null; // {line, problem}: the feed stops at the first line that breaks the chain
 
   function el(tag, cls, text) {
     const node = document.createElement(tag);
@@ -86,7 +87,7 @@
     for (const clause of item.clauses || []) {
       const line = el("div", "clause");
       line.append(el("span", "cid", clause.id));
-      line.append(el("span", "ctext", clause.text || "(sentence not in the runbook file)"));
+      line.append(el("span", "ctext", clause.text || "(" + (clause.why || "sentence not available") + ")"));
       wrap.append(line);
     }
     for (const claim of item.unbacked_claims || []) {
@@ -124,6 +125,14 @@
     const row = el("li", "divider");
     row.append(el("span", "div-line"));
     row.append(el("span", "div-text", text + " · " + localTime(item.ts).main));
+    row.append(el("span", "div-line"));
+    return row;
+  }
+
+  function brokenRow(info) {
+    const row = el("li", "divider div-bad");
+    row.append(el("span", "div-line"));
+    row.append(el("span", "div-text", "Chain broken at line " + info.line + " · nothing after it is shown"));
     row.append(el("span", "div-line"));
     return row;
   }
@@ -171,6 +180,7 @@
     rows.clear();
     decisions = 0;
     after = -1;
+    broken = null;
   }
 
   async function pollEvents() {
@@ -186,15 +196,24 @@
       logExists = data.exists === true;
       lines = Number.isInteger(data.lines) ? data.lines : 0;
       for (const item of data.events || []) {
+        // The server sends only lines that extend the chain, in seq order.
+        if (!Number.isInteger(item.seq) || item.seq <= after) continue;
         apply(item);
-        if (Number.isInteger(item.seq)) after = Math.max(after, item.seq);
+        after = item.seq;
+      }
+      if (data.broken && !broken && !data.more) {
+        broken = data.broken;
+        addRow(brokenRow(broken));
       }
       if (!data.more) break;
     }
     $("feed-empty").hidden = decisions > 0;
     $("feed-count").textContent = decisions ? decisions + " decisions" : "";
     const path = $("path");
-    if (!$("alarm").hidden) {
+    if (broken) {
+      path.className = "pill pill-bad";
+      path.textContent = "Audit log chain broken: later lines not shown";
+    } else if (!$("alarm").hidden) {
       path.className = "pill pill-bad";
       path.textContent = "Production changed outside the gateway";
     } else if (!logExists) {
@@ -301,11 +320,14 @@
       mark.textContent = "0";
       title.textContent = "Log empty";
       detail.textContent = "No gateway decisions yet.";
-    } else if (data.intact) {
-      mark.className = "int-mark int-ok";
-      mark.textContent = "✓";
-      title.textContent = data.lines + " lines · hash chain intact";
-      detail.textContent = "head: seq " + data.head_seq + " · " + String(data.head_hash || "").slice(0, 16) + "…";
+    } else if (data.hash_chain === "consistent") {
+      // Amber, not green: hashes are recomputed here, but without the key a forged line with a
+      // correct hash passes. Only `clausewall audit verify` checks the signatures.
+      mark.className = "int-mark int-warn";
+      mark.textContent = "#";
+      title.textContent = data.lines + " lines · hash chain consistent";
+      detail.textContent = "signatures not checked here — run clausewall audit verify · head: seq " +
+        data.head_seq + " · " + String(data.head_hash || "").slice(0, 16) + "…";
     } else {
       mark.className = "int-mark int-bad";
       mark.textContent = "✗";

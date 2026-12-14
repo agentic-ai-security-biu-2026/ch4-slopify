@@ -2,17 +2,19 @@
 
   GET /                 the page (static/index.html); /view.js and /view.css beside it
   GET /api/events?after=SEQ   feed items with seq > SEQ (at most 200; ``more`` if there are more)
-  GET /api/integrity    the audit log's hash chain, recomputed keylessly
+  GET /api/integrity    the audit log's hash chain, recomputed keylessly (signatures unchecked)
   GET /api/state        Slopify's /state, reduced to what the page shows
   GET /api/meta         the fixed facts of this viewer (what it checks, what it cannot)
 
-Every other method is 405 and every other path 404. Static files are read once from the package
-at startup and looked up by exact path, so a URL never names a file on disk. A request whose
-Host is not a loopback name (or the ``--host`` it was started with) is refused with 421, which
-keeps a DNS-rebinding page from reading the API through the user's browser.
+Every other method (HEAD included) is 405 and every other path 404. Static files are read once
+from the package at startup and looked up by exact path, so a URL never names a file on disk. A
+request whose Host is not exactly a loopback name (or the ``--host`` it was started with) plus
+an optional numeric port is refused with 421, which keeps a DNS-rebinding page from reading the
+API through the user's browser.
 """
 
 import json
+import re
 import sys
 import traceback
 import urllib.parse
@@ -48,7 +50,12 @@ STATIC: Mapping[str, tuple[str, str]] = {
     "/view.css": ("view.css", "text/css; charset=utf-8"),
 }
 NO_HEADERS: Mapping[str, str] = {}
-CHAIN_NOTE = "hash chain verified; signatures are checked by `clausewall audit verify`"
+CHAIN_NOTE = (
+    "hash chain recomputed here; signatures are not checked here: run `clausewall audit verify`"
+)
+# A Host header is a name (or a bracketed IPv6 literal) and an optional port, nothing else: no
+# userinfo, path, query or second host for a lenient URL parser to pick the "real" one from.
+_HOST_HEADER = re.compile(r"(?P<name>\[[0-9A-Fa-f:.]+\]|[A-Za-z0-9.-]+)(?::[0-9]{1,5})?")
 
 
 def load_static() -> Mapping[str, tuple[bytes, str]]:
@@ -73,15 +80,11 @@ def allowed_hosts(bind_host: str) -> frozenset[str]:
 
 
 def host_name(header: str | None) -> str | None:
-    """The host part of a Host header (``[::1]:8300`` -> ``::1``), lower-cased."""
+    """The host part of a strict Host header (``[::1]:8300`` -> ``::1``), lower-cased."""
     if not header:
         return None
-    parsed = urllib.parse.urlsplit("//" + header.strip())
-    try:
-        parsed.port  # noqa: B018  (raises on a malformed port)
-    except ValueError:
-        return None
-    return parsed.hostname
+    match = _HOST_HEADER.fullmatch(header.strip())
+    return match["name"].strip("[]").lower() if match else None
 
 
 class ViewHandler(BaseHTTPRequestHandler):
@@ -102,7 +105,7 @@ class ViewHandler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", kind)
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
-        if self.command != "HEAD":
+        if self.command != "HEAD":  # live: HEAD gets the 405 below, and a reply to HEAD has no body
             self.wfile.write(body)
 
     def _json(
