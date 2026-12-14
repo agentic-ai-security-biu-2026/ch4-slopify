@@ -62,8 +62,8 @@ def _rule_gaps(policy: Policy, calls: tuple[Call, ...]) -> Iterator[str]:
     if approvals:
         yield (
             f"{_clause(policy, ApprovalRule)}: for {approvals} call(s) approvals were matched by "
-            "request_id, tool and resource; that the request_id is the hash of this exact call "
-            "cannot be recomputed (the arguments are only hashed)"
+            "request_id, requester, tool, resource and args_sha256; that the request_id is the "
+            "hash of this exact call cannot be recomputed (the arguments are only hashed)"
         )
 
 

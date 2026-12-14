@@ -99,11 +99,27 @@ def test_a_prohibition_covering_a_whole_approval_rule_blocks() -> None:
     assert warnings == []
 
 
+def test_a_ban_on_agents_covering_the_agent_half_of_an_anyone_approval_blocks() -> None:
+    p2 = RULE.validate_python(golden("P2"))  # P2 names anyone: agents and engineers
+    blocking, warnings = overlap_problems([p2, ban(principal="agent")], CATALOG, INVENTORY)
+    assert [(p.code, p.slot) for p in blocking] == [("unreachable_rule", "actions")]
+    message = blocking[0].message
+    assert "P9 always denies every call P2 holds for approval when agents make it" in message
+    assert "engineers" not in message.split("(")[0]  # the engineer half is still reachable
+    assert warnings == []
+
+
+def test_a_ban_on_engineers_covering_the_engineer_half_blocks_too() -> None:
+    p2 = RULE.validate_python(golden("P2"))
+    blocking, _ = overlap_problems([p2, ban(principal="engineer")], CATALOG, INVENTORY)
+    assert "holds for approval when engineers make it" in blocking[0].message
+
+
 @pytest.mark.parametrize(
     ("patch", "extent"),
     [
-        ({"principal": "agent"}, "some calls"),  # P2 also covers engineers
         ({"principal": "anyone", "actions": ["drop_database"]}, "some calls"),
+        ({"principal": "agent", "actions": ["drop_database"]}, "some calls"),
     ],
 )
 def test_a_partial_overlap_with_an_approval_rule_warns(patch: dict, extent: str) -> None:

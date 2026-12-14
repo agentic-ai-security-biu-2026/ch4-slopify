@@ -1,6 +1,6 @@
 # Fact-check: the three real incidents behind our story
 
-> Purpose: every fact we say on stage about the incidents in [SCENARIO.md §9](../SCENARIO.md#9-real-incidents-behind-the-story)
+> Purpose: every fact we say on stage about the incidents in [SCENARIO.md §10](../SCENARIO.md#10-real-incidents-behind-the-story)
 > must be traceable to a source. All links below were fetched and checked on 2026-12-13/14, unless a note says otherwise.
 > Quotes are verbatim and under 15 words; everything else is paraphrased.
 

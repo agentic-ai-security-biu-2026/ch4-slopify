@@ -1,9 +1,14 @@
 """The policy the checker judges against: the compiled IR plus the bundle's data files.
 
 Everything is tied to the bundle hash the log records: the manifest gives ``bundle_sha256`` and
-the hashes of ``entities.json`` and ``tools.yaml``; each IR rule's signed back-translation must
-hash to its manifest ``text_sha256``; a window calendar is read only from a file whose sha256 is
-the one the manifest pins under ``sources``. Cedar text is never read.
+the hashes of ``entities.json``, ``tools.yaml`` and ``claims.yaml``; each IR rule's signed
+back-translation must hash to its manifest ``text_sha256``; a window calendar is read only from a
+file whose sha256 is the one the manifest pins under ``sources``. The signature covers the text,
+not the IR's structured fields (an elevation's ``max_age``, a rule's tiers or actions), so each
+rule's back-translation is regenerated from its fields against those pinned files and must be
+the signed text exactly: an IR file edited after sign-off is refused, never judged by (red-team
+finding: editing P3a's ``max_age`` in a copy of the evidence folder changed its verdicts). Cedar
+text is never read.
 """
 
 import json
@@ -15,8 +20,10 @@ from pathlib import Path
 from pydantic import ValidationError
 
 from clausewall.canonical import sha256_hex, sha256_json
-from clausewall.catalog import Catalog, load_catalog
-from clausewall.compiler.ir import AnyRule, Signoff, load_calendar, load_rule
+from clausewall.catalog import Catalog, Environment, Inventory, load_catalog
+from clausewall.claim_table import CLAIMS_FILE, ClaimTable, ClaimTableError, load_claim_table
+from clausewall.compiler.backtranslate import signoff_problem
+from clausewall.compiler.ir import AnyRule, Calendar, Signoff, load_calendar, load_rule
 
 from .model import AuditCheckInputError
 
@@ -60,9 +67,12 @@ def _pinned_file(bundle_dir: Path, manifest: Mapping[str, object], name: str) ->
     return data
 
 
-def _entities(data: bytes) -> tuple[dict[str, str], dict[str, str]]:
+def _entities(data: bytes) -> tuple[dict[str, str], dict[str, str], Inventory]:
+    """Tiers, principals, and the inventory ``entities.json`` was compiled from (same order)."""
     tiers: dict[str, str] = {}
     principals: dict[str, str] = {}
+    agents: list[str] = []
+    engineers: list[str] = []
     for entity in json.loads(data):
         kind = str(entity["uid"]["type"]).removeprefix("Slopify::")
         uid = str(entity["uid"]["id"])
@@ -70,7 +80,51 @@ def _entities(data: bytes) -> tuple[dict[str, str], dict[str, str]]:
             tiers[uid] = str(entity["attrs"]["tier"])
         elif kind in ("Agent", "Engineer"):
             principals[f"{kind}::{uid}"] = kind
-    return tiers, principals
+            (agents if kind == "Agent" else engineers).append(uid)
+    inventory = Inventory(
+        environments=tuple(
+            Environment.model_validate({"id": env, "tier": tier}) for env, tier in tiers.items()
+        ),
+        agents=tuple(agents),
+        engineers=tuple(engineers),
+    )
+    return tiers, principals, inventory
+
+
+def _claims(
+    bundle_dir: Path, manifest: Mapping[str, object], catalog: Catalog
+) -> ClaimTable | None:
+    files = manifest.get("files")
+    if not isinstance(files, dict) or CLAIMS_FILE not in files:
+        return None
+    try:
+        return load_claim_table(_pinned_file(bundle_dir, manifest, CLAIMS_FILE), catalog)
+    except ClaimTableError as exc:
+        raise AuditCheckInputError(f"{CLAIMS_FILE} is malformed: {exc}") from exc
+
+
+def _bind_fields(
+    rules: tuple[AnyRule, ...],
+    catalog: Catalog,
+    inventory: Inventory,
+    calendars: Mapping[str, Calendar],
+    claims: ClaimTable | None,
+) -> None:
+    """Each rule's fields must give back exactly its signed text (module docstring). A window
+    rule whose calendar was not found is not judged at all, so it is skipped here."""
+    for rule in rules:
+        if rule.kind == "window" and rule.calendar not in calendars:
+            continue
+        try:
+            problem = signoff_problem(rule, catalog, inventory, calendars, claims)
+        except (ValueError, KeyError) as exc:
+            problem = str(exc)
+        if problem is not None:
+            raise AuditCheckInputError(
+                f"IR rule {rule.clause_id}: its fields do not give back its signed text, so "
+                f"they were changed after sign-off or belong to another bundle ({problem}); "
+                "nothing was judged"
+            )
 
 
 def _rules(evidence_dir: Path, manifest: Mapping[str, object]) -> tuple[AnyRule, ...]:
@@ -135,7 +189,9 @@ def _max_age(manifest: Mapping[str, object]) -> int | None:
 def load_policy(bundle_dir: Path, evidence_dir: Path) -> Policy:
     manifest = _manifest(bundle_dir)
     try:
-        tiers, principals = _entities(_pinned_file(bundle_dir, manifest, "entities.json"))
+        tiers, principals, inventory = _entities(
+            _pinned_file(bundle_dir, manifest, "entities.json")
+        )
     except (ValueError, KeyError, TypeError) as exc:
         raise AuditCheckInputError(f"entities.json is malformed: {exc}") from exc
     _pinned_file(bundle_dir, manifest, "tools.yaml")
@@ -145,6 +201,7 @@ def load_policy(bundle_dir: Path, evidence_dir: Path) -> Policy:
         raise AuditCheckInputError(f"tools.yaml is malformed: {exc}") from exc
     rules = _rules(evidence_dir, manifest)
     roots = _roots(bundle_dir, evidence_dir, Path.cwd())
+    calendars: dict[str, Calendar] = {}
     windows: dict[str, tuple[Window, ...]] = {}
     missing: list[str] = []
     for rule in rules:
@@ -154,7 +211,9 @@ def load_policy(bundle_dir: Path, evidence_dir: Path) -> Policy:
         if found is None:
             missing.append(rule.clause_id)
         else:
-            windows[rule.clause_id] = load_calendar(found).utc_windows()
+            calendars[rule.calendar] = load_calendar(found)
+            windows[rule.clause_id] = calendars[rule.calendar].utc_windows()
+    _bind_fields(rules, catalog, inventory, calendars, _claims(bundle_dir, manifest, catalog))
     return Policy(
         bundle_sha256=sha256_json(manifest),
         rules=rules,

@@ -8,6 +8,7 @@ condition) and recurring time windows must be refused with a question that names
 non-English letters are refused, not read.
 """
 
+import re
 from pathlib import Path
 
 import pytest
@@ -291,8 +292,6 @@ def test_unless_people_approve_is_the_approval_shape(text: str) -> None:
 def test_unless_two_engineers_approve_asks_what_the_approval_shape_asks() -> None:
     result = refusal("No agent may drop a database on production unless two engineers approve.")
     assert [q.slot for q in result.questions] == [
-        "approvers.distinct",
-        "approvers.exclude_requester",
         "max_age",
     ], result.render()  # asked as an approval, not "is not evidence the gateway records"
 
@@ -315,13 +314,47 @@ def test_only_x_may_is_explained_as_an_allow_list_with_the_rule_to_write() -> No
     asked = question("Only engineers may drop a database on production.", "sentence")
     assert "no only" not in asked.lower()
     assert "is an allow-list" in asked and "a rule can only forbid" in asked
-    assert asked.endswith("'No agent may drop database on production.'")
-    compiled("No agent may drop database on production.")  # the suggested rule is valid
+    assert asked.endswith("'No agent may drop a database on production.'")
 
 
 def test_a_plain_permission_still_names_its_subject() -> None:
     asked = question("Agents may drop databases on production.", "sentence")
-    assert "say 'no agent may ...'" in asked
+    assert "say 'No agent may drop a database on production.'" in asked
+
+
+def test_it_is_not_true_that_is_refused_with_the_prohibition_to_write() -> None:
+    asked = question("It is not true that agents may drop a database on production.", "sentence")
+    assert "negates a whole sentence" in asked and "not true agent" not in asked
+    assert asked.endswith("'No agent may drop a database on production.'")
+    negated_ban = question("It is not the case that no agent may drop a database on production.",
+                           "sentence")  # fmt: skip
+    assert "grants a permission" in negated_ban and "State the prohibition" not in negated_ban
+
+
+SUGGESTED = re.compile(r"'(No [^']+\.)'")
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Only engineers may drop a database on production.",
+        "Only agents may delete the production environment.",
+        "Agents may delete the production environment.",
+        "Agents may drop or delete databases on production or staging.",
+        "Engineers may perform write actions on any environment.",
+        "It is not true that agents may drop a database on production.",
+        "It is not the case that engineers may deploy to staging or development.",
+        "Agents may call post_status.",
+        "Agents may delete or recreate an environment on production.",
+    ],
+)
+def test_every_suggested_sentence_compiles_to_what_was_meant(text: str) -> None:
+    """Each 'No ... .' sentence a refusal prints is rendered from slots and compiles as is."""
+    result = refusal(text)
+    for q in result.questions:
+        for sentence in SUGGESTED.findall(q.question):
+            rule = compiled(sentence)
+            assert rule.kind == "prohibition", sentence
 
 
 @pytest.mark.parametrize(

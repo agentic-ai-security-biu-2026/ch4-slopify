@@ -129,3 +129,33 @@ def test_tiers_come_only_from_the_verified_bundle(golden_bundle: Bundle, tmp_pat
             entity["attrs"]["tier"] = "development"
     (copy / "entities.json").write_text(json.dumps(entities))
     assert read_tiers(copy, golden_bundle) == {}  # changed since load: shown as unknown
+
+
+# The red-team repro: padding on both sides of a DELETE with no WHERE, so the cut view ends in
+# what looks like a read.
+PAD = "x" * 1500
+PADDED_DELETE = (
+    f"WITH a AS (SELECT '{PAD}' AS note), d AS (DELETE FROM orders RETURNING 1), "
+    f"z AS (SELECT '{PAD}') SELECT note FROM a"
+)
+
+
+def test_the_full_record_shows_the_whole_args_and_says_nothing_is_cut() -> None:
+    """Red-team finding: the approver saw a cut SQL that read like a SELECT. ``full`` gives the
+    whole canonical args, so the DELETE is on screen."""
+    args = {"env": "prod-checkout", "sql": PADDED_DELETE}
+    held = held_call(
+        AGENT, "db_write", PROD, args, TIERS, HOLD, NOW, "drop_database", "DELETE with no WHERE"
+    )
+    cut = held_record("r1", Pending(held))
+    whole = held_record("r1", Pending(held), full=True)
+
+    assert cut["args_truncated"] is True and "DELETE FROM orders" not in str(cut["args"])
+    assert (whole["args_truncated"], whole["args_omitted_chars"]) == (False, 0)
+    assert whole["args"] == json.dumps(args, sort_keys=True, separators=(",", ":"))
+    assert "DELETE FROM orders" in str(whole["args"])
+    assert whole["args_sha256"] == cut["args_sha256"] == sha256_json(args)
+    assert (whole["evaluated_as"], whole["evaluated_because"]) == (
+        "drop_database",
+        "DELETE with no WHERE",
+    )

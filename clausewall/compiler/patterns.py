@@ -15,7 +15,13 @@ A clause is normalized (lowercase words and commas, determiners dropped, lemmas 
 The negation of a prohibition may be written "no <who> may|shall" or "<who> may|must|shall
 not|never" (and "cannot"), "<who> are prohibited from|forbidden to|not allowed to", or as an
 imperative, "Never|Do not <action>", which names no one and so binds anyone; each form gives the
-same IR. "unless <N> <role>s approve ..." and "unless approved by ..." are the approval shape.
+same IR. "unless <N> <role>s approve ..." and "unless approved by ..." are the approval shape,
+and so are "requires <N> <role> approvals" and "requires <N> approvals from <role>s". An approval
+must state its number, role and recency ("within [the last] <N> <unit>"); "different" and the
+requester exclusion may be left out, since the gateway enforces both anyway: the parser fills
+them in and records ``approvers`` in the rule's ``assumed`` slots, so the read-back says so.
+A refusal that can name the rule meant prints it as a sentence (``suggestions.py``), rendered
+from the slots and read back by this parser before it is offered.
 A second negation ("may never not") is refused, never read as a double negative. A recurring
 time window ("on Fridays", "after 6pm") is refused with its own question (``recurring.py``):
 only calendar windows are supported.
@@ -45,9 +51,10 @@ from clausewall.compiler.lexicon import (
     load_lexicon,
     normalize,
 )
-from clausewall.compiler.phrases import SlotReader, Slots
+from clausewall.compiler.phrases import ASSUMED, SlotReader, Slots
 from clausewall.compiler.recurring import question as recurring_question
 from clausewall.compiler.recurring import recurring_windows
+from clausewall.compiler.suggestions import prohibition_sentence
 from clausewall.compiler.validate import validate_rule
 
 __all__ = [
@@ -96,7 +103,21 @@ _UNLESS_APPROVED = re.compile(
     r"(?:(?P<who>.+?) (?:approve|approves|has approved|have approved)(?: it| them)?"
     r"|approved by (?P<by>.+?))(?P<tail>(?: , | given | within | in last | less than ).*|$)"
 )
-_ONLY = re.compile(r"only (?P<who>.+)")  # "only engineers may ...": an allow-list
+# "requires two engineer approvals", "requires two approvals from engineers", "requires
+# approvals from ...": the approval shape, rewritten to "requires approval from <N> <role>". A
+# count or a role left out stays left out, so it is asked ("requires two approvals").
+_APPROVAL_NOUNS = (
+    re.compile(r" (?P<verb>require|need) (?P<n>\S+) (?P<role>\S+) approvals?(?= |$)"),
+    re.compile(r" (?P<verb>require|need) (?P<n>\S+) approvals? from (?P<role>\S+)(?= |$)"),
+    re.compile(r" (?P<verb>require|need) approvals from(?P<n>)(?P<role>)(?= )"),
+    re.compile(r" (?P<verb>require|need) (?P<n>\S+)(?P<role>) approvals?(?= |$)"),
+    re.compile(r" (?P<verb>require|need)(?P<n>) (?P<role>\S+) approvals(?= |$)"),
+)
+_ONLY = re.compile(r"only (?P<who>.+)")
+# "it is not true that agents may ...", "it is not the case that ...": "that" is already dropped
+_OUTER_NEGATION = re.compile(
+    r"it is not (?:true|case|so) (?P<who>.+)"
+)  # "only engineers may ...": an allow-list
 _ALLOW_LIST = {"agent": "engineer", "engineer": "agent"}  # who else an allow-list forbids
 EFFECTS = {
     "window": "deny",
@@ -129,10 +150,12 @@ class _Parser:
         self, lexicon: Lexicon, catalog: Catalog, inventory: Inventory, questions: QuestionList
     ) -> None:
         self.lex, self.q = lexicon, questions
+        self.catalog, self.inventory = catalog, inventory
         tiers = tuple(sorted({env.tier for env in inventory.environments}))
         self.slots = SlotReader(lexicon, catalog, questions, tiers)
 
     def parse(self, text: str, raw: str) -> tuple[str | None, Slots]:
+        text = self._approval_noun(text)
         found = [kind for kind, marker in _MARKERS.items() if re.search(marker, text)]
         if len(found) > 1:
             self.q.ask(
@@ -148,6 +171,23 @@ class _Parser:
             return self._without(text) if kind == "without" else self._unless(text)
         slots = getattr(self, f"_{kind}")(text)
         return ("elevation" if kind == "expiry" else kind), slots
+
+    def _approval_noun(self, text: str) -> str:
+        """'requires <N> <role> approvals' as 'requires approval from <N> <role>'; nothing else
+        changes, so every word is still read by the approval shape."""
+        for pattern in _APPROVAL_NOUNS:
+            match = pattern.search(text)
+            if match is None or not self._count_and_role(match["n"], match["role"]):
+                continue
+            who = " ".join(w for w in (match["n"], match["role"]) if w)
+            head, tail = text[: match.start()], text[match.end() :]
+            return f"{head} {match['verb']} approval from{' ' if who else ''}{who}{tail}"
+        return text
+
+    def _count_and_role(self, number: str, role: str) -> bool:
+        """Each part that is present is a count or a role ("production approvals" is neither)."""
+        counts = not number or number.isdigit() or number in self.lex.numbers
+        return counts and (not role or role in self.lex.tables["roles"])
 
     # ---- shapes ----
 
@@ -305,18 +345,49 @@ class _Parser:
     def _permission(self, core: Core) -> str:
         """Why '<who> may <action>' is refused, and the prohibition to write instead."""
         _, who, act = core
+        if outer := _OUTER_NEGATION.fullmatch(who):
+            return self._outer_negation(outer["who"], act)
         only = _ONLY.fullmatch(who)
         allowed = self.lex.tables["principals"].get(only["who"]) if only else None
         if only is None or allowed not in _ALLOW_LIST:
+            said = self._suggestion(who, act) or "No <who> may <action> on <tiers>."
             return (
-                "It grants a permission, but a rule can only restrict; say "
-                f"'no {'<who>' if only else who} may ...' (or add 'only with an elevation ...')."
+                f"It grants a permission, but a rule can only restrict; say '{said}' (or add "
+                "'only with an elevation ...')."
             )
+        rule = self._suggestion(_ALLOW_LIST[allowed], act) or "No <who> may <action> on <tiers>."
         return (
             f"'only {only['who']} may ...' is an allow-list: it permits {allowed}s and forbids "
             "everyone else, but a rule can only forbid. Write the prohibition for everyone else "
-            f"instead: 'No {_ALLOW_LIST[allowed]} may {act}.'"
+            f"instead: '{rule}'"
         )
+
+    def _outer_negation(self, who: str, act: str) -> str:
+        """'It is not true that <who> may ...': the negation of a whole sentence is not read."""
+        lead = "'It is not true that ...' negates a whole sentence, and that is never guessed at."
+        if who.startswith("no ") or re.search(r" (?:not|never)$", who):
+            return (
+                f"{lead} Here it negates a prohibition, which grants a permission; a rule can "
+                "only restrict."
+            )
+        said = self._suggestion(who, act) or "No <who> may <action> on <tiers>."
+        return f"{lead} State the prohibition itself: '{said}'"
+
+    def _suggestion(self, who: str, act: str) -> str | None:
+        """'No <who> may <act>.' rendered from the slots ``who`` and ``act`` fill, if they fill
+        them all without a question and the rendered sentence reads back to the same slots."""
+        quiet = QuestionList({})
+        reader = SlotReader(self.lex, self.catalog, quiet, self.slots.all_tiers)
+        principal = reader.lookup("principal", "principals", who, "a principal")
+        slots = {**principal, **reader.action_scope(act)}
+        sentence = prohibition_sentence(slots, self.lex, self.catalog)
+        if quiet.questions or sentence is None:
+            return None
+        check = QuestionList({})
+        parser = _Parser(self.lex, self.catalog, self.inventory, check)
+        kind, read = parser.parse(self.lex.norm(sentence), sentence)
+        same = all(read.get(k) == slots[k] for k in ("principal", "actions", "resource"))
+        return sentence if kind == "prohibition" and same and not check.questions else None
 
 
 def _join(*parts: str) -> str:
@@ -369,7 +440,7 @@ def parse_clause(
             "source": source,
             "parsed_by": "patterns",
             "signoff": {"status": "pending", "back_translation": None},
-            "assumed": [],
+            "assumed": slots.get(ASSUMED, []),
         }
     )
     for problem in validate_rule(rule, catalog, inventory, calendars):

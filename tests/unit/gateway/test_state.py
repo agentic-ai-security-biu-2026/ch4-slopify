@@ -18,7 +18,6 @@ from clausewall.gateway.state import (
     StateError,
     StateStore,
     WriteMark,
-    approvals_for,
     begin_call,
     consume_approvals,
     current_session,
@@ -40,6 +39,12 @@ OTHER_AGENT = EntityUid(type="Slopify::Agent", id="other")
 ALICE = EntityUid(type="Slopify::Engineer", id="alice")
 T0 = datetime(2026, 12, 2, 10, 0, tzinfo=UTC)
 EMPTY = GatewayState()
+
+
+def _approvals(state: GatewayState, request_id: str) -> tuple[Approval, ...]:
+    """Every approval stored under ``request_id``, whatever call is held there."""
+    pending = pending_request(state, request_id)
+    return () if pending is None else pending.approvals
 
 
 def _session(state: GatewayState, principal: EntityUid, session_id: str) -> GatewayState:
@@ -205,8 +210,8 @@ def test_pending_and_approvals() -> None:
 
     assert is_pending(state, "r1")
     assert not is_pending(state, "r2")
-    assert len(approvals_for(state, "r1")) == 2  # stored twice, counted once by the facts
-    assert approvals_for(state, "r2") == ()
+    assert len(_approvals(state, "r1")) == 2  # stored twice, counted once by the facts
+    assert _approvals(state, "r2") == ()
 
 
 def test_approval_for_unknown_request_is_refused() -> None:
@@ -227,7 +232,7 @@ def test_naive_timestamps_are_refused() -> None:
 def test_re_marking_keeps_approvals() -> None:
     state = record_approval(mark_pending(EMPTY, "r1", held()), "r1", ALICE, T0)
 
-    assert len(approvals_for(mark_pending(state, "r1", held()), "r1")) == 1
+    assert len(_approvals(mark_pending(state, "r1", held()), "r1")) == 1
 
 
 def test_consuming_spends_approvals_and_the_pending_mark() -> None:
@@ -238,11 +243,11 @@ def test_consuming_spends_approvals_and_the_pending_mark() -> None:
     spent = consume_approvals(state, "r1")
 
     assert not is_pending(spent, "r1")
-    assert approvals_for(spent, "r1") == ()
-    assert approvals_for(spent, "r2") == approvals_for(state, "r2")
-    assert approvals_for(state, "r1") != ()  # input untouched
+    assert _approvals(spent, "r1") == ()
+    assert _approvals(spent, "r2") == _approvals(state, "r2")
+    assert _approvals(state, "r1") != ()  # input untouched
     again = mark_pending(spent, "r1", held())
-    assert approvals_for(again, "r1") == ()  # held again: fresh approvals
+    assert _approvals(again, "r1") == ()  # held again: fresh approvals
     assert consume_approvals(spent, "r1") == spent
 
 
@@ -253,7 +258,7 @@ def test_pending_is_bounded_and_forgets_the_oldest_with_its_approvals() -> None:
 
     assert len(state.requests) == MAX_PENDING
     assert not is_pending(state, "r0")
-    assert approvals_for(state, "r0") == ()
+    assert _approvals(state, "r0") == ()
     assert is_pending(state, f"r{MAX_PENDING}")
 
 

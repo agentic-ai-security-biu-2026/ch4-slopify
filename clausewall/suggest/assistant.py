@@ -36,6 +36,15 @@ class Attempt:
 
 
 @dataclass(frozen=True)
+class Translator:
+    """A separate model for the translation: a fresh instance, called once, that sees only the
+    compiler's English back-translation and a language name, never the user's sentence."""
+
+    model: Model
+    language: str
+
+
+@dataclass(frozen=True)
 class Suggestion:
     original: str
     attempts: tuple[Attempt, ...]
@@ -59,7 +68,7 @@ def suggest(
     model: Model,
     budget: Budget,
     attempts: int = MAX_ATTEMPTS,
-    translate: bool = False,
+    translator: Translator | None = None,
 ) -> Suggestion:
     """Propose a controlled-English rule for ``original`` (already sanitized)."""
     system = system_prompt(grammar)
@@ -81,7 +90,7 @@ def suggest(
         checked = grammar.check(proposal) if proposal else Refused("", NO_SENTENCE)
         if isinstance(checked, Accepted):
             done.append(Attempt(turn.text, proposal, None))
-            text = _translation(original, checked, model, budget) if translate else None
+            text = _translation(checked, translator, budget) if translator else None
             return Suggestion(original, tuple(done), checked, None, budget.spent, text)
         done.append(Attempt(turn.text, proposal, checked.feedback))
         conversation += [turn, UserText(retry_message(checked.feedback))]
@@ -90,14 +99,12 @@ def suggest(
     return Suggestion(original, tuple(done), None, stopped, budget.spent)
 
 
-def _translation(original: str, accepted: Accepted, model: Model, budget: Budget) -> str | None:
-    """The back-translation in the original's language, for reading only; None if the original
-    is plain ASCII (already English) or the call cannot be made."""
-    if original.isascii():
-        return None
-    message = UserText(translate_message(original, accepted.back_translation))
+def _translation(accepted: Accepted, translator: Translator, budget: Budget) -> str | None:
+    """The back-translation in ``translator.language``, for reading only; None if the call
+    cannot be made. The request holds the compiler's English and the language name only."""
+    message = UserText(translate_message(translator.language, accepted.back_translation))
     try:
-        turn = _ask(model, TRANSLATE_SYSTEM, [message], budget)
+        turn = _ask(translator.model, TRANSLATE_SYSTEM, [message], budget)
     except (BudgetError, ModelError):
         return None
     return turn.text.strip() or None

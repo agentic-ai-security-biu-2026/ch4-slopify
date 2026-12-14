@@ -94,11 +94,13 @@ class HeldCall:
     evaluated_as: str | None = None
     evaluated_because: str | None = None
     args_omitted_chars: int = 0  # how many characters of ``args`` are not shown
+    args_full: str = ""  # the whole canonical ASCII JSON of the args, for ``POST /pending`` full
 
     def same_call(self, requester: str, tool: str, resource: str, args_sha256: str) -> bool:
         """Whether a call is the one held here: same requester, tool, resource and full args
-        hash. The request id is a 64-bit prefix of a hash, so two different calls could share
-        one (a birthday collision is ~2^32 tries away); approvals are bound to this, not to it."""
+        hash. The request id is a 128-bit prefix of a hash, so a collision between two different
+        calls is ~2^64 tries away, out of reach; approvals are still bound to this, not to the id
+        alone, so even a colliding id could never carry one call's approvals to another."""
         return (self.requester, self.tool, self.resource, self.args_sha256) == (
             requester,
             tool,
@@ -203,12 +205,6 @@ def pending_request(state: GatewayState, request_id: str) -> Pending | None:
 
 def pending_newest_first(state: GatewayState) -> tuple[tuple[str, Pending], ...]:
     return tuple(reversed(list(state.requests.items())))
-
-
-def approvals_for(state: GatewayState, request_id: str) -> tuple[Approval, ...]:
-    """Every approval stored under ``request_id``, whatever call is held there."""
-    pending = state.requests.get(request_id)
-    return () if pending is None else pending.approvals
 
 
 def approvals_for_call(

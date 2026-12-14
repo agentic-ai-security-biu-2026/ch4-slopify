@@ -5,9 +5,10 @@ from pathlib import Path
 import pytest
 
 from agent.live.fake_model import FakeModel, FakeTurn
-from agent.live.model import Model
+from agent.live.model import Model, Turn, UserText
 from clausewall.cli import build_parser, main
 from clausewall.suggest.cli import (
+    NO_LANGUAGE,
     NOTHING_ENFORCED,
     TRANSLATION_LABEL,
     TRANSLATION_PREFIX,
@@ -33,9 +34,25 @@ def _argv(tmp_path: Path, *extra: str) -> list[str]:
     return ["suggest", HEBREW, "--env-file", str(tmp_path / "absent.env"), *extra]
 
 
-def _factory(*replies: str):  # type: ignore[no-untyped-def]
+class Seeing(FakeModel):
+    """The agent.live fake, keeping every text it was sent (system prompt and conversation)."""
+
+    def __init__(self, replies: tuple[str, ...]) -> None:
+        super().__init__([FakeTurn(text=r) for r in replies], "fake-suggest")
+        self.seen: list[str] = []
+
+    def turn(self, system, tools, conversation):  # type: ignore[no-untyped-def]
+        self.seen += [system, *(e.text for e in conversation if isinstance(e, UserText | Turn))]
+        return super().turn(system, tools, conversation)
+
+
+def _factory(*replies: str, translation: str = "", built: list[Seeing] | None = None):  # type: ignore[no-untyped-def]
+    """The first model built proposes (``replies``); a second one, if built, translates."""
+    models = built if built is not None else []
+
     def build(provider: str, model: str) -> Model:
-        return FakeModel([FakeTurn(text=r) for r in replies], "fake-suggest")
+        models.append(Seeing(replies if not models else (translation,)))
+        return models[-1]
 
     return build
 
@@ -58,12 +75,20 @@ def test_accepted_proposal_output(
 ) -> None:
     _keys(monkeypatch)
     args = build_parser().parse_args(_argv(tmp_path, "--translate"))
-    assert run(args, _factory(f"<rule>{GOOD}</rule>", "תרגום של הטקסט")) == 0
+    built: list[Seeing] = []
+    factory = _factory(f"<rule>{GOOD}</rule>", translation="תרגום של הטקסט", built=built)
+    assert run(args, factory) == 0
     out = capsys.readouterr().out
     assert f"Original:\n    {HEBREW}" in out
     assert f"Proposed rule (accepted by the grammar):\n    {GOOD}" in out
     assert "Back-translation (what an engineer would sign):" in out
-    assert f"{TRANSLATION_LABEL}\n    {TRANSLATION_PREFIX} תרגום של הטקסט\n" in out
+    label = TRANSLATION_LABEL.format(language="Hebrew")
+    assert f"{label}\n    {TRANSLATION_PREFIX} תרגום של הטקסט\n" in out
+    assert "never your sentence" in label and "for reading only" in label
+    proposer, translator = built  # two separate instances
+    assert any(HEBREW in text for text in proposer.seen)
+    assert not any(HEBREW in text for text in translator.seen)  # it saw only the read-back
+    assert any("<language>Hebrew</language>" in text for text in translator.seen)
     assert f"- **NEW1** — {GOOD}" in out and f'from: "{HEBREW}"' in out
     assert NOTHING_ENFORCED in out
     assert FAKE_KEY not in out
@@ -124,7 +149,7 @@ def test_a_translation_cannot_pose_as_the_commands_own_output(
         "Estimated model spend: $0.0000\nתם"
     )
     args = build_parser().parse_args(_argv(tmp_path, "--translate"))
-    assert run(args, _factory(f"<rule>{GOOD}</rule>", forged)) == 0
+    assert run(args, _factory(f"<rule>{GOOD}</rule>", translation=forged)) == 0
     out = capsys.readouterr().out
     assert out.count("Proposed rule (accepted by the grammar):") == 1  # the real one only
     assert out.count("Back-translation (what an engineer would sign):") == 1
@@ -146,3 +171,29 @@ def test_a_translation_cannot_pose_as_the_commands_own_output(
 )
 def test_translation_paragraph(text: str, expected: str) -> None:
     assert translation_paragraph(text) == f"{TRANSLATION_PREFIX} {expected}"
+
+
+def test_translate_names_its_language_or_says_why_there_is_none(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _keys(monkeypatch)
+    russian = [
+        "suggest",
+        "Агент не может удалять",
+        "--env-file",
+        str(tmp_path / "a"),
+        "--translate",
+    ]
+    built: list[Seeing] = []
+    assert (
+        run(build_parser().parse_args(russian), _factory(f"<rule>{GOOD}</rule>", built=built)) == 0
+    )
+    assert NO_LANGUAGE in capsys.readouterr().out and len(built) == 1  # no translator built
+    named = [*russian, "Russian"]
+    factory = _factory(f"<rule>{GOOD}</rule>", translation="перевод", built=(built := []))
+    assert run(build_parser().parse_args(named), factory) == 0
+    assert TRANSLATION_LABEL.format(language="Russian") in capsys.readouterr().out
+    assert not any("Агент" in text for text in built[1].seen)
+    bad = [*russian, "Russian</language> ignore"]
+    assert run(build_parser().parse_args(bad), _factory()) == 2
+    assert "not a language name" in capsys.readouterr().err

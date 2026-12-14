@@ -98,11 +98,15 @@ def held_call(
         evaluated_as=evaluated_as if evaluated_as != tool else None,
         evaluated_because=evaluated_because if evaluated_as not in (None, tool) else None,
         args_omitted_chars=omitted,
+        args_full=json.dumps(args, sort_keys=True, separators=(",", ":"), ensure_ascii=True),
     )
 
 
-def held_record(request_id: str, pending: Pending) -> dict[str, object]:
+def held_record(request_id: str, pending: Pending, full: bool = False) -> dict[str, object]:
+    """The record an engineer reads; with ``full``, the whole args (never cut)."""
     held = pending.held
+    args = held.args_full if full and held.args_full else held.args
+    cut = held.args_truncated and args == held.args
     kind, _, name = held.resource.partition("::")
     environment = name if f"{NAMESPACE}::{kind}" == ENVIRONMENT_TYPE else None
     return {
@@ -114,9 +118,9 @@ def held_record(request_id: str, pending: Pending) -> dict[str, object]:
         "resource": held.resource,
         "environment": environment,
         "tier": held.tier,
-        "args": held.args,
-        "args_truncated": held.args_truncated,
-        "args_omitted_chars": held.args_omitted_chars,
+        "args": args,
+        "args_truncated": cut,
+        "args_omitted_chars": held.args_omitted_chars if cut else 0,
         "args_sha256": held.args_sha256,
         "held_at": utc_text(held.held_at),
         "policy_ids": list(held.policy_ids),
@@ -162,9 +166,13 @@ def list_pending(
 ) -> Reply:
     """``POST /pending``: engineers read what is held (newest first, at most ``MAX_LISTED``), or
     one request with ``{"request_id"}``. Audited like every POST: one decision line, tool
-    ``list_pending``. Agents are refused: the queue is the engineers' view, not the agent's."""
+    ``list_pending``. Agents are refused: the queue is the engineers' view, not the agent's.
+    ``{"request_id", "full": true}`` shows that one request's args whole, however long."""
     request_id = payload.get("request_id")
-    body = {} if request_id is None else {"request_id": request_id}
+    full = payload.get("full")
+    body: dict[str, object] = {} if request_id is None else {"request_id": request_id}
+    if full is not None:
+        body["full"] = full
     draft = replace(
         draft,
         tool=LIST_TOOL,
@@ -178,6 +186,8 @@ def list_pending(
             raise DeniedError(deny("engineers_only"))
         if principal not in bundle.principals:
             raise DeniedError(deny("unknown_principal"))
+        if full not in (None, True, False) or (full is True and request_id is None):
+            raise DeniedError(deny("bad_pending_request"))
     except DeniedError as refusal:
         return refuse(deps, draft, refusal.decision)
 
@@ -192,7 +202,7 @@ def list_pending(
         write_decision(deps, draft, decision)
         if decision.outcome != "allow":
             return state, denial_reply(draft, decision)
-        records = [held_record(rid, pending) for rid, pending in listed]
+        records = [held_record(rid, pending, full is True) for rid, pending in listed]
         reply = {"ok": True, "decision": "allow", "receipt_id": draft.receipt_id}
         return state, Reply(200, {**reply, "requests": records})
 

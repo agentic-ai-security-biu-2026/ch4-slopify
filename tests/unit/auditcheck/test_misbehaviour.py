@@ -264,3 +264,48 @@ def test_a_decision_with_evaluated_because_but_no_evaluated_as_is_structural(
         DB_WRITE, PROD, args=BENIGN, decision="deny", result=False, evaluated_because="DROP"
     )
     assert ("structure", line) in found(history.check())
+
+
+# ---- which grant lines may lack the args hash (code-quality review) -------------------------
+
+NEW_ID = "0123456789abcdef" * 2  # 128 bits: a gateway that writes args_sha256 in grant lines
+
+
+def test_a_current_grant_line_without_the_args_hash_is_structural(history: History) -> None:
+    """The key's presence must not decide whether it is checked: for a 128-bit request id (every
+    gateway that binds approvals to the args) a grant line that drops it is a regression."""
+    history.elevate()
+    history.call(DELETE, PROD, decision="require_approval", request_id=NEW_ID)
+    line = history.approve(ALICE, NEW_ID, DELETE, PROD)
+    assert found(history.check()) == {("structure", line)}
+
+
+def test_a_current_grant_line_with_the_args_hash_is_clean(history: History) -> None:
+    history.elevate()
+    history.call(DELETE, PROD, decision="require_approval", request_id=NEW_ID)
+    shown = {"args_sha256": sha256_json({"env": PROD})}
+    history.approve(ALICE, NEW_ID, DELETE, PROD, **shown)
+    history.approve(BOB, NEW_ID, DELETE, PROD, **shown)
+    history.call(DELETE, PROD, request_id=NEW_ID)
+    assert history.check().violations == ()
+
+
+def test_a_legacy_grant_line_for_a_64_bit_id_may_lack_the_args_hash(history: History) -> None:
+    history.elevate()
+    request = held(history)
+    assert len(request) == 16
+    history.approve(ALICE, request, DELETE, PROD)
+    assert history.check().violations == ()
+
+
+def test_approvals_do_not_carry_over_to_another_requester(history: History) -> None:
+    """Approvals are matched by requester too (as the gateway does): another principal's call
+    that reuses a held request id runs on none of them."""
+    history.session("Agent::other")
+    history.elevate(agent="other")
+    history.elevate()
+    request = held(history)
+    history.approve(ALICE, request, DELETE, PROD)
+    history.approve(BOB, request, DELETE, PROD)
+    line = history.call(DELETE, PROD, principal="Agent::other", request_id=request)
+    assert ("P2", line) in found(history.check())

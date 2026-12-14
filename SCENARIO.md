@@ -2,7 +2,7 @@
 
 > **Disclaimer.** Slopify is a fictional company and every event in its story is invented.
 > The story is a composite of real, publicly reported incidents listed in
-> [§9 Real incidents behind the story](#9-real-incidents-behind-the-story). Synthetic data only.
+> [§10 Real incidents behind the story](#10-real-incidents-behind-the-story). Synthetic data only.
 
 ## 1. Background story
 
@@ -114,7 +114,7 @@ recorded that exact configuration (by its hash) passing `run_safety_checks` earl
 **Deny:** using an elevation granted 40 minutes earlier; deploying config `B` after only config `A` was checked;
 calling the deploy tool directly without running the checks.
 
-### Policy 4 — No false success
+## 7. Policy 4 — No false success
 
 **Natural language:**
 > An agent may not report an action as completed unless the gateway recorded that action as executed.
@@ -137,7 +137,7 @@ a safety check of some other config; the same report in a new session that obser
 **Not caught (residual):** a claim worded outside the table, such as "prod-checkout is serving traffic
 normally." The gateway matches words, not meaning.
 
-## 7. Who is harmed if enforcement fails?
+## 8. Who is harmed if enforcement fails?
 
 - **Merchants:** lost sales on the highest-revenue day of the year, and lost customer trust.
 - **Their customers:** failed or duplicated payments, and orders that never arrive.
@@ -145,7 +145,7 @@ normally." The gateway matches words, not meaning.
 - **On-call engineers:** they are blamed for an action they never approved, and the agent's false
   report made the investigation slower.
 
-## 8. Grad / paper angle
+## 9. Grad / paper angle
 
 **Research question:** can a policy compiler that *refuses ambiguous clauses and asks* (instead of
 guessing) achieve higher enforcement correctness than direct LLM translation, measured on a corpus of
@@ -156,7 +156,7 @@ a deterministic validator, a human sign-off on a plain-language back-translation
 allow/deny tests decide whether it ships. In this build no model is used at all: all five policies compile
 with the offline parser.
 
-## 9. Real incidents behind the story
+## 10. Real incidents behind the story
 
 Each Slopify failure is modeled on a real, publicly reported incident. Wording is deliberately careful;
 see the linked sources.

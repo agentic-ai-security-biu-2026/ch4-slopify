@@ -1,5 +1,11 @@
 # Sample policies (edit / replace)
 
+> **Not used by Clausewall.** This is the organisers' starter template (a banking example), kept
+> because [GUIDE.md](../GUIDE.md) links to it. Nothing compiles or reads it: the bundle is built
+> from [slopify-runbook.md](slopify-runbook.md) and the data files next to it. The organisers'
+> example policies are run through the compiler in
+> [examples/guide-policies/](../examples/guide-policies/README.md).
+
 Use these as starting points. Tie them to your [SCENARIO.md](../SCENARIO.md) sector.
 
 ## Policy A — tool gate

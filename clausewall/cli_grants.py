@@ -4,9 +4,11 @@ engineer's view of what is held, and the two keys.
 Tiny HTTP clients for the gateway's endpoints (docs/CONTRACTS.md sections 2.3, 2.4, 2.7). The
 bearer token is read ONLY from the environment, never from the command line, so it does not end
 up in shell history or in the process list. `approve` first shows what the request really is,
-as the gateway holds it (tool, environment and tier, who asked, args, which rules held it), and
-on a terminal asks before approving; `--yes` skips the question for scripts. Everything the
-gateway sends back is printed with non-printable characters escaped. Exit 0 on success, else 1.
+as the gateway holds it (what a SQL call is evaluated as and why, first and in capitals; tool,
+environment and tier, who asked, args, which rules held it), and on a terminal asks before
+approving; `--yes` skips the question for scripts, but never over args that were cut for length:
+`--full` (also `clausewall pending <id> --full`) shows them whole. Everything the gateway sends
+back is printed with non-printable characters escaped. Exit 0 on success, else 1.
 """
 
 import argparse
@@ -40,22 +42,47 @@ def _approvals(record: Mapping[str, object]) -> str:
     return ", ".join(f"{_safe(engineer)} at {_safe(at)}" for engineer, at in times.items())
 
 
+def _evaluated(record: Mapping[str, object]) -> list[str]:
+    """The line that says what the gateway really evaluates: a SQL call held as another tool
+    ("DELETE with no WHERE" under db_write is held as drop_database), first and in capitals."""
+    evaluated = record.get("evaluated_as")
+    if not evaluated:
+        return []
+    return [
+        f"  EVALUATED AS {_safe(evaluated)}: {_safe(record.get('evaluated_because'))} "
+        f"(called as {_safe(record.get('tool'))}; the rules for {_safe(evaluated)} apply)"
+    ]
+
+
+def _cut_note(record: Mapping[str, object]) -> str:
+    if not record.get("args_truncated"):
+        return ""
+    omitted = record.get("args_omitted_chars")
+    shown = f"{_safe(omitted)} chars" if isinstance(omitted, int) else "part"
+    return (
+        f"\n  ARGS CUT     {shown} not shown above; args_sha256 covers all. See them whole: "
+        f"clausewall pending {_safe(record.get('request_id'))} --full"
+    )
+
+
 def render_request(record: Mapping[str, object]) -> str:
-    """What an engineer sees before approving one held request."""
+    """What an engineer sees before approving one held request: what it is evaluated as first,
+    then the call; long args cut with a note saying how to see them whole."""
     env = record.get("environment")
     tier = record.get("tier") or "tier unknown"
     target = f"{_safe(env)} ({_safe(tier)})" if env else _safe(record.get("resource"))
-    truncated = " (cut; args_sha256 covers all)" if record.get("args_truncated") else ""
     clauses = _listing(record.get("clauses"))
     return "\n".join(
         (
             f"request {_safe(record.get('request_id'))}",
+            *_evaluated(record),
             f"  tool         {_safe(record.get('tool'))}",
             f"  environment  {target}",
             f"  asked by     {_safe(record.get('requester'))}",
             f"  held at      {_safe(record.get('held_at'))} by {clauses} "
             f"({_listing(record.get('policy_ids'))})",
-            f"  args         {_safe(record.get('args'))}{truncated}",
+            f"  args         {_safe(record.get('args'))}{_cut_note(record)}",
+            f"  args_sha256  {_safe(record.get('args_sha256'))}",
             f"  approved by  {_approvals(record)}",
         )
     )
@@ -115,9 +142,19 @@ def _requests(status: int, body: object) -> list[Mapping[str, object]] | None:
     return [r for r in listed if isinstance(r, Mapping)] if isinstance(listed, list) else None
 
 
+def _lookup(args: argparse.Namespace) -> dict[str, object]:
+    body: dict[str, object] = {"request_id": args.request_id}
+    if args.full:
+        body["full"] = True
+    return body
+
+
 def _pending(args: argparse.Namespace) -> int:
     def action(gateway: _Gateway) -> int:
-        status, body = gateway.post("/pending", {})
+        if args.full and args.request_id is None:
+            print("ERROR --full shows one request: name it (clausewall pending <id> --full)")
+            return 1
+        status, body = gateway.post("/pending", {} if args.request_id is None else _lookup(args))
         records = _requests(status, body)
         if records is None:
             print(_denial(status, body), file=sys.stderr)
@@ -128,29 +165,41 @@ def _pending(args: argparse.Namespace) -> int:
     return _run(args, action)
 
 
-def _confirmed(args: argparse.Namespace) -> bool:
+def _confirmed(args: argparse.Namespace, record: Mapping[str, object]) -> bool:
+    """Approve only what was shown: never ``--yes`` over args that were cut (``--full`` first);
+    on a terminal, ask (and say when part of the args was not shown)."""
+    cut = record.get("args_truncated") is True
     if args.yes:
-        return True
+        if cut:
+            print(
+                "ERROR the args shown are cut: --yes approves only a call shown whole "
+                "(add --full); nothing approved",
+                file=sys.stderr,
+            )
+        return not cut
     if not sys.stdin.isatty():
         print("ERROR not a terminal: nothing approved (pass --yes to approve)", file=sys.stderr)
         return False
-    return input("Approve exactly this request? [y/N] ").strip().casefold() in YES
+    question = "Approve exactly this request?"
+    if cut:
+        question = "Part of the args was NOT shown (rerun with --full). Approve anyway?"
+    return input(f"{question} [y/N] ").strip().casefold() in YES
 
 
 def _approve(args: argparse.Namespace) -> int:
     """Look the request up, show it, confirm, approve: the engineer never approves blind."""
 
     def action(gateway: _Gateway) -> int:
-        target = {"request_id": args.request_id}
-        status, body = gateway.post("/pending", target)
+        status, body = gateway.post("/pending", _lookup(args))
         records = _requests(status, body)
         if not records:
             print(_denial(status, body), file=sys.stderr)
             return 1
         print(render_request(records[0]))
-        if not _confirmed(args):
+        if not _confirmed(args, records[0]):
             print("not approved", file=sys.stderr)
             return 1
+        target = {"request_id": args.request_id}
         allowed, line = _describe("approve", *gateway.post("/approvals", target))
         print(line, file=sys.stdout if allowed else sys.stderr)
         return 0 if allowed else 1
@@ -169,14 +218,24 @@ def _elevate(args: argparse.Namespace) -> int:
 
 def add_grant_commands(commands: "argparse._SubParsersAction[argparse.ArgumentParser]") -> None:
     pending = commands.add_parser(
-        "pending", help=f"list the requests held for approval; token from ${TOKEN_ENV}"
+        "pending",
+        help=f"list the requests held for approval, or show one; token from ${TOKEN_ENV}",
     )
+    pending.add_argument("request_id", nargs="?", help="show only this request")
     approve = commands.add_parser(
         "approve",
         help=f"show a held tool call, then approve it (one of two keys); token from ${TOKEN_ENV}",
     )
     approve.add_argument("request_id")
-    approve.add_argument("--yes", action="store_true", help="do not ask (for scripts)")
+    approve.add_argument(
+        "--yes",
+        action="store_true",
+        help="do not ask (for scripts); refused when the args shown are cut, unless --full",
+    )
+    for parser in (pending, approve):
+        parser.add_argument(
+            "--full", action="store_true", help="show the request's args whole, however long"
+        )
     elevate = commands.add_parser(
         "elevate",
         help=f"grant the agent a 15-minute elevation in its session; token from ${TOKEN_ENV}",

@@ -193,6 +193,21 @@ def test_two_keys_needs_two_distinct_engineers(monkeypatch, capsys, gateway) -> 
         "  sees  delete_environment on prod-checkout (production), asked by Agent::agent",
     ]
     assert "approved so far: alice" in out
+    # alice's second approval is recorded but does not count: shown as such, never as progress
+    assert out.count("recorded (same engineer — does not count)") == 1
+
+
+def test_brief_shows_a_repeat_approval_as_not_counting(monkeypatch, capsys, gateway) -> None:
+    code, out, _ = replay(monkeypatch, capsys, gateway, "two-keys", "--brief")
+    assert code == 0
+    marks = [line.split("→")[-1].strip() for line in out.splitlines() if "POST /approvals" in line]
+    assert marks == [
+        "✅ allowed",                                       # alice
+        "↺ recorded (same engineer — does not count)",     # alice again
+        "⛔ DENIED by P2",                                   # the agent
+        "✅ allowed",                                       # bob
+    ]  # fmt: skip
+    assert all(len(line) <= 100 for line in out.splitlines())
 
 
 def test_looking_up_against_bare_slopify_shows_nothing_held(serve) -> None:

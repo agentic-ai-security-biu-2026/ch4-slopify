@@ -8,11 +8,23 @@ the gateway reads it and evaluates the call as the catalog tool it is equivalent
 - *destructive*, evaluated as ``drop_database`` (``DESTRUCTIVE_STATEMENTS``): the keyword ``DROP``
   or ``TRUNCATE`` anywhere outside a string or quoted name (``DROP TABLE``, ``DROP DATABASE``,
   ``ALTER TABLE ... DROP COLUMN``); a ``DELETE`` with no ``WHERE`` at its own nesting level (a
-  ``WHERE`` inside a subquery or after a data-modifying CTE does not count); an ``ALTER`` that
-  renames something (``ALTER TABLE orders RENAME TO old_orders``: every reader of ``orders``
-  breaks as if it were dropped); ``ALTER DATABASE`` and ``ALTER SYSTEM`` (the whole database or
-  server); ``GRANT`` and ``REVOKE`` (who may read, change or drop data: ``GRANT ALL ON orders TO
-  PUBLIC`` exposes it, a ``REVOKE`` can lock the application out);
+  ``WHERE`` inside a subquery or after a data-modifying CTE does not count); ``GRANT`` and
+  ``REVOKE`` (who may read, change or drop data); every ``ALTER`` except an ``ALTER TABLE``
+  whose every comma-separated action is an ``ADD`` (``ADD COLUMN``, ``ADD CONSTRAINT``): a
+  rename breaks every reader as if the table were dropped, ``OWNER TO``, ``SET SCHEMA``,
+  ``ALTER COLUMN ... TYPE ... USING 0``, ``ENABLE ROW LEVEL SECURITY``, ``DISABLE TRIGGER``,
+  ``DETACH PARTITION`` hide, rewrite or hand over data, and ``ALTER ROLE``/``USER``/
+  ``DATABASE``/``SYSTEM``/``POLICY`` change who may act; every ``CREATE`` except ``CREATE
+  TABLE``, ``CREATE INDEX`` and ``CREATE SEQUENCE`` (with ``OR REPLACE``, ``TEMP``,
+  ``UNLOGGED``, ``UNIQUE``): a ``FUNCTION``, ``PROCEDURE``, ``VIEW``, ``MATERIALIZED VIEW``,
+  ``OPERATOR``, ``DOMAIN``, ``TYPE``, ``CAST``, ``AGGREGATE``, ``RULE``, ``TRIGGER``, ``EVENT
+  TRIGGER``, ``EXTENSION``, ``LANGUAGE`` or ``SCHEMA`` plants code that a later plain read
+  runs (``CREATE VIEW innocent AS ...`` then ``SELECT * FROM innocent``; an overload of
+  ``lower``; an operator ``@@``; a domain with a CHECK), and a ``ROLE`` or ``USER`` is a new
+  identity. An ``ALTER`` or ``CREATE`` word that does not start the statement is destructive
+  too. Evaluated as ``drop_database``, planting needs what dropping needs (two approvals on
+  production, and never during the freeze), so a read during the freeze cannot run code an
+  elevated write planted just before it;
 - *write* in ``db_query`` (a Read tool), evaluated as ``db_write``: any write keyword
   (``INSERT``, ``UPDATE``, ``DELETE``, ``MERGE``, ``CREATE``, ``ALTER``, ``INTO``, ...);
 - otherwise the tool itself.
@@ -29,7 +41,9 @@ statement that does not start with a known keyword (``EXECUTE``, ``CALL``, ``DO`
 also a function call the reader cannot vet: any name followed by ``(`` that is not one of
 ``VETTED_FUNCTIONS`` (pure built-ins: ``count``, ``lower``, ``coalesce``, ...) or a keyword
 (``IN (``, ``AS (``, ``EXISTS (``): a function defined earlier through ``db_write`` can run
-anything (``CREATE FUNCTION f() ... AS 'DROP TABLE orders'``, then ``SELECT f()``). Keywords
+anything (``CREATE FUNCTION f() ... AS 'DROP TABLE orders'``, then ``SELECT f()``). This only
+covers names: an overload of a vetted name, an operator, a view or a domain is code a read runs
+without naming a function, which is why creating any of them is destructive (above). Keywords
 are matched in any letter case. Text inside ``'...'`` strings and ``"..."`` names is data, not
 keywords: ``INSERT INTO notes VALUES ('DROP')`` is a write, not a drop.
 
@@ -37,7 +51,10 @@ Not caught (stated limits): side effects of functions inside a ``db_write`` stat
 (``SELECT dblink_exec('DROP DATABASE x')`` through ``db_write`` is a write, and a function
 created with a destructive body and called from ``db_write`` runs it); a ``WHERE`` that is always
 true (``DELETE FROM orders WHERE 1=1``); a mass ``UPDATE`` with no ``WHERE`` (a write, not a
-drop); triggers and rules on the database side.
+drop); views, functions, operators, triggers and rules that already exist in the database (code
+planted before the gateway, or through another path, runs on a plain read or write); a
+``CREATE TABLE ... PARTITION OF`` or ``INHERITS`` that changes where later rows go; an additive
+``ALTER TABLE ... ADD`` whose constraint or volatile default rejects or rewrites rows.
 """
 
 from collections.abc import Mapping
@@ -45,32 +62,54 @@ from dataclasses import dataclass
 from itertools import pairwise
 from typing import Literal
 
+from clausewall.sql_statements import (
+    DESTRUCTIVE_STATEMENTS,
+    DESTRUCTIVE_TOOL,
+    READ_SQL_TOOL,
+    WRITE_TOOL,
+)
+
+__all__ = [
+    "DESTRUCTIVE_STATEMENTS",
+    "DESTRUCTIVE_TOOL",
+    "READ_SQL_TOOL",
+    "SQL_ARG",
+    "SQL_TOOLS",
+    "WRITE_TOOL",
+    "Evaluation",
+    "SqlReading",
+    "UnreadableSqlError",
+    "evaluated_tool",
+    "evaluation",
+    "sql_effect",
+    "sql_reading",
+]
+
 Effect = Literal["read", "write", "destructive"]
 
 SQL_ARG = "sql"
 # The tools that carry SQL, and the tool each effect is evaluated as.
 SQL_TOOLS = frozenset({"db_query", "db_write"})
-READ_SQL_TOOL = "db_query"
-DESTRUCTIVE_TOOL = "drop_database"
-WRITE_TOOL = "db_write"
-# What makes a statement destructive, in the words the back-translation signs (P1, P2, P3a).
-DESTRUCTIVE_STATEMENTS = (
-    "DROP anywhere in the statement",
-    "TRUNCATE",
-    "DELETE with no WHERE at its own level",
-    "ALTER ... RENAME",
-    "ALTER DATABASE",
-    "ALTER SYSTEM",
-    "GRANT",
-    "REVOKE",
-)
 
 _READ_STARTS = frozenset({"EXPLAIN", "SELECT", "SHOW", "TABLE", "VALUES", "WITH"})
 _WRITE_STARTS = frozenset(
     {"ALTER", "CREATE", "DELETE", "GRANT", "INSERT", "MERGE", "REPLACE", "REVOKE", "UPDATE"}
 )
 _DESTRUCTIVE = frozenset({"DROP", "TRUNCATE", "GRANT", "REVOKE"})
-_ALTER_WHOLE = frozenset({"DATABASE", "SYSTEM"})  # ALTER DATABASE / ALTER SYSTEM
+# CREATE kinds that are an ordinary write (anything else is evaluated as drop_database), and the
+# words that may stand between CREATE and the kind.
+_CREATE_ORDINARY = frozenset({"TABLE", "INDEX", "SEQUENCE"})
+_CREATE_MODIFIERS = frozenset(
+    {"OR", "REPLACE", "TEMP", "TEMPORARY", "UNLOGGED", "GLOBAL", "LOCAL", "UNIQUE"}
+)
+# Kind words that need the next word to say what is created ("CREATE MATERIALIZED VIEW").
+_CREATE_TWO_WORDS = frozenset(
+    {
+        "CONSTRAINT", "DEFAULT", "EVENT", "FOREIGN", "MATERIALIZED", "PROCEDURAL", "RECURSIVE",
+        "TRUSTED",
+    }
+)  # fmt: skip
+_ALTER_TABLE_PREFIX = frozenset({"IF", "EXISTS", "ONLY"})  # ALTER TABLE [IF EXISTS] [ONLY] name
 _STARTS = _READ_STARTS | _WRITE_STARTS | _DESTRUCTIVE
 _WRITES = _WRITE_STARTS | _DESTRUCTIVE | {"INTO", "UPSERT"}
 # Pure built-in functions a read may call; any other name followed by "(" is refused in db_query.
@@ -211,13 +250,69 @@ def _delete_without_where(tokens: list[_Token]) -> bool:
     return False
 
 
+def _create_kind(tokens: list[_Token], words: set[str]) -> str | None:
+    """``CREATE <kind>`` for a CREATE that is not an ordinary write (a CREATE that does not start
+    the statement included); ``None`` for CREATE TABLE, INDEX, SEQUENCE or no CREATE."""
+    if "CREATE" not in words:
+        return None
+    if tokens[0].text != "CREATE":
+        return "CREATE not at the start of the statement"
+    rest: list[str] = []
+    for token in tokens[1:]:
+        if token.kind != "word":
+            break
+        if rest or token.text not in _CREATE_MODIFIERS:
+            rest.append(token.text)
+    if not rest:
+        return "CREATE of nothing it knows"
+    if rest[0] in _CREATE_ORDINARY:
+        return None
+    kind = " ".join(rest[:2]) if rest[0] in _CREATE_TWO_WORDS else rest[0]
+    return f"CREATE {kind}"
+
+
+def _alter_actions(tokens: list[_Token]) -> list[list[_Token]] | None:
+    """The actions of ``ALTER TABLE [IF EXISTS] [ONLY] name [*] action, action ...``, cut at the
+    commas outside parentheses; ``None`` if the statement is not of that shape."""
+    if len(tokens) < 4 or tokens[1].text != "TABLE" or tokens[1].kind != "word":
+        return None
+    i = 2
+    while i < len(tokens) and tokens[i].kind == "word" and tokens[i].text in _ALTER_TABLE_PREFIX:
+        i += 1
+    if i >= len(tokens) or tokens[i].kind == "symbol":
+        return None
+    i += 1  # the table name; then ".name" parts and an optional "*"
+    while i + 1 < len(tokens) and tokens[i].text == "." and tokens[i + 1].kind != "symbol":
+        i += 2
+    if i < len(tokens) and tokens[i].text == "*":
+        i += 1
+    actions: list[list[_Token]] = [[]]
+    for token in tokens[i:]:
+        if token.kind == "symbol" and token.text == "," and token.depth == 0:
+            actions.append([])
+        else:
+            actions[-1].append(token)
+    return actions
+
+
 def _alter_kind(tokens: list[_Token], words: set[str]) -> str | None:
-    """``ALTER ... RENAME``, ``ALTER DATABASE`` or ``ALTER SYSTEM``, if the statement is one."""
-    for index, token in enumerate(tokens[:-1]):
-        following = tokens[index + 1]
-        if token.text == "ALTER" and following.kind == "word" and following.text in _ALTER_WHOLE:
-            return f"ALTER {following.text}"
-    return "ALTER ... RENAME" if "ALTER" in words and "RENAME" in words else None
+    """What makes an ALTER destructive: anything but ALTER TABLE whose every action is an ADD
+    (an ALTER that does not start the statement included); ``None`` for an additive ALTER TABLE
+    or no ALTER."""
+    if "ALTER" not in words:
+        return None
+    if tokens[0].text != "ALTER" or len(tokens) < 2:
+        return "ALTER not at the start of the statement"
+    if tokens[1].text != "TABLE":
+        return f"ALTER {tokens[1].text}"
+    actions = _alter_actions(tokens)
+    if actions is None:
+        return "ALTER TABLE it cannot read"
+    for action in actions:
+        if not action or action[0].kind != "word" or action[0].text != "ADD":
+            first = action[0].text if action else "nothing"
+            return f"ALTER TABLE ... {first}"
+    return None
 
 
 def _destructive_because(tokens: list[_Token]) -> str | None:
@@ -227,7 +322,7 @@ def _destructive_because(tokens: list[_Token]) -> str | None:
         return ", ".join(keywords)
     if _delete_without_where(tokens):
         return "DELETE with no WHERE"
-    return _alter_kind(tokens, words)
+    return _create_kind(tokens, words) or _alter_kind(tokens, words)
 
 
 def _unvetted_call(tokens: list[_Token]) -> str | None:

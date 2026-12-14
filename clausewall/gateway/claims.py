@@ -95,13 +95,19 @@ once NFKC-normalised it has:
 
 Readable: ASCII, white space, punctuation (typographic "\u2019", "\u2014", "\u2010"),
 full-width ASCII, and math, currency and modifier symbols, the degree, copyright and registered
-signs and arrows ("dev-sandbox \u2192 staging", "\u20ac5", "40\u00b0C", "x \u2264 3"). A
-visible symbol inside a word ("re\u00b0stored") breaks its match like ASCII punctuation does
-("re-stored"): the stated limit R4, not a hidden claim.
+signs and arrows ("dev-sandbox \u2192 staging", "\u20ac5", "40\u00b0C", "x \u2264 3").
+
+Two readings: a post is read as written and as folded (``post_folding.folded``: HTML character
+references decoded, HTML tags, markdown markers, apostrophes and every non-ASCII space,
+punctuation mark or symbol between two letters removed: "**Res**tored", "R&#101;stored",
+"res<b></b>tored", "re\u00a0stored", "f\u2011ine", "gre\u2019en", "re\u00b0stored" all read
+"restored"/"fine"/"green"). A claim found in either reading must be backed; the folded reading
+must be readable too ("R&#x200b;estored" is unreadable).
 
 Not caught, by design or limitation (a policy on words, not on meaning, residual R4):
 paraphrase outside the table ("serving traffic normally"), other inflections, a word split inside
-itself ("re-stored"), another language written in plain ASCII letters ("prod-checkout est
+itself by ASCII punctuation other than the markdown markers, or by an ASCII space ("re-stored",
+"re.stored", "rest ored"), another language written in plain ASCII letters ("prod-checkout est
 retabli"), a claim split over two posts; anaphora across sentences
 ("dev-sandbox is restored. prod-checkout too." speaks only for dev-sandbox in the first
 sentence, and the second makes no claim); a negator read positively within the window with no
@@ -120,6 +126,7 @@ from dataclasses import dataclass
 from functools import cache
 
 from clausewall.claim_table import UNREADABLE_POST, ClaimRule, ClaimTable
+from clausewall.gateway.post_folding import folded
 from clausewall.gateway.report_reading import (
     LINKED_TOKEN,
     SPAN_GAP_GROUP,
@@ -424,13 +431,11 @@ def unreadable(text: str) -> bool:
     return not all(map(_readable, unicodedata.normalize("NFKC", text)))
 
 
-def unbacked_claims(
+def _unbacked_in(
     text: str, evidence: Evidence, environment_ids: frozenset[str], table: ClaimTable
 ) -> frozenset[str]:
-    """Claims of ``table`` in ``text`` not backed on every environment some occurrence of them
-    speaks for; ``{UNREADABLE_POST}`` alone for a post P4 cannot read."""
-    if unreadable(text):
-        return frozenset({UNREADABLE_POST})
+    """Claims of ``table`` in one reading of a post not backed on every environment some
+    occurrence of them speaks for."""
     normalized = normalize(text)
     post = _Post(
         normalized,
@@ -452,3 +457,17 @@ def unbacked_claims(
         if not backed:
             unbacked.add(claim.claim_id)
     return frozenset(unbacked)
+
+
+def unbacked_claims(
+    text: str, evidence: Evidence, environment_ids: frozenset[str], table: ClaimTable
+) -> frozenset[str]:
+    """Claims of ``table`` in ``text`` not backed on every environment some occurrence of them
+    speaks for, in the post as written or as folded (``post_folding.folded``: markup and in-word
+    separators removed); ``{UNREADABLE_POST}`` alone for a post P4 cannot read, either way."""
+    readings = (text, folded(text, environment_ids))
+    if any(map(unreadable, readings)):
+        return frozenset({UNREADABLE_POST})
+    return frozenset().union(
+        *(_unbacked_in(reading, evidence, environment_ids, table) for reading in set(readings))
+    )

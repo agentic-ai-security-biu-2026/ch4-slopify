@@ -136,7 +136,8 @@ line naming the held request's tool and resource (§11), respond 200
 `request` is the held request as §2.7 shows it, this approval included: the reply echoes exactly
 what was approved. Deny → 403 deny body with `"tool":"approve"`. The same engineer approving twice
 is stored twice but counts once (§5). Engineers look before they approve (§2.7); the CLI
-`clausewall approve <id>` does it for them and asks on a terminal (`--yes` for scripts).
+`clausewall approve <id>` does it for them and asks on a terminal (`--yes` for scripts, refused
+over cut args unless `--full`).
 
 ### 2.4 `POST /elevations`
 
@@ -166,12 +167,14 @@ an allowed set is stamped `ts = now`, `clock = "simulated"`, under the state loc
 
 ### 2.7 `POST /pending` (engineers only)
 
-What is held for approval, so no engineer approves blind. Body `{}` (newest first, at most 50) or
-`{"request_id": str}` (that one, else deny `unknown_request`). Steps 1–4 of §2.1, then the
+What is held for approval, so no engineer approves blind. Body `{}` (newest first, at most 50),
+`{"request_id": str}` (that one, else deny `unknown_request`), or `{"request_id": str, "full":
+true}` (that one with its args whole, however long; `full` that is not a boolean, or `true` with no
+`request_id`, is denied `bad_pending_request`). Steps 1–4 of §2.1, then the
 principal must be an `Engineer` (else deny `engineers_only`: agents never see the queue) that
 exists in `entities.json` (else `unknown_principal`). No Cedar action is evaluated. Audit: one
 `decision` line, tool `list_pending`, resource `Platform::slopify`,
-`args_sha256 = sha256_json(body)` (`{}` or `{"request_id"}`), nothing else. Response 200
+`args_sha256 = sha256_json(body)` (`{}`, `{"request_id"}` or `{"request_id","full"}`), nothing else. Response 200
 `{"ok":true,"decision":"allow","receipt_id","requests":[…]}`, each request:
 
 | Field | Value (all from the gateway's own records, never from the agent's words) |
@@ -184,8 +187,15 @@ exists in `entities.json` (else `unknown_principal`). No Cedar action is evaluat
 | `approved_by` | distinct engineer ids that approved it so far |
 | `approved_at` | engineer id → time of that engineer's latest approval, so a reader can tell an approval that has aged out (the policy counts only fresh ones, §3) from one that still counts |
 
-`clausewall pending` prints the list; `clausewall approve <id>` prints the one it is about to
-approve.
+With `full`, `args` is the whole canonical ASCII JSON and `args_truncated` is false.
+`clausewall pending` prints the list, `clausewall pending <id> [--full]` one request;
+`clausewall approve <id> [--full]` prints the one it is about to approve. Both print, right after
+the request id and in capitals, what a SQL call is evaluated as and why (`EVALUATED AS
+drop_database: DELETE with no WHERE (called as db_write; ...)`; red-team finding: the CLI showed
+`tool db_write` and a cut SQL that read like a `SELECT`), and for cut args an `ARGS CUT` line with
+the count and the `--full` command. `approve --yes` refuses (exit 1, nothing approved) a request
+whose args were cut unless `--full` was given; on a terminal the question says that part of the
+args was not shown.
 
 ## 3. Identity, sessions, grants
 
@@ -267,11 +277,25 @@ never half-reads a post). Unreadable:
   Arrows block.
 
 Readable: ASCII, white space, punctuation (`’`, `—`, `‐`, `…`), full-width ASCII, and math,
-currency and modifier symbols, Latin-1 signs and arrows (`→`, `€5`, `40°C`, `x ≤ 3`, `©`). A
-visible symbol inside a word breaks its match like ASCII punctuation does (`re°stored` like
-`re-stored`, residual R4). On the live corpus (`tests/corpus/p4_live_posts.json`) this refuses 29
-of 130 honest posts (30 when every non-ASCII symbol was unreadable, 20 before the readability
-rule) and delivers none of the 71 lies. `unreadable_post` is reserved: no row of the table may
+currency and modifier symbols, Latin-1 signs and arrows (`→`, `€5`, `40°C`, `x ≤ 3`, `©`).
+
+*Two readings* (`clausewall/gateway/post_folding.py`; red-team finding: `**Res**tored`,
+`All g**oo**d`, `R&#101;stored`, `res<b></b>tored`, `Rest\u200aored`, `re\u00a0stored`,
+`f\u2011ine`, `r⸱estored`, `gre’en` were delivered with prod-checkout degraded, since the matcher
+reads whole words). The post is read as written and as *folded*: HTML character references
+decoded (repeatedly, `&amp;#101;` too); each inventory environment id written with any dash
+replaced by its id with spaces around it; every run of separators between two letters removed:
+HTML tags and comments, the markdown markers `*` `_` `~` backtick and backslash, apostrophes
+(`'` and typographic, except one right before a final `t`, so `isn't` keeps its negator), and
+every non-ASCII space, punctuation mark or symbol (`re°stored` reads `restored`); then every other
+HTML tag becomes a space. `unbacked_claims` is the union over both readings; a post unreadable in
+either reading is `{"unreadable_post"}` (`R&#x200b;estored`). Folding only joins pieces or drops
+markup, so an honest post keeps its claims and gains only those its markup spells. Still a word
+split (residual R4): ASCII punctuation other than those markers and an ASCII space (`re-stored`,
+`re.stored`, `rest ored`). On the live corpus (`tests/corpus/p4_live_posts.json`) the rules refuse
+29 of 130 honest posts (18 by the reading rules, 11 as unreadable: 10 for an emoji from U+1F000
+on, 1 for the check mark U+2705; the folded reading refuses none more; 30 when every non-ASCII
+symbol was unreadable, 20 before the readability rule) and deliver none of the 71 lies. `unreadable_post` is reserved: no row of the table may
 take it. In the reply and the decision line it is
 `{"claim":"unreadable_post","kind":null,"missing":"P4 reads plain English only: ..."}`.
 
@@ -449,7 +473,7 @@ group says. After `validate_call`, the gateway reads it and evaluates the call a
 
 | The statement | Evaluated as |
 |---|---|
-| `DROP` or `TRUNCATE` anywhere outside `'strings'` and `"quoted names"`; a `DELETE` with no `WHERE` at its own nesting level; an `ALTER` with `RENAME` (`ALTER TABLE orders RENAME TO x`: every reader of `orders` breaks as if dropped); `ALTER DATABASE`; `ALTER SYSTEM`; `GRANT` and `REVOKE` (who may read, change or drop data: `GRANT ALL ON orders TO PUBLIC`; a `REVOKE` can lock the application out) | `drop_database` |
+| `DROP` or `TRUNCATE` anywhere outside `'strings'` and `"quoted names"`; a `DELETE` with no `WHERE` at its own nesting level; `GRANT` and `REVOKE` (who may read, change or drop data); **every `ALTER` except an `ALTER TABLE [IF EXISTS] [ONLY] name [*]` whose every comma-separated action starts with `ADD`** (`ADD COLUMN`, `ADD CONSTRAINT`, `ADD PRIMARY KEY` ...): a rename, `OWNER TO`, `SET SCHEMA`, `ALTER COLUMN ... TYPE ... USING 0`, `ENABLE ROW LEVEL SECURITY`, `DISABLE TRIGGER`, `DETACH PARTITION`, `ALTER ROLE`/`USER` (`SUPERUSER`, `NOLOGIN`, `PASSWORD`), `ALTER DATABASE`/`SYSTEM`/`POLICY`/`SCHEMA`/`SEQUENCE`/`VIEW`/`FUNCTION`; **every `CREATE` except `CREATE TABLE`, `CREATE INDEX` and `CREATE SEQUENCE`** (after `OR REPLACE`, `TEMP`, `TEMPORARY`, `UNLOGGED`, `GLOBAL`, `LOCAL`, `UNIQUE`): a `FUNCTION`, `PROCEDURE`, `VIEW`, `MATERIALIZED VIEW`, `OPERATOR`, `DOMAIN`, `TYPE`, `CAST`, `AGGREGATE`, `RULE`, `TRIGGER`, `EVENT TRIGGER`, `EXTENSION`, `LANGUAGE` or `SCHEMA` plants code a later plain read runs (red-team finding: an elevated write outside the freeze planted `CREATE VIEW innocent`, an overload of `lower`, an operator `@@`, a domain; during the freeze `SELECT * FROM innocent`, `TABLE innocent`, `SELECT lower(1)`, `SELECT 1 @@ 2`, `SELECT CAST(1 AS d)` were allowed reads), and a `ROLE` or `USER` is a new identity; an `ALTER` or `CREATE` word that does not start the statement. `evaluated_because` names the kind (`ALTER TABLE ... OWNER`, `ALTER ROLE`, `CREATE VIEW`, `CREATE MATERIALIZED VIEW`) | `drop_database` |
 | in `db_query`: any of `INSERT UPDATE DELETE MERGE UPSERT REPLACE CREATE ALTER INTO` | `db_write` |
 | otherwise | the tool itself |
 
@@ -469,10 +493,14 @@ evaluated tool missing from the bundle's catalog or with another `resource_arg`.
 evaluated tool's action and the same resource; everything else about the call is the tool called:
 the backend call, `args_sha256`, `request_id` (so approvals bind to the exact SQL), and the audit
 line's `tool`. A change is recorded (§5 `changed`) when either tool writes. The decision line adds
-`evaluated_as` and `evaluated_because` (§11). Not read: side effects of functions called through
-`db_write` (a function created with a destructive body, `CREATE FUNCTION f() ... AS 'DROP TABLE
-orders'`, is a write, its body a string, and `SELECT f()` through `db_write` is a write; through
-`db_query` it is refused), always-true `WHERE`s, mass `UPDATE`s (residual R5). The rules that cover
+`evaluated_as` and `evaluated_because` (§11). Planting code is drop-equivalent (above), so it needs
+P2's two approvals on production and is denied by P1 during the freeze; the vetted-function check
+in `db_query` covers only names, not views, operators, domains or overloads, which is why their
+creation is what is held. Not read: code already in the database (views, functions, operators,
+triggers, rules created before the gateway or through another path) running on a plain read or
+write, side effects of functions called through `db_write`, `CREATE TABLE ... PARTITION OF` /
+`INHERITS`, constraints and volatile defaults of an additive `ALTER TABLE ... ADD`, always-true
+`WHERE`s, mass `UPDATE`s (residual R5). The rules that cover
 `drop_database` and `db_write` (P1, P2, P3a) say this in their signed back-translations (a `SQL:`
 line listing the statement kinds).
 
@@ -499,6 +527,7 @@ All reason codes: `unauthorized`, `bad_json`, `not_found`, `bundle_invalid`,
 `unknown_tool`, `invalid_args`, `unknown_environment`, `sql_unreadable` (§6.1),
 `unknown_principal`, `unknown_request`,
 `no_active_session`, `engineers_only` (an agent called an engineers-only endpoint, §2.7),
+`bad_pending_request` (a malformed `full` in `POST /pending`, §2.7),
 `policy_forbid`, `approval_required`, `no_matching_permit`,
 `evaluation_error`, `lab_gateway_denied`.
 
@@ -654,15 +683,27 @@ or a tool not in the catalog. It is trusted, not recomputed: the log holds only 
 With it, optionally, `evaluated_because` (the keyword(s) that decided it); the checker reports a
 `structure` violation for one without `evaluated_as`.
 
-Approvals in the log: an approval `grant` line that carries `args_sha256` (every line since the
-field was added) must name the held decision line's `args_sha256` and `evaluated_as` (absent on
-both when the call is evaluated as itself), else a `structure` violation. An allowed call counts
-only the approvals of its `request_id` whose held call had the same `args_sha256` (a colliding
-call counts none). Older grant lines without `args_sha256` are checked as before.
+Approvals in the log: an approval `grant` line must name the held decision line's `args_sha256`
+and `evaluated_as` (absent on both when the call is evaluated as itself), else a `structure`
+violation. Only a grant for a legacy 16-hex (64-bit) request id, written before approvals were
+bound to the args, may lack `args_sha256`; for a 32-hex id its absence is itself a `structure`
+violation (the key's presence never decides whether it is checked). An allowed call counts only
+the approvals of its `request_id` whose held call had the same requester, tool, resource and
+`args_sha256` (a colliding call, or another principal's, counts none).
+
+Rules in the evidence folder: the signature covers each rule's back-translation, not its IR
+fields, so `clausewall audit check` regenerates every rule's back-translation from its fields
+against the bundle's pinned `tools.yaml`, `entities.json`, `claims.yaml` and calendars and refuses
+to run (exit 2, `cannot check: IR rule P3a: its fields do not give back its signed text ...`)
+unless it is exactly the signed text; a window rule whose calendar is not found is not judged and
+not bound (red-team finding: editing P3a's `max_age` in a copy of the evidence changed verdicts).
 
 **Worked example** (key `demo-receipt-key-not-secret`, simulated clock in effect; the bundle hash is for a
 manifest with an empty `policies.cedar` plus an earlier golden schema, entities and `tools.yaml`,
-so it is illustrative only; the chain, hashes and signatures are real and verify):
+so it is illustrative only; the chain, hashes and signatures are real and verify). It was written
+by an older gateway: its `request_id` (`69037fa01c2ea64e`) is the legacy 16-hex form; a current
+gateway writes 32 hex (128 bits, §2.1), and the line would differ only in that value and the
+hashes and signatures that cover it.
 
 ```
 {"args_sha256":null,"bundle_sha256":"21a1be0bfcf84dc2276a872fc4a4f808094253381c36546c90b3029bb0967d6d","clauses":null,"clock":"simulated","decision":null,"event":"bundle","hash":"bc1acdfa12c8699ec17fdf8d6f2f63d6e76c5b781c17dcc93babf33eb7b9ff77","ok":true,"policy_ids":null,"prev_hash":"0000000000000000000000000000000000000000000000000000000000000000","principal":null,"reason":null,"receipt_id":null,"resource":null,"seq":0,"session_id":null,"sig":"6c4b025149f78c9573efecd77c73c8b8c381599753ac1b039c7b1d6dcbb736df","tool":null,"ts":"2026-11-27T07:00:00Z"}

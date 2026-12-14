@@ -10,8 +10,8 @@
 #   --verbose   the full output of every command and step, instead of the compact view
 #   --act N     run one act only, for rehearsal (what it needs from earlier acts is run quietly)
 #   --view      also start the read-only live view (decisions, production, log integrity) and
-#               print its URL; local: a spare port, containers: http://127.0.0.1:8300. When
-#               interactive, it stays up after the last act until Enter; with --fast it stops.
+#               print its URL (local: a spare port; containers: 127.0.0.1:8300). It needs the
+#               paused run (make demo-view), which keeps it up until Enter; --fast closes it.
 #   COMPOSE_PROJECT_NAME=name   containers: use this compose project instead of "clausewall".
 #               The script starts with `down -v` on its project, so set this if another
 #               clausewall stack runs on this machine (the live view's port 8300 is still shared).
@@ -38,6 +38,9 @@ while (($#)); do
   shift
 done
 [[ -t 0 && -t 1 ]] || FAST=1
+if ((VIEW && FAST)); then
+  echo "note: without pauses the live view closes when the last act ends; use make demo-view" >&2
+fi
 BRIEF=(--brief); ((VERBOSE)) && BRIEF=()
 VFLAG=(); ((VERBOSE)) && VFLAG=(--verbose)
 

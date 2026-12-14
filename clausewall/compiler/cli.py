@@ -8,10 +8,11 @@ inputs are unusable, 3 a case failed.
 """
 
 import argparse
+import json
 from datetime import UTC, datetime
 from pathlib import Path
 
-from clausewall.bundle import BundleError
+from clausewall.bundle import MANIFEST, BundleError
 from clausewall.canonical import utc_text
 from clausewall.compiler.build import (
     BuildResult,
@@ -61,8 +62,13 @@ def _report(result: BuildResult) -> list[str]:
 
 def _summary(result: BuildResult, out: Path) -> tuple[list[str], int]:
     if result.refusals or result.problems:
-        refused = ", ".join(r.clause_id for r in result.refusals) or "none"
-        lines = [f"NOT BUILT: refused clauses: {refused}"]
+        causes = []
+        if result.refusals:
+            causes.append(f"refused clauses: {', '.join(r.clause_id for r in result.refusals)}")
+        if result.problems:
+            count = len(result.problems)
+            causes.append(f"{count} conflict{'s' if count > 1 else ''} between rules (below)")
+        lines = [f"NOT BUILT: {'; '.join(causes)}"]
         lines += [f"  conflict [{p.slot}] {p.message}" for p in result.problems]
         return lines, 1
     if result.unsigned or result.orphaned:
@@ -122,11 +128,31 @@ def _signoff(args: argparse.Namespace) -> int:
     return 0
 
 
-def _test_bundle(args: argparse.Namespace) -> int:
+def recorded_inputs(directory: Path) -> tuple[Path | None, Path | None]:
+    """The runbook and policy directory a bundle's manifest records, where it names exactly one
+    of each: the file its rules came from, and the directory of its ``tools.yaml``."""
     try:
-        results = check_bundle(
-            Path.cwd(), args.runbook, args.policies_dir, args.directory, args.sha256
-        )
+        manifest = json.loads((directory / MANIFEST).read_bytes())
+    except (OSError, ValueError):
+        return None, None  # check_bundle reports an unreadable manifest itself
+    rules = manifest.get("rules") if isinstance(manifest, dict) else None
+    sources = manifest.get("sources") if isinstance(manifest, dict) else None
+    files = {
+        rule["source"].get("file")
+        for rule in (rules.values() if isinstance(rules, dict) else ())
+        if isinstance(rule, dict) and isinstance(rule.get("source"), dict)
+    }
+    tools = [Path(n).parent for n in (sources or {}) if Path(n).name == "tools.yaml"]
+    runbook = Path(files.pop()) if len(files) == 1 and isinstance(next(iter(files)), str) else None
+    return runbook, tools[0] if len(tools) == 1 else None
+
+
+def _test_bundle(args: argparse.Namespace) -> int:
+    runbook, policies = recorded_inputs(args.directory)
+    runbook = args.runbook or runbook or DEFAULT_RUNBOOK
+    policies = args.policies_dir or policies or DEFAULT_POLICIES
+    try:
+        results = check_bundle(Path.cwd(), runbook, policies, args.directory, args.sha256)
     except _INPUT_ERRORS as exc:
         print(f"NOT TESTED: {exc}")
         return 1
@@ -158,5 +184,7 @@ def add_compiler_commands(commands: "argparse._SubParsersAction[argparse.Argumen
     )
     test.add_argument("directory", type=Path)
     test.add_argument("--sha256", help="expected bundle_sha256 pin (default: the manifest's own)")
-    _inputs(test)
+    recorded = "default: the one the bundle's manifest records, else %s"
+    test.add_argument("--runbook", type=Path, help=recorded % DEFAULT_RUNBOOK)
+    test.add_argument("--policies-dir", type=Path, help=recorded % DEFAULT_POLICIES)
     test.set_defaults(run=_test_bundle)

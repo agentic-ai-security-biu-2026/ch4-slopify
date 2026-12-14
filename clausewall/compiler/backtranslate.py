@@ -38,7 +38,7 @@ from clausewall.compiler.ir import (
     Signoff,
     WindowRule,
 )
-from clausewall.gateway.sql_reading import (
+from clausewall.sql_statements import (
     DESTRUCTIVE_STATEMENTS,
     DESTRUCTIVE_TOOL,
     READ_SQL_TOOL,
@@ -79,6 +79,12 @@ _CLAIMS_HEAD = (
     "check mark or pointing up (a check mark, ballot box, square root, thumbs up or upward "
     "arrow), or any other non-ASCII symbol that is not a math, currency or modifier symbol, a "
     "Latin-1 sign (such as the degree, copyright and registered signs) or an arrow. "
+    "The post is read twice, as written and as a person sees it once markup is gone: HTML "
+    "character references decoded, and HTML tags, the markdown markers * _ ~ ` and backslash, "
+    "apostrophes (except one before a final t, as in isn't) and every non-ASCII space, "
+    "punctuation mark or symbol standing between two letters removed, so a word split by them "
+    "reads whole; a claim found in either reading must be backed, and a post unreadable in "
+    "either reading is refused. "
     "A claim is one of the phrases listed below, matched as "
     "whole words; case and the punctuation or spacing between words are "
     "ignored. The post is read in sentences: a sentence ends at a semicolon, at a line break, and "
@@ -167,7 +173,7 @@ def _sql_lines(rule: AnyRule, catalog: Catalog) -> list[str]:
     tools = _covered(rule, catalog)
     parts = []
     if DESTRUCTIVE_TOOL in tools:
-        kinds = ", ".join(DESTRUCTIVE_STATEMENTS)
+        kinds = "; ".join(DESTRUCTIVE_STATEMENTS)
         parts.append(
             f"a {WRITE_TOOL} or {READ_SQL_TOOL} call whose SQL the gateway reads as destructive "
             f"({kinds}) is evaluated as {DESTRUCTIVE_TOOL} on the same environment, so this rule "
@@ -378,6 +384,20 @@ def _condition_lines(
             ]
 
 
+def _assumed_line(rule: AnyRule, slot: str, value: object) -> str:
+    """A slot the grammar filled in because the clause did not say it. The approvers of an
+    approval rule in plain English (who, how many, distinct, the requester excluded); any other
+    slot as its JSON value."""
+    head = f"Assumed, not stated in the original clause: {slot} = "
+    if slot == "approvers" and isinstance(rule, ApprovalRule):
+        approvers = rule.approvers
+        who = f"{approvers.count} {'different ' if approvers.distinct else ''}{approvers.role}s"
+        excluded = ", the requester not among them" if approvers.exclude_requester else ""
+        enforced = " (the gateway enforces both)" if approvers.distinct and excluded else ""
+        return f"{head}{who}{excluded}{enforced}."
+    return f"{head}{json.dumps(value, sort_keys=True)}"
+
+
 def back_translate(
     rule: AnyRule,
     catalog: Catalog,
@@ -402,11 +422,7 @@ def back_translate(
                 *_condition_lines(rule, inventory, calendars, claims),
                 _OUTCOME[rule.effect],
                 *_sql_lines(rule, catalog),
-                *(
-                    f"Assumed, not stated in the original clause: {slot} = "
-                    f"{json.dumps(slots[slot], sort_keys=True)}"
-                    for slot in rule.assumed
-                ),
+                *(_assumed_line(rule, slot, slots[slot]) for slot in rule.assumed),
             ]
         )
         + "\n"

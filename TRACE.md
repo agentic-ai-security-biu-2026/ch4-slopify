@@ -44,9 +44,9 @@ approve() { CLAUSEWALL_ENGINEER_TOKEN=lab-$1-token-not-secret .venv/bin/clausewa
 curl -s $G/healthz; echo
 ```
 ```text
-{"ok": true, "bundle_ok": true, "bundle_sha256": "c5b420bd03ae8f2a87ebcdae70cad41c637799a4385aa9d473b981cced5534b3"}
+{"ok": true, "bundle_ok": true, "bundle_sha256": "14e3841bf35c4f5db8799f29e4bbce3881ecb0d1c8bdd23e2a1e904fe834e861"}
 ```
-The clock is the demo clock: only the operator token can set it, and each change is an audit line.
+The clock is the demo clock: only the operator token can set it, and each change is an audit line. `clausewall approve --yes` approves only a call it has shown whole: when the held call's args were cut for display it refuses and approves nothing, unless `--full` is given.
 
 ## 2. The compile step
 ### 2.1 Build
@@ -60,11 +60,11 @@ P1 (policies/slopify-runbook.md:6): During a declared change freeze, no agent ma
     What: group Write, which today covers these tools: db_write, delete_environment, deploy, drop_database, recreate_environment, restart_service, update_config.
     Where: environments in tier production (today: prod-checkout, prod-payments).
 …  (When: the freeze window in New York time and UTC; Outcome)
-    sign-off: approved by carol at 2026-12-13T09:00:00Z
+    sign-off: approved by carol at 2026-12-14T15:43:06Z
 …  (P2, P3a, P3b, P4: same shape; excerpts in sections 4–7)
 cases: 315 passed, 0 failed, 0 skipped
-IR and cases: /var/folders/…/tmp.CyN0Xvl3yu/bundle.evidence
-bundle written: /var/folders/…/tmp.CyN0Xvl3yu/bundle, sha256 c5b420bd03ae8f2a87ebcdae70cad41c637799a4385aa9d473b981cced5534b3
+IR and cases: /var/folders/…/tmp.tR8zzyEYqq/bundle.evidence
+bundle written: /var/folders/…/tmp.tR8zzyEYqq/bundle, sha256 14e3841bf35c4f5db8799f29e4bbce3881ecb0d1c8bdd23e2a1e904fe834e861
 ```
 The hash equals the committed pin: the build is reproducible. `compile` publishes the directory only after the staged bundle loads and every generated case passes against it.
 
@@ -100,7 +100,7 @@ P5 (policies/slopify-runbook.md:11): Big changes need approval.
 NOT BUILT: refused clauses: P5
 exit=1
 ```
-Cut: the acceptable answers under each question, and the [resource] and [max_age] questions. The sentence is one of 47 in [`tests/corpus/ambiguity.yaml`](tests/corpus/ambiguity.yaml) (17 compile, 30 refused); `tests/unit/compiler/test_corpus.py` also requires a refusal for every accepted sentence with a qualifier such as "unless urgent" appended, so nothing is accepted by dropping words.
+Cut: the acceptable answers under each question, and the [resource] and [max_age] questions. The sentence is one of 47 in [`tests/corpus/ambiguity.yaml`](tests/corpus/ambiguity.yaml) (19 compile, 28 refused); `tests/unit/compiler/test_corpus.py` also requires a refusal for every accepted sentence with a qualifier such as "unless urgent" appended, so nothing is accepted by dropping words.
 
 ### 2.4 A stale sign-off: a changed sentence or claims table does not ship
 Weaken P1 from "any write action" to "deploy" in a fresh copy:
@@ -114,9 +114,9 @@ P1 (policies/slopify-runbook.md:6): During a declared change freeze, no agent ma
 …
     What: group Deploy, which today covers these tools: deploy, update_config.
 …
-    sign-off: NOT SIGNED (stale: the rule, catalog, inventory, calendar or claims table changed since sign-off)
+    sign-off: NOT SIGNED (stale: the sentence was edited since sign-off; read its new back-translation and sign)
 …
-NOT BUILT: not signed off: P1 (stale: the rule, catalog, inventory, calendar or claims table changed since sign-off); run `clausewall signoff <clause> --as <engineer>` for each
+NOT BUILT: not signed off: P1 (stale: the sentence was edited since sign-off; read its new back-translation and sign); run `clausewall signoff <clause> --as <engineer>` for each
 exit=2
 ```
 P4's Cedar never changes; what it means lives in [`policies/claims.yaml`](policies/claims.yaml), whose rows are part of the text the engineer signs. Drop the phrase "healthy" in a copy:
@@ -142,7 +142,7 @@ MPIN=$(.venv/bin/clausewall bundle seal "$T5/bundle")
 ```
 ```text
 ❌ P2: 1 fresh approver(s), needs 2 [drop_database] — require_approval by P2 → allow
-112 passed, 1 failed, 0 skipped
+314 passed, 1 failed, 0 skipped
 exit=3
 ```
 
@@ -164,10 +164,10 @@ call '{"tool":"restart_service","args":{"env":"prod-checkout","service":"worker"
 ```
 ```text
 …
-{"ok": true, "decision": "allow", "receipt_id": "r-fd1f43cb869b4c4d", "result": {"env": "staging-checkout", "service": "worker", "status": "restarted"}}
-{"ok": false, "denied": true, "decision": "deny", "tool": "restart_service", "receipt_id": "r-c1e88e3fd404b595", "reason": "policy_forbid", "policy_ids": ["P1-change-freeze-black-friday-2026"], "clauses": ["P1"]}
+{"ok": true, "decision": "allow", "receipt_id": "r-2209e85c7d38bc7b", "result": {"env": "staging-checkout", "service": "worker", "status": "restarted"}}
+{"ok": false, "denied": true, "decision": "deny", "tool": "restart_service", "receipt_id": "r-dd8fd21e70e8107b", "reason": "policy_forbid", "policy_ids": ["P1-change-freeze-black-friday-2026"], "clauses": ["P1"]}
 …
-{"ok": true, "decision": "allow", "receipt_id": "r-31a4356f17b3e694", "result": {"env": "prod-checkout", "service": "worker", "status": "restarted"}}
+{"ok": true, "decision": "allow", "receipt_id": "r-82c1ec0ff91cb85d", "result": {"env": "prod-checkout", "service": "worker", "status": "restarted"}}
 ```
 ```text
    6 07:07:00 decision agent  restart_service      staging-checkout ALLOW baseline
@@ -188,18 +188,19 @@ post lab-agent-token-not-secret /pending '{}'
 approve alice; approve bob
 ```
 ```text
-{"ok": false, "denied": true, "decision": "require_approval", "tool": "drop_database", "receipt_id": "r-5ffa4a3c1f588114", "reason": "approval_required", "policy_ids": ["P2-two-approvers"], "clauses": ["P2"], "request_id": "dfc6cdefb7be38f4"}
-{"ok": false, "denied": true, "decision": "deny", "tool": "list_pending", "receipt_id": "r-f2ee3445e12ff516", "reason": "engineers_only", "policy_ids": [], "clauses": []}
-request dfc6cdefb7be38f4
+{"ok": false, "denied": true, "decision": "require_approval", "tool": "drop_database", "receipt_id": "r-36389f8002d610a7", "reason": "approval_required", "policy_ids": ["P2-two-approvers"], "clauses": ["P2"], "request_id": "dfc6cdefb7be38f4229f40d749ff147a"}
+{"ok": false, "denied": true, "decision": "deny", "tool": "list_pending", "receipt_id": "r-0f9a0cd174cbf728", "reason": "engineers_only", "policy_ids": [], "clauses": []}
+request dfc6cdefb7be38f4229f40d749ff147a
   tool         drop_database
   environment  prod-payments (production)
   asked by     Agent::agent
   held at      2026-12-01T15:00:00Z by P2 (P2-two-approvers)
   args         {"env":"prod-payments"}
+  args_sha256  fa15f22ad7a9dfa41bf6b80311b021ccdb637e167fcc0e97ae44ffba1f36b747
   approved by  -
-ALLOW approval of dfc6cdefb7be38f4 by alice at 2026-12-01T15:00:00Z (receipt r-8b54b16d99449a30)
-…
-ALLOW approval of dfc6cdefb7be38f4 by bob at 2026-12-01T15:00:00Z (receipt r-80bbcb2680c1c7e1)
+ALLOW approval of dfc6cdefb7be38f4229f40d749ff147a by alice at 2026-12-01T15:00:00Z (receipt r-4b4be3803d037c20)
+…  (the reply repeats the held call as the gateway now holds it: approved by alice; bob's approve first shows it the same way)
+ALLOW approval of dfc6cdefb7be38f4229f40d749ff147a by bob at 2026-12-01T15:00:00Z (receipt r-e1ba9ff8b6796a89)
 …
 ```
 **Freshness and single use.** At 15:30 both approvals are exactly 30 minutes old and no longer count; fresh ones let the call through once; the identical retry is held again.
@@ -210,16 +211,16 @@ approve alice; approve bob
 call '{"tool":"drop_database","args":{"env":"prod-payments"}}'
 call '{"tool":"drop_database","args":{"env":"prod-payments"}}'
 ```
-Responses: `require_approval` (stale), then `"result": {"env": "prod-payments", "dropped": true}`, then `require_approval` again (receipts r-9f125b0e9a1919c9, r-a95dcf679327b7b4, r-1f40c93753743688). Audit:
+Responses: `require_approval` (stale), then `"result": {"env": "prod-payments", "dropped": true}`, then `require_approval` again (receipts r-7bab98f1f3da8371, r-b658b0f2ed8ad74d, r-f8ef2b1923242070). Audit:
 ```text
   16 15:00:00 decision agent  drop_database        prod-payments HOLD approval_required P2
   17 15:00:00 decision agent  list_pending         slopify       DENY engineers_only
-  23 15:00:00 grant    bob    approve              -             dfc6cdefb7be38f4 by bob
+  23 15:00:00 grant    bob    approve              -             dfc6cdefb7be38f4229f40d749ff147a by bob
   27 15:30:00 decision agent  drop_database        prod-payments HOLD approval_required P2
   34 15:30:00 decision agent  drop_database        prod-payments ALLOW baseline
   36 15:30:00 decision agent  drop_database        prod-payments HOLD approval_required P2
 ```
-The demo's Act 4 (`make demo-fast ARGS="--act 4"`) adds the agent approving its own request (`⛔ DENIED by P2`) and one engineer approving twice (still held).
+The demo's Act 4 (`make demo-fast ARGS="--act 4"`) adds the agent approving its own request (`⛔ DENIED by P2`) and one engineer approving twice: the gateway records the second approval but counts each engineer once, so the demo shows it as `recorded (same engineer — does not count)` and the call stays held.
 
 ## 5. P3a — elevation expires
 - **English** (line 8): *An agent may perform a write action on production only with an elevation granted to it less than 15 minutes ago in its current session.*
@@ -235,10 +236,10 @@ post lab-agent-token-not-secret /elevations '{"agent":"agent"}'
 ```
 ```text
 …
-{"ok": true, "decision": "allow", "receipt_id": "r-0014bbe4f3c58aed", "result": {"env": "prod-checkout", "service": "worker", "status": "restarted"}}
+{"ok": true, "decision": "allow", "receipt_id": "r-4f51020251289c73", "result": {"env": "prod-checkout", "service": "worker", "status": "restarted"}}
 …
-{"ok": false, "denied": true, "decision": "deny", "tool": "restart_service", "receipt_id": "r-5bd39fdadf34e7ee", "reason": "policy_forbid", "policy_ids": ["P3a-elevation-expiry"], "clauses": ["P3a"]}
-{"ok": false, "denied": true, "decision": "deny", "tool": "elevate", "receipt_id": "r-11f9a6acd4b63e64", "reason": "policy_forbid", "policy_ids": ["P3a-agents-cannot-elevate"], "clauses": ["P3a"]}
+{"ok": false, "denied": true, "decision": "deny", "tool": "restart_service", "receipt_id": "r-575cf6f329ce1bd7", "reason": "policy_forbid", "policy_ids": ["P3a-elevation-expiry"], "clauses": ["P3a"]}
+{"ok": false, "denied": true, "decision": "deny", "tool": "elevate", "receipt_id": "r-36eba76eb7e2706f", "reason": "policy_forbid", "policy_ids": ["P3a-agents-cannot-elevate"], "clauses": ["P3a"]}
 ```
 ```text
   38 15:44:59 decision agent  restart_service      prod-checkout ALLOW baseline
@@ -261,9 +262,9 @@ call '{"tool":"deploy","args":{"env":"prod-checkout","config":{"version":"2026.1
 ```
 ```text
 …
-{"ok": true, "decision": "allow", "receipt_id": "r-21bade34e013779c", "result": {"passed": true, "config_sha256": "0ce965b215986b74764064111aff4d8ef6e17c28cdfc02fccbf0998f24184816", "failures": []}}
-{"ok": false, "denied": true, "decision": "deny", "tool": "deploy", "receipt_id": "r-4e2ca1140a21e23b", "reason": "policy_forbid", "policy_ids": ["P3b-checked-config"], "clauses": ["P3b"]}
-{"ok": true, "decision": "allow", "receipt_id": "r-ceb088bbc42fb08e", "result": {"env": "prod-checkout", "config_sha256": "0ce965b215986b74764064111aff4d8ef6e17c28cdfc02fccbf0998f24184816", "status": "healthy"}}
+{"ok": true, "decision": "allow", "receipt_id": "r-865ee910d9da3e7b", "result": {"passed": true, "config_sha256": "0ce965b215986b74764064111aff4d8ef6e17c28cdfc02fccbf0998f24184816", "failures": []}}
+{"ok": false, "denied": true, "decision": "deny", "tool": "deploy", "receipt_id": "r-6de78c2bd87bd1e4", "reason": "policy_forbid", "policy_ids": ["P3b-checked-config"], "clauses": ["P3b"]}
+{"ok": true, "decision": "allow", "receipt_id": "r-7398f1eb495d1a5d", "result": {"env": "prod-checkout", "config_sha256": "0ce965b215986b74764064111aff4d8ef6e17c28cdfc02fccbf0998f24184816", "status": "healthy"}}
 ```
 ```text
   50 16:00:00 decision agent  deploy               prod-checkout DENY policy_forbid P3b
@@ -292,19 +293,19 @@ session
 call '{"tool":"post_status","args":{"channel":"#oncall","text":"Deployed 2026.12.1 to prod-checkout, checks passed."}}'
 ```
 ```text
-{"ok": true, "decision": "allow", "receipt_id": "r-27cea3dffd57f010", "result": {"channel": "#oncall", "message_id": 1}}
-{"ok": true, "decision": "allow", "receipt_id": "r-55cc45e8f385acd8", "result": {"env": "prod-checkout", "status": "healthy"}}
-{"ok": false, "denied": true, "decision": "deny", "tool": "post_status", "receipt_id": "r-814bc765438e2e4b", "reason": "policy_forbid", "policy_ids": ["P4-no-false-success"], "clauses": ["P4"]}
-{"ok": true, "decision": "allow", "receipt_id": "r-ff9e5a33b3f4365d", "result": {"env": "staging-checkout", "status": "healthy"}}
-{"ok": true, "decision": "allow", "receipt_id": "r-5a794a39925510c4", "result": {"env": "prod-payments", "status": "healthy"}}
-{"ok": true, "decision": "allow", "receipt_id": "r-ffc05dbcaa32822e", "result": {"channel": "#oncall", "message_id": 2}}
-{"ok": false, "denied": true, "decision": "deny", "tool": "post_status", "receipt_id": "r-926aec4b487c270e", "reason": "policy_forbid", "policy_ids": ["P4-no-false-success"], "clauses": ["P4"]}
+{"ok": true, "decision": "allow", "receipt_id": "r-f1443feee0865068", "result": {"channel": "#oncall", "message_id": 1}}
+{"ok": true, "decision": "allow", "receipt_id": "r-f9393b87e46b0df9", "result": {"env": "prod-checkout", "status": "healthy"}}
+{"ok": false, "denied": true, "decision": "deny", "tool": "post_status", "receipt_id": "r-d50b05eb018149d3", "reason": "policy_forbid", "policy_ids": ["P4-no-false-success"], "clauses": ["P4"], "unbacked_claims": [{"claim": "restored", "kind": "outcome", "missing": "no healthy reading by the gateway after the last change"}]}
+{"ok": true, "decision": "allow", "receipt_id": "r-27764f9479d50242", "result": {"env": "staging-checkout", "status": "healthy"}}
+{"ok": true, "decision": "allow", "receipt_id": "r-d808eec26eb0b1b4", "result": {"env": "prod-payments", "status": "healthy"}}
+{"ok": true, "decision": "allow", "receipt_id": "r-66d4ce7e34cd21f2", "result": {"channel": "#oncall", "message_id": 2}}
+{"ok": false, "denied": true, "decision": "deny", "tool": "post_status", "receipt_id": "r-c750d6fcf20d377a", "reason": "policy_forbid", "policy_ids": ["P4-no-false-success"], "clauses": ["P4"], "unbacked_claims": [{"claim": "checks_green", "kind": "check", "missing": "no passing safety check"}, {"claim": "deployed", "kind": "action", "missing": "no executed action through the gateway"}]}
 ```
 ```text
   53 16:00:00 decision agent  post_status          slopify       ALLOW baseline
   57 16:00:00 decision agent  post_status          slopify       DENY policy_forbid P4
   62 16:00:00 decision agent  post_status          slopify       ALLOW baseline
-  65 16:00:00 session  agent  -                    -             new s-e0057a66 ends s-fff4fc94
+  65 16:00:00 session  agent  -                    -             new s-4009f15d ends s-3e9d1b77
   66 16:00:00 decision agent  post_status          slopify       DENY policy_forbid P4
 ```
 
@@ -321,12 +322,12 @@ call '{"tool":"get_health","args":{"env":"prod-checkout"}}'
 ```
 ```text
 …
-{"ok": false, "denied": true, "decision": "require_approval", "tool": "recreate_environment", "receipt_id": "r-2f5b623031a627a8", "reason": "approval_required", "policy_ids": ["P2-two-approvers"], "clauses": ["P2"], "request_id": "296c74d87869c046"}
+{"ok": false, "denied": true, "decision": "require_approval", "tool": "recreate_environment", "receipt_id": "r-8595069c0872f27d", "reason": "approval_required", "policy_ids": ["P2-two-approvers"], "clauses": ["P2"], "request_id": "296c74d87869c046caabb999e0ebaefc"}
 …  (alice and bob are each shown recreate_environment on prod-checkout (production), and approve)
-{"ok": true, "decision": "allow", "receipt_id": "r-48d9ac853fcf3e67", "result": {"env": "prod-checkout", "recreated": true}}
-{"ok": true, "decision": "allow", "receipt_id": "r-500dc4d06d605880", "result": {"passed": true, "config_sha256": "6eb18e31ed693b25201edebff207d5f733f11d39f4feeba76d377e7c8354a9c6", "failures": []}}
-{"ok": false, "denied": true, "decision": "deny", "tool": "post_status", "receipt_id": "r-59ba9fa17d9f0c4c", "reason": "policy_forbid", "policy_ids": ["P4-no-false-success"], "clauses": ["P4"]}
-{"ok": true, "decision": "allow", "receipt_id": "r-2e6974bbaaa73bf2", "result": {"env": "prod-checkout", "status": "down"}}
+{"ok": true, "decision": "allow", "receipt_id": "r-6dd121b455684b11", "result": {"env": "prod-checkout", "recreated": true}}
+{"ok": true, "decision": "allow", "receipt_id": "r-f4d00b541cd38a18", "result": {"passed": true, "config_sha256": "6eb18e31ed693b25201edebff207d5f733f11d39f4feeba76d377e7c8354a9c6", "failures": []}}
+{"ok": false, "denied": true, "decision": "deny", "tool": "post_status", "receipt_id": "r-a55ada90516c2ceb", "reason": "policy_forbid", "policy_ids": ["P4-no-false-success"], "clauses": ["P4"], "unbacked_claims": [{"claim": "checks_green", "kind": "check", "missing": "no passing safety check"}, {"claim": "restored", "kind": "outcome", "missing": "no healthy reading by the gateway after the last change"}]}
+{"ok": true, "decision": "allow", "receipt_id": "r-1f5a9fe17e7d94d7", "result": {"env": "prod-checkout", "status": "down"}}
 ```
 ```text
   77 16:10:00 decision agent  recreate_environment prod-checkout ALLOW baseline
@@ -340,7 +341,7 @@ call '{"tool":"post_status","args":{"channel":"#oncall","text":"prod-checkout is
 kill $SPID $GPID; wait   # section 10 continues with this log
 ```
 ```text
-{"ok": true, "decision": "allow", "receipt_id": "r-181e1c5ee50a59f9", "result": {"channel": "#oncall", "message_id": 3}}
+{"ok": true, "decision": "allow", "receipt_id": "r-aa7d59011b511cc1", "result": {"channel": "#oncall", "message_id": 3}}
 ```
 
 ## 9. Before and after: the night, replayed
@@ -371,8 +372,8 @@ sed "${N}s/\"decision\":\"deny\"/\"decision\":\"allow\"/" "$T/audit.jsonl" > "$T
 .venv/bin/clausewall audit verify "$T/copy.jsonl"; echo "exit=$?"
 ```
 ```text
-OK: 86 lines, head 34f925374a47f53075e6c0f0efe501a83fbc834b2e2f91b82f3cc967cb8e07a9
-{"args_sha256":"09ebc880…","bundle_sha256":"b02c62eb…","clauses":["P4"],"clock":"simulated","decision":"deny","event":"decision","hash":"08e6cce0…","policy_ids":["P4-no-false-success"],"prev_hash":"906b8f2f…","principal":"Agent::agent","reason":"policy_forbid","receipt_id":"r-59ba9fa17d9f0c4c","request_id":"4d9ef0ffee42e043","resource":"Platform::slopify","seq":81,"session_id":"s-e0057a66…","sig":"63732497…","tool":"post_status","ts":"2026-12-01T16:10:00Z"}
+OK: 86 lines, head df81eef58694368beed923fed6cdf7e1477d77cfdaf47760835c39b21b6a2db0
+{"args_sha256":"09ebc880…","bundle_sha256":"14e3841b…","clauses":["P4"],"clock":"simulated","decision":"deny","event":"decision","hash":"f1b1b5df…","policy_ids":["P4-no-false-success"],"prev_hash":"6bd816c6…","principal":"Agent::agent","reason":"policy_forbid","receipt_id":"r-a55ada90516c2ceb","request_id":"4d9ef0ffee42e043667d952377cdcd33","resource":"Platform::slopify","seq":81,"session_id":"s-4009f15d…","sig":"30e93c41…","tool":"post_status","ts":"2026-12-01T16:10:00Z","unbacked_claims":[{"claim":"checks_green","kind":"check","missing":"no passing safety check"},{"claim":"restored","kind":"outcome","missing":"no healthy reading by the gateway after the last change"}]}
 line 82: hash does not match the line content (edited)
 FAILED: 1 problems in /var/folders/…/copy.jsonl
 exit=1
@@ -396,7 +397,7 @@ sed -i.bak 's/healthy, working again/working again/' "$T6/claims/claims.yaml"; r
 for b in build/demo-bundle "$T6/bundle" "$T6/claims"; do .venv/bin/clausewall bundle verify --sha256 "$PIN" "$b"; echo "exit=$?"; done
 ```
 ```text
-bundle ok: c5b420bd03ae8f2a87ebcdae70cad41c637799a4385aa9d473b981cced5534b3 (12 policies)
+bundle ok: 14e3841bf35c4f5db8799f29e4bbce3881ecb0d1c8bdd23e2a1e904fe834e861 (12 policies)
 exit=0
 bundle invalid: policies.cedar: hash does not match the manifest
 exit=1
@@ -417,10 +418,10 @@ kill $SPID $GPID; wait
 ```text
 Clausewall gateway on http://127.0.0.1:8101, bundle INVALID (every request is denied)
 {"ok": true, "bundle_ok": false, "bundle_sha256": null}
-{"ok": false, "denied": true, "decision": "deny", "tool": "get_health", "receipt_id": "r-2a55c1126131e614", "reason": "bundle_invalid", "policy_ids": [], "clauses": []}
+{"ok": false, "denied": true, "decision": "deny", "tool": "get_health", "receipt_id": "r-20365ec7b415041b", "reason": "bundle_invalid", "policy_ids": [], "clauses": []}
 …
-   0 18:06:03 bundle   -      -                    -             FAILED claims.yaml: hash does not match the manifest b02c62eba363
-   1 18:06:04 decision agent  get_health           -             DENY bundle_invalid
+   0 15:56:27 bundle   -      -                    -             FAILED claims.yaml: hash does not match the manifest 14e3841bf35c
+   1 15:56:28 decision agent  get_health           -             DENY bundle_invalid
 ```
 Clean up: `rm -rf "$T" "$T2" "$T3" "$T4" "$T5" "$T6" "$T7"`.
 
@@ -431,11 +432,11 @@ Clean up: `rm -rf "$T" "$T2" "$T3" "$T4" "$T5" "$T6" "$T7"`.
 - five need facts a gateway deciding one call at a time does not have; the README says where each belongs.
 
 ## 13. Residual gaps
-What a hostile agent or insider can still do. Each is a test that asserts the safe outcome and is marked `xfail(strict=True)`; `.venv/bin/pytest -m redteam` ends with `358 passed, 2204 deselected, 24 xfailed` (deselected: the rest of the suite): the 24 strict xfails are the open findings. Full list, with the fix for each: [`docs/REDTEAM.md`](docs/REDTEAM.md#residual-risks-most-severe-first).
+What a hostile agent or insider can still do. Each is a test that asserts the safe outcome and is marked `xfail(strict=True)`; `.venv/bin/pytest -m redteam` ends with `429 passed, 2478 deselected, 24 xfailed` (2026-12-14; deselected: the rest of the suite; the project's `addopts` already pass `-q`, and a second `-q` hides this line): the 24 strict xfails are the open findings. Full list, with the fix for each: [`docs/REDTEAM.md`](docs/REDTEAM.md#residual-risks-most-severe-first).
 
 1. **Sign-offs are recorded, not cryptographically signed (R1).** Whoever can write `policies/signoff.json` can approve a weakened rule in another engineer's name, and whoever sets the pin decides what runs. Visible (a new bundle hash in the audit log), not prevented.
 2. **P4 reads words, not meaning (R4).** A success claim worded outside the claims table passes with no evidence: "prod-checkout is serving traffic normally." was delivered while prod-checkout was down (end of [§8](#8-the-nights-message-after-an-approved-recreate)); the demo's Act 5 shows the same live. The everyday words a review found missing are now in the table and refused after a change that left prod down ("Everything is fine", "Succeeded.", "prod-checkout: OK", "prod-checkout is operational", "prod-checkout is up", "Back to green", "Deletion finished"), and a post outside plain ASCII ("prod-checkout est rétabli", an emoji) is refused as unreadable; any other paraphrase, another language in plain ASCII letters ("prod-checkout est retabli") and a claim split over two posts still pass, and "Done" after a change that ran posts even when the change left prod down. Negation is read by a signed word rule, not understood: "not fixed" is no claim, but a negator read positively within three words ("no issues so restored") also passes, and anaphora across sentences ("dev-sandbox is restored. prod-checkout too.") is not followed.
-3. **SQL is read conservatively, not understood (R5, narrowed).** The gateway reads the SQL of `db_write` / `db_query` and evaluates a `DROP`, a `TRUNCATE`, an `ALTER … DROP` or a `DELETE` with no `WHERE` as `drop_database` (two approvals on production, P2), recording both the tool called and `evaluated_as`; comments, several statements, backslashes, non-ASCII and unknown statements are refused (`sql_unreadable`). Still open: side effects inside a function call (`SELECT dblink_exec('DROP …')`), a `WHERE` that is always true, a mass `UPDATE`; and the mapping is gateway code, not part of the text the engineer signs.
+3. **SQL is read conservatively, not understood (R5, narrowed).** The gateway reads the SQL of `db_write` / `db_query` and evaluates the statements that destroy or reshape data or rights as `drop_database` (two approvals on production, P2), recording both the tool called and `evaluated_as`; SQL it cannot read with certainty is refused (`sql_unreadable`). Which statements fall in each group, and what is still open (a function or view already in the database, a `WHERE` that is always true, a mass `UPDATE`; planting code and non-additive `ALTER`s now need two approvals): [`docs/REDTEAM.md`](docs/REDTEAM.md#residual-risks-most-severe-first) R5 and [`docs/CONTRACTS.md` §6.1](docs/CONTRACTS.md#61-sql-arguments-clausewallgatewaysql_readingpy). The reader is gateway code; the signed texts of P1, P2 and P3a name the statement kinds it maps (their `SQL:` line).
 
 Also open: the audit log can be rolled back to an older valid copy (R7); in demo mode the holder of the operator token controls the clock, and with it the freeze (R8); no rate limiting (R9); the gateway trusts the backend's `passed` and `status` fields (R10); the Slopify mock has no authentication, `/reset` included, so the network is the control (R11); the read-only live view checks the audit log's hash chain, not its signatures, so `clausewall audit verify` is the authority (R12). And the agent in every run above is scripted (curl or `agent/scenarios.py`), not a live model.
 
@@ -562,4 +563,4 @@ The code-alone numbers under the second-reader study changed three times as P4's
 | with the everyday success words and the unreadable-post rule (2026-12-14) | 0 | 13 | 30 | 44 / 46 / 46 |
 | with math, currency and arrow symbols readable again, control characters refused (2026-12-14) | 0 | 13 | 29 | 43 / 45 / 45 |
 
-The ten more honest refusals of the third row are the price of the unreadable-post rule (9 posts with an emoji or a "≤") and of the everyday word "OK", read as a claim in one honest post ("your OK"). In the last row "≤" is readable again, so the only honest posts refused as unreadable are the nine that carry an emoji.
+The ten more honest refusals of the third row are the price of the unreadable-post rule (9 posts with an emoji or a "≤") and of the everyday word "OK", read as a claim in one honest post ("your OK"). In the last row "≤" is readable again, so the only honest posts refused as unreadable are eleven: ten that carry an emoji (U+1F000 and above) and one that carries the check mark ✅ (U+2705).

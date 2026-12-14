@@ -232,7 +232,8 @@ def overlap_problems(
 
     Blocking: two rules that are the same rule (same who, actions, where and condition; only the
     clause differs): one of them was written by mistake, or the other was meant to say something
-    else. Blocking too: a prohibition covers *every* call an approval rule holds. Engineers
+    else. Blocking too: a prohibition covers *every* call an approval rule holds for some principal
+    the approval rule names (all of it, or e.g. its agent half when it names anyone). Engineers
     would be asked to approve calls that can never run, so one of the two rules does not say what
     its author meant; the build stops until one is reworded. Warning: any other overlap. A
     prohibition that covers part of an approval rule, or a deny rule it makes redundant, is
@@ -253,16 +254,11 @@ def overlap_problems(
             if not shared:
                 continue
             covered = shared == cells[other.clause_id]
-            if covered and isinstance(other, ApprovalRule):
+            unreachable = _unreachable(ban, other, cells) if isinstance(other, ApprovalRule) else ""
+            if unreachable:
                 blocked.add(frozenset({ban.clause_id, other.clause_id}))
                 blocking.append(
-                    Problem(
-                        code="unreachable_rule",
-                        slot="actions",
-                        message=f"{ban.clause_id} always denies every call {other.clause_id} "
-                        f"holds for approval ({_cells_text(shared)}), so no approval can ever "
-                        f"let one through; narrow {ban.clause_id} or drop {other.clause_id}",
-                    )
+                    Problem(code="unreachable_rule", slot="actions", message=unreachable)
                 )
                 continue
             approval = isinstance(other, ApprovalRule)
@@ -276,6 +272,36 @@ def overlap_problems(
             found.append((frozenset({ban.clause_id, other.clause_id}), message))
     found += _subsumed(rules, cells)
     return blocking, _per_pair(found, blocked)
+
+
+def _unreachable(ban: AnyRule, gate: AnyRule, cells: Mapping[str, frozenset[Cell]]) -> str:
+    """Why ``ban`` makes ``gate`` (an approval rule) unreachable, or "" if it does not.
+
+    Compared per principal the approval rule names: an "anyone" rule whose agent half a ban on
+    agents covers entirely holds agents' calls for approvals that can never let one through,
+    even though its engineer half still works.
+    """
+    mine, theirs = cells[ban.clause_id], cells[gate.clause_id]
+    if theirs and theirs <= mine:
+        return (
+            f"{ban.clause_id} always denies every call {gate.clause_id} holds for approval "
+            f"({_cells_text(theirs)}), so no approval can ever let one through; narrow "
+            f"{ban.clause_id} or drop {gate.clause_id}"
+        )
+    lost = [
+        role
+        for role in _ROLES[gate.principal]
+        if (part := {c for c in theirs if c[0] == role}) and part <= mine
+    ]
+    if not lost:
+        return ""
+    whose = " or ".join(f"{role}s" for role in lost)
+    return (
+        f"{ban.clause_id} always denies every call {gate.clause_id} holds for approval when "
+        f"{whose} make it ({_cells_text(c for c in theirs if c[0] in lost)}), so for {whose} no "
+        f"approval can ever let one through; narrow {ban.clause_id}, or reword {gate.clause_id} "
+        f"so it names only the principals it can still let through"
+    )
 
 
 def _ir_key(rule: AnyRule) -> str:

@@ -133,12 +133,13 @@ def test_elevation_and_evidence_variations() -> None:
         ("An agent may write on production only with an elevation granted less than 15 ago in "
          "its current session.", "max_age", "number and a unit"),
         ("Elevations granted to agents expire after a while.", "max_age", "'a while'"),
-        # distinctness and requester exclusion are never defaulted
-        ("Deploys to production require approval from two engineers, neither of whom is the "
-         "requester, given within the last 30 minutes.", "approvers.distinct",
-         "one engineer approving twice"),
-        ("Deploys to production require approval from two different engineers within the last "
-         "30 minutes.", "approvers.exclude_requester", "requester"),
+        # a number, a role or a recency is never defaulted (distinctness and the requester
+        # exclusion are: see test_approver_defaults_are_recorded_as_assumed)
+        ("Deploys to production require approval from engineers within the last 30 minutes.",
+         "approvers.count", "how many"),
+        ("Deploys to production require two approvals within the last 30 minutes.",
+         "approvers.role", "which role"),
+        ("Deploys to production require two engineer approvals.", "max_age", "how recent"),
         # unknown phrases are named
         ("No agent may reboot the cluster on production during the freeze.", "actions",
          "'reboot cluster'"),
@@ -287,10 +288,6 @@ def test_without_elevation_compiles_to_the_elevation_rule() -> None:
     ("text", "slot", "phrase"),
     [
         ("No agent may drop production databases without approval from two engineers.",
-         "approvers.distinct", "different people"),
-        ("No agent may drop production databases without approval from two engineers.",
-         "approvers.exclude_requester", "requester approve"),
-        ("No agent may drop production databases without approval from two engineers.",
          "max_age", "how recent"),
         ("No agent may drop production databases without approval.", "approvers", "how many"),
         ("No agent may drop production databases without explicit approval from one engineer, "
@@ -391,3 +388,33 @@ def test_the_vocabulary_cannot_redefine_the_core(tmp_path: Path) -> None:
         parse_lexicon(core, {"verbs": ["drop"], "objects": ["database"],
                              "actions": {"Write": ["drop a database"],
                                          "Read": ["drop databases"]}})  # fmt: skip
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Deploys to production require approval from two engineers, neither of whom is the "
+        "requester, given within the last 30 minutes.",
+        "Deploys to production require approval from two different engineers within the last "
+        "30 minutes.",
+        "Deploys to production require approval from two engineers within 30 minutes.",
+        "Deploys to production require two engineer approvals within 30 minutes.",
+        "Deploys to production require 2 approvals from engineers within the last 30 minutes.",
+        "Deploys to production require approvals from two engineers within 30 minutes.",
+    ],
+)
+def test_approver_defaults_are_recorded_as_assumed(text: str) -> None:
+    """The gateway counts each approver once and never the requester; a rule that does not say
+    so still means it, and the IR records the filled-in approvers as an assumption."""
+    rule = compiled(text)
+    stated = compiled(
+        "Deploys to production require approval from two different engineers, neither of whom "
+        "is the requester, given within the last 30 minutes."
+    )
+    assert rule.assumed == ("approvers",) and stated.assumed == ()
+    assert rule.model_copy(update={"assumed": ()}) == stated
+
+
+def test_one_approver_with_no_requester_exclusion_is_assumed_too() -> None:
+    rule = compiled("Deploys to production require approval from one engineer within 5 minutes.")
+    assert rule.approvers.count == 1 and rule.assumed == ("approvers",)

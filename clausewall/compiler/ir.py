@@ -17,8 +17,10 @@ policy forbidding non-approver principals the ``approve`` action; ``elevation`` 
 plus a policy forbidding agents the ``elevate`` action (only engineers grant elevations);
 ``prohibition`` emits one unconditional ``forbid``.
 
-``assumed`` lists slots a human filled that the clause text does not state; sign-off must show
-them. Semantic checks against the catalog, inventory and calendars live in ``validate.py``.
+``assumed`` lists slots the clause text does not fully state: filled by a human, or by the parser
+with the only value the gateway enforces (``approvers`` when "different" or the requester
+exclusion is left out); sign-off must show them. Semantic checks against the catalog, inventory
+and calendars live in ``validate.py``.
 
 Regenerate the JSON Schema: ``.venv/bin/python -m clausewall.compiler.ir``
 """

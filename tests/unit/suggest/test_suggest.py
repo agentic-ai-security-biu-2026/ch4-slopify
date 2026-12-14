@@ -10,7 +10,7 @@ from agent.live.model import Entry, ToolSpec, Turn, UserText
 from clausewall.compiler.ambiguity import SHAPES
 from clausewall.compiler.clauses import split_clauses
 from clausewall.compiler.hints import answer_hints
-from clausewall.suggest.assistant import suggest
+from clausewall.suggest.assistant import Translator, suggest
 from clausewall.suggest.budget import Budget, Rate, rate_for
 from clausewall.suggest.grammar import Accepted, Grammar, Refused, load_grammar, runbook_block
 from clausewall.suggest.prompt import extract_sentence, system_prompt
@@ -123,10 +123,24 @@ def test_spend_cap_stops_before_the_call(grammar: Grammar) -> None:
     assert result.stopped is not None and "--max-usd" in result.stopped
 
 
-def test_translation_is_one_more_call_and_kept_apart(grammar: Grammar) -> None:
-    result, model = _run(grammar, [f"<rule>{GOOD}</rule>", "תרגום"], translate=True)
+def test_translation_is_a_fresh_call_that_never_sees_the_sentence(grammar: Grammar) -> None:
+    translator = Recording(["תרגום"])
+    result, model = _run(
+        grammar, [f"<rule>{GOOD}</rule>"], translator=Translator(translator, "Hebrew")
+    )
     assert result.accepted is not None and result.translation == "תרגום"
-    assert "<text>" in model.seen[1][0] and result.accepted.back_translation in model.seen[1][0]
+    assert len(model.seen) == 1  # the proposing model is not asked to translate
+    [request] = translator.seen  # one call, one message: no earlier conversation
+    assert request == [
+        f"<language>Hebrew</language>\n<text>{result.accepted.back_translation}</text>"
+    ]
+    assert HEBREW not in request[0] and HEBREW not in translator.systems[0]
+    assert "<sentence>" not in request[0] + translator.systems[0]
+
+
+def test_no_translator_no_translation_call(grammar: Grammar) -> None:
+    result, model = _run(grammar, [f"<rule>{GOOD}</rule>", "unused"])
+    assert result.translation is None and len(model.seen) == 1
 
 
 def test_prompt_is_built_from_the_compiler(grammar: Grammar) -> None:

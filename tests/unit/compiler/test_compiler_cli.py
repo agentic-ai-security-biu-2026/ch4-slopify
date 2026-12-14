@@ -10,6 +10,7 @@ import pytest
 from clausewall.bundle import POLICIES, seal_bundle
 from clausewall.compiler import build
 from clausewall.compiler.backtranslate import STALE
+from clausewall.compiler.clauses import read_clauses
 from clausewall.compiler.cli import add_compiler_commands
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -156,3 +157,47 @@ def test_signoff_refuses_a_clause_that_does_not_parse(repo: Path, capsys) -> Non
 
     assert "does not parse" in capsys.readouterr().out
     assert (repo / "policies" / "signoff.json").read_bytes() == before
+
+
+def test_a_conflict_names_itself_as_the_cause_not_refused_clauses(repo: Path, capsys) -> None:
+    runbook = repo / RUNBOOK
+    p2 = next(c for c in read_clauses(runbook, repo) if c.id == "P2")
+    runbook.write_text(f"{runbook.read_text()}- **P9** — {p2.text}\n", encoding="utf-8")
+
+    assert run("compile", "--out", "bundle") == 1
+
+    out = capsys.readouterr().out
+    assert "refused clauses" not in out
+    summary = out.splitlines()[-2:]
+    assert summary[0] == "NOT BUILT: 1 conflict between rules (below)"
+    assert summary[1].startswith("  conflict [clause_id] P9 is the same rule as P2")
+
+
+def _manifest(directory: Path, runbook: str, tools: str) -> Path:
+    directory.mkdir(parents=True)
+    manifest = {
+        "rules": {"P1": {"source": {"file": runbook}}, "P2": {"source": {"file": runbook}}},
+        "sources": {"clausewall/compiler/lexicon.yaml": "0", tools: "0", runbook: "0"},
+    }
+    (directory / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+    return directory
+
+
+def test_test_bundle_defaults_to_the_inputs_its_manifest_records(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from clausewall.compiler import cli
+
+    bundle = _manifest(tmp_path / "b", "elsewhere/book.md", "elsewhere/set/tools.yaml")
+    assert cli.recorded_inputs(bundle) == (Path("elsewhere/book.md"), Path("elsewhere/set"))
+    assert cli.recorded_inputs(tmp_path / "missing") == (None, None)
+    seen: list[tuple[Path, Path]] = []
+    monkeypatch.setattr(
+        cli, "check_bundle", lambda _r, book, pol, *_: seen.append((book, pol)) or ()
+    )
+    assert run("test-bundle", str(bundle)) == 0
+    assert run("test-bundle", str(bundle), "--runbook", "mine.md", "--policies-dir", "p") == 0
+    assert seen == [
+        (Path("elsewhere/book.md"), Path("elsewhere/set")),
+        (Path("mine.md"), Path("p")),  # a flag given still wins
+    ]

@@ -1,5 +1,5 @@
 # ruff: noqa: E501 -- one row per case reads better than a wrapped table
-"""The golden policies, driven through decide(), against every case in SCENARIO.md sections 4-6.
+"""The golden policies, driven through decide(), against every case in SCENARIO.md sections 4-7.
 
 Approval freshness, distinctness and "agents never count" are computed by the gateway into
 ``fresh_approver_count``; here they reduce to the count (same engineer twice or a 31-minute-old

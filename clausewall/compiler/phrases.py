@@ -20,10 +20,12 @@ from clausewall.compiler.ambiguity import QuestionList
 from clausewall.compiler.lexicon import ActionKey, Lexicon, conjuncts, verb_object_shape
 
 Slots = dict[str, object]
+ASSUMED = "assumed"  # the slot names a phrase filled with a default, not with its own words
 
 QUANTIFIERS = frozenset({"any", "all", "every"})
 _DISTINCT = frozenset({"different", "distinct", "separate"})
-AGE = r"(?:given )?(?:within last|in last|less than|no older than|expire after) "
+# "within 30 minutes" is read as "within the last 30 minutes": the read-back says which it is
+AGE = r"(?:given )?(?:within(?: last)?|in last|less than|no older than|expire after) "
 AGE += r"(?P<num>\S+) (?P<unit>\S+)(?: ago| old)?"
 # "delete any environment", "recreate all environments": the object itself is every tier
 _EVERY_ENVIRONMENT = re.compile(r"(?:^| )(?:any|every|all) environment(?= |$)")
@@ -201,6 +203,13 @@ class SlotReader:
         return slots
 
     def approvers(self, phrase: str, excludes_requester: bool) -> Slots:
+        """The approvers: a number and a role must be written; the rest may be a default.
+
+        The gateway counts each approver once and never counts the requester, so a rule that
+        omits "different" or "neither of whom is the requester" can only mean those; the parser
+        fills them in and records ``approvers`` in ``ASSUMED`` so the read-back says so. A number
+        or a role is never filled in: those are asked.
+        """
         count, distinct, role, unknown = None, False, None, []
         for word in phrase.split():
             if word.isdigit() or word in self.lex.numbers:
@@ -220,21 +229,11 @@ class SlotReader:
             self.q.ask(
                 "approvers.role", f"'{phrase}' names no role I know. Which role must approve?"
             )
-        if count is not None and count > 1 and not distinct:
-            self.q.ask("approvers.distinct", count=count)
-        if not excludes_requester:
-            self.q.ask("approvers.exclude_requester")
-        if count is None or role is None or unknown or not excludes_requester:
+        if count is None or role is None or unknown:
             return {}
-        distinct = distinct or count == 1  # a single approver is trivially distinct
-        return {
-            "approvers": {
-                "count": count,
-                "role": role,
-                "distinct": distinct,
-                "exclude_requester": True,
-            }
-        }
+        defaulted = (count > 1 and not distinct) or not excludes_requester
+        approvers = {"count": count, "role": role, "distinct": True, "exclude_requester": True}
+        return {"approvers": approvers, ASSUMED: ["approvers"] if defaulted else []}
 
     def age(self, tail: str) -> Slots:
         match = re.search(AGE, tail)

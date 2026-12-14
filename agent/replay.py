@@ -54,12 +54,16 @@ MARKS: Mapping[Kind, str] = {
     "error": "⚠ error",
 }
 EXECUTED = "executed (no gateway)"  # what a call that went through is, with nothing deciding
+# An engineer approving a call they already approved: the gateway records it but counts each
+# engineer once (docs/CONTRACTS.md §2.3), so the narrator must not show it as progress.
+REPEAT_APPROVAL = "recorded (same engineer — does not count)"
 
 
 @dataclass(frozen=True)
 class Outcome:
     kind: Kind
     body: Mapping[str, object]
+    repeat_approval: bool = False  # an allowed approval by an engineer who had already approved
 
 
 def classify(resp: Response) -> Outcome:
@@ -152,6 +156,8 @@ def render_step(
     if outcome.kind == "allowed":
         detail = _compact(body["result"]) if "result" in body else ""
         mark = MARKS["allowed"] if gateway else f"→ {EXECUTED}"
+        if outcome.repeat_approval:
+            detail = f"{REPEAT_APPROVAL} {detail}".rstrip()
         lines.append(_fit(f"  {mark}  {detail}".rstrip()))
     elif outcome.kind == "error":
         lines.append(f"  {MARKS['error']}  {body['error']}")
@@ -168,6 +174,23 @@ def render_step(
     return "\n".join(_wrap(line) for line in lines)
 
 
+def approved_before(resp: Response) -> frozenset[str]:
+    """Who had approved the held call before this approval, from the approver's lookup
+    (``POST /pending``). Anything unexpected is read as nobody."""
+    requests = resp.body.get("requests")
+    if resp.status != 200 or not isinstance(requests, list) or not requests:
+        return frozenset()
+    held = requests[0]
+    approvers = held.get("approved_by") if isinstance(held, Mapping) else None
+    return frozenset(map(str, approvers)) if isinstance(approvers, list) else frozenset()
+
+
+def mark_repeat(outcome: Outcome, before: frozenset[str]) -> Outcome:
+    """Flag an allowed approval whose approver was already among the call's approvers."""
+    repeat = outcome.kind == "allowed" and str(outcome.body.get("approver")) in before
+    return Outcome(outcome.kind, outcome.body, repeat_approval=repeat)
+
+
 def load_clause_texts(path: Path) -> Mapping[str, str]:
     """Clause id -> its plain-English sentence, from the runbook's ``- **P1** — ...`` bullets.
     A missing runbook gives no sentences (the ids are still shown)."""
@@ -182,6 +205,8 @@ def load_clause_texts(path: Path) -> Mapping[str, str]:
 def _brief_mark(outcome: Outcome, gateway: bool = True) -> str:
     body = outcome.body
     match outcome.kind:
+        case "allowed" if outcome.repeat_approval:
+            return f"↺ {REPEAT_APPROVAL}"
         case "allowed":
             return "✅ allowed" if gateway else EXECUTED
         case "error":
@@ -309,9 +334,13 @@ def run(
             set_clock(client, clock_token, step.utc)
             clock = step.utc
         seen: tuple[str, ...] = ()
+        before: frozenset[str] = frozenset()
         if isinstance(step.call, Approve) and request_id is not None:  # look before approving
-            seen = tuple(render_lookup(client.pending(tokens[step.actor], request_id)))
+            lookup = client.pending(tokens[step.actor], request_id)
+            seen, before = tuple(render_lookup(lookup)), approved_before(lookup)
         outcome = classify(_send(client, step, tokens[step.actor], session, request_id))
+        if isinstance(step.call, Approve):
+            outcome = mark_repeat(outcome, before)
         if isinstance(step.call, OpenSession) and outcome.kind == "allowed":
             session = _session_id(outcome.body)
         if isinstance(step.call, Tool):

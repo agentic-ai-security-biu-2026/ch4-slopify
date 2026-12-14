@@ -848,6 +848,26 @@ def test_the_listing_shows_the_real_call_whatever_the_agent_says(gw: Gateway) ->
     assert (status, body["reason"]) == (403, "unknown_request")
 
 
+def test_one_request_can_be_read_whole_and_full_is_checked(gw: Gateway) -> None:
+    """``{"request_id", "full": true}`` returns the whole args however long; ``full`` must be a
+    boolean and needs a request id (deny ``bad_pending_request``, on the record)."""
+    session = gw.session()
+    gw.elevate()
+    request = held_request(gw, session)
+    status, body = gw.post("/pending", {"request_id": request, "full": True}, actor="bob")
+    [record] = body["requests"]  # type: ignore[misc]
+    assert (status, record["args"], record["args_truncated"]) == (
+        200,
+        '{"env":"prod-checkout"}',
+        False,
+    )
+    assert last_decision(gw)["args_sha256"] == sha256_json({"request_id": request, "full": True})
+    for bad in ({"full": True}, {"request_id": request, "full": "yes"}):
+        status, body = gw.post("/pending", bad, actor="bob")
+        assert (status, body["reason"]) == (403, "bad_pending_request")
+        assert last_decision(gw)["reason"] == "bad_pending_request"
+
+
 def test_approval_reply_and_grant_line_name_what_was_approved(gw: Gateway) -> None:
     session = gw.session()
     gw.elevate()

@@ -1,17 +1,22 @@
 """Fail-open hunting (exceptions, lying upstreams) and the audit log against a file attacker."""
 
 import json
+import shutil
 from dataclasses import replace
+from pathlib import Path
+from typing import Any
 
 import pytest
 
+from clausewall.auditcheck import AuditCheckInputError, check_log
+from clausewall.cli import main as cli_main
 from clausewall.gateway import tool_call
 from clausewall.gateway.app import open_gateway
 from clausewall.gateway.audit import AuditError, scan_log
 from clausewall.gateway.config import load_config
 from clausewall.gateway.upstream import BackendReply
 
-from .conftest import FREEZE, KEY, PROD, Rig, StartRig
+from .conftest import DEMO_BUNDLE, FREEZE, KEY, PROD, Rig, StartRig
 
 pytestmark = pytest.mark.redteam
 RESTART = ("restart_service", {**PROD, "service": "web"})
@@ -162,3 +167,33 @@ def test_audit__an_anonymous_clock_attempt_is_refused_and_recorded(
     line = rig.last_decision()
     assert (line["principal"], line["tool"], line["reason"]) == (None, "set_clock", "unauthorized")
     assert rig.deps.store.snapshot().simulated_now is None
+
+
+@pytest.mark.parametrize(
+    ("clause", "edit"),
+    [
+        ("P3a", lambda rule: {**rule, "max_age": {"value": 600, "unit": "minutes"}}),
+        ("P2", lambda rule: {**rule, "approvers": {**rule["approvers"], "count": 1}}),
+        ("P1", lambda rule: {**rule, "resource": {"tiers": ["staging"]}}),
+        ("P4", lambda rule: {**rule, "actions": ["Write"]}),
+    ],
+)
+def test_audit__check_refuses_rules_edited_after_sign_off(
+    rig: Rig, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, clause: str, edit: Any
+) -> None:
+    """Red-team finding: the signature covers each rule's back-translation, not its structured
+    fields, so editing P3a's max_age in a copy of the evidence folder changed audit check's
+    verdicts. The checker now regenerates the text from the fields and refuses to judge."""
+    session = rig.session()
+    rig.elevate()
+    assert rig.tool(session, *RESTART)[0] == 200  # a write P3a's max_age judges
+    evidence = tmp_path / "evidence"
+    shutil.copytree(DEMO_BUNDLE.with_name(DEMO_BUNDLE.name + ".evidence"), evidence)
+    path = evidence / "ir" / f"{clause}.json"
+    path.write_text(json.dumps(edit(json.loads(path.read_text()))))
+    monkeypatch.setenv("CLAUSEWALL_RECEIPT_KEY", KEY)
+    with pytest.raises(AuditCheckInputError, match=f"IR rule {clause}: its fields do not give"):
+        check_log(rig.audit_path, KEY.encode(), DEMO_BUNDLE, evidence)
+    args = ["audit", "check", str(rig.audit_path), "--bundle", str(DEMO_BUNDLE)]
+    assert cli_main([*args, "--evidence", str(evidence)]) == 2
+    assert cli_main(args) == 0  # the untouched evidence still checks clean

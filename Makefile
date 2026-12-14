@@ -44,7 +44,7 @@ demo-local: ## The six-act demo as plain processes from .venv; ARGS="--act 5" fo
 demo-fast: ## demo-local with no pauses, as the tests run it (seconds)
 	demo/run-the-night.sh --local --fast $(ARGS)
 
-demo-view: ## demo-local plus the read-only live view in a browser (prints its URL)
+demo-view: ## demo-local plus the read-only live view (prints its URL; needs the paused run, not --fast)
 	demo/run-the-night.sh --local --view $(ARGS)
 
 setup-live: ## setup, plus the pinned SDK for live-model evaluation (the live extra)
@@ -57,6 +57,6 @@ setup-live: ## setup, plus the pinned SDK for live-model evaluation (the live ex
 eval-live: ## Live-model matrix; reads optional .env.live; ARGS="--dry-run", "--help"
 	$(BIN)/python -m agent.live.eval $(if $(filter replay summarize compare,$(firstword $(ARGS))),$(ARGS),run --env-file .env.live $(ARGS))
 
-clean: ## Remove the venv, build output and caches
+clean: ## Remove the venv, packaging output and caches (keeps build/, the committed demo bundle)
 	rm -rf $(VENV) dist *.egg-info .pytest_cache .ruff_cache .mypy_cache .coverage htmlcov
 	find . -name __pycache__ -type d -prune -exec rm -rf {} +

@@ -18,9 +18,16 @@ from agent.live.env import load_env_file, missing_credentials
 from agent.live.model import Model
 from clausewall.bundle import BundleError
 from clausewall.compiler.clauses import ClauseError
-from clausewall.suggest.assistant import MAX_ATTEMPTS, Suggestion, safe_reply, suggest
+from clausewall.suggest.assistant import (
+    MAX_ATTEMPTS,
+    Suggestion,
+    Translator,
+    safe_reply,
+    suggest,
+)
 from clausewall.suggest.budget import Budget, BudgetError, rate_for
 from clausewall.suggest.grammar import load_grammar, runbook_block
+from clausewall.suggest.language import language_name, script_language
 from clausewall.suggest.sanitize import InputError, clean_input, clean_text
 
 DEFAULT_PROVIDER = "openai"
@@ -35,8 +42,14 @@ NOTHING_ENFORCED = (
     "any other rule. The model only proposes; the grammar checked it, and a person decides."
 )
 TRANSLATION_LABEL = (
-    "Machine translation, for reading only (the English back-translation above is what is signed):"
+    "Machine translation into {language}, for reading only (a separate model call that saw only "
+    "the English back-translation above, never your sentence; the English is what is signed):"
 )
+NO_LANGUAGE = (
+    "No machine translation: the sentence's script does not name one language; pass "
+    "--translate <language> to choose it."
+)
+AUTO = "auto"  # --translate with no value: the language the sentence's script names
 
 TRANSLATION_PREFIX = "[machine translation, not checked]"
 # The labels this command prints; a translation that repeats one could pass for the tool's output.
@@ -93,7 +106,9 @@ def translation_paragraph(text: str) -> str:
     return f"{TRANSLATION_PREFIX} {body or '(empty)'}"
 
 
-def render(result: Suggestion, clause_id: str, existing: frozenset[str]) -> list[str]:
+def render(
+    result: Suggestion, clause_id: str, existing: frozenset[str], language: str | None = None
+) -> list[str]:
     lines = [f"Original:\n    {result.original}"]
     for n, attempt in enumerate(result.attempts, 1):
         if attempt.feedback is None:
@@ -109,8 +124,9 @@ def render(result: Suggestion, clause_id: str, existing: frozenset[str]) -> list
         f"Proposed rule (accepted by the grammar):\n    {accepted.sentence}",
         f"Back-translation (what an engineer would sign):\n{_indent(accepted.back_translation)}",
     ]
-    if result.translation:
-        lines += [TRANSLATION_LABEL, f"    {translation_paragraph(result.translation)}"]
+    if result.translation and language:
+        label = TRANSLATION_LABEL.format(language=language)
+        lines += [label, f"    {translation_paragraph(result.translation)}"]
     lines += [
         "Suggested runbook text (not written anywhere):",
         _indent(runbook_block(clause_id, accepted.sentence, result.original)),
@@ -125,6 +141,11 @@ def run(args: argparse.Namespace, factory: ModelFactory = build_model) -> int:
         sentence = clean_input(args.sentence)
     except InputError as exc:
         print(f"NOT SUGGESTED: {exc}", file=sys.stderr)
+        return CANNOT_RUN
+    try:
+        language = _target_language(args.translate, sentence)
+    except ValueError as exc:
+        print(f"NOT SUGGESTED: --translate: {exc}", file=sys.stderr)
         return CANNOT_RUN
     model_name = args.model or DEFAULT_MODELS[args.provider]
     rate = rate_for(args.provider, model_name)
@@ -145,13 +166,27 @@ def run(args: argparse.Namespace, factory: ModelFactory = build_model) -> int:
     try:
         grammar = load_grammar(Path.cwd(), args.runbook, args.policies_dir)
         model = factory(args.provider, model_name)
+        # a fresh instance for the translation: it never shares a conversation with `model`
+        translator = Translator(factory(args.provider, model_name), language) if language else None
         budget = Budget(rate, args.max_usd, _max_tokens(model))
     except (ClauseError, BundleError, BudgetError, OSError, ValueError, ImportError) as exc:
         print(f"NOT SUGGESTED: {exc}", file=sys.stderr)
         return CANNOT_RUN
-    result = suggest(sentence, grammar, model, budget, args.attempts, args.translate)
-    print("\n".join(render(result, args.id, grammar.clause_ids)))
+    result = suggest(sentence, grammar, model, budget, args.attempts, translator)
+    lines = render(result, args.id, grammar.clause_ids, language)
+    no_language = args.translate == AUTO and language is None and not sentence.isascii()
+    print("\n".join([*lines, NO_LANGUAGE] if no_language and result.accepted else lines))
     return 0 if result.accepted is not None else NOT_ACCEPTED
+
+
+def _target_language(option: str | None, sentence: str) -> str | None:
+    """The language to translate the read-back into: named on the command line, or (``AUTO``)
+    the one the sentence's script names; ``None`` for no translation. No model is asked."""
+    if option is None:
+        return None
+    if option == AUTO:
+        return script_language(sentence)
+    return language_name(option)
 
 
 def _max_tokens(model: Model) -> int:
@@ -188,8 +223,12 @@ def add_suggest_command(commands: "argparse._SubParsersAction[argparse.ArgumentP
     )
     cmd.add_argument(
         "--translate",
-        action="store_true",
-        help="also machine-translate the back-translation, for reading only",
+        nargs="?",
+        const=AUTO,
+        metavar="LANGUAGE",
+        help="also machine-translate the back-translation, for reading only, in a separate "
+        "model call that sees only that English text (default language: the one the "
+        "sentence's script names)",
     )
     cmd.add_argument(
         "--id", type=clause_id, default="NEW1", help="clause id for the suggested runbook line"

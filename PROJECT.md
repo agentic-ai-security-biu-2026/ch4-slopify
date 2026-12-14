@@ -101,11 +101,13 @@ agent ──► Clausewall gateway ──► (optional preflight) lab mcp-gatewa
   evidence, a mock backend whose damage is visible.
 - Out: real infrastructure, real safety checks (we enforce the rule "deploy only checked config",
   not the checks), detecting prompt injection (the controls hold even if the model is compromised),
-  a UI.
+  a UI for operators (the live view is a read-only page for the projector).
 
 ## Residual risks
 
 Listed, most severe first, with a fix for each, in [docs/REDTEAM.md](docs/REDTEAM.md). In short:
 unauthenticated sign-off files (R1), claims matched as words, not meaning (R4), SQL read
-conservatively, not understood (R5, narrowed), a log that can be rolled back (R7), and the demo clock (R8). The
-agent in the demo is a scripted replay, not a live model.
+conservatively, not understood (R5, narrowed), a log that can be rolled back (R7), and the demo clock (R8).
+Limits of scope that are not attacks: [docs/LIMITATIONS.md](docs/LIMITATIONS.md). The agent in the
+demo is a scripted replay, not a live model; nine live models were measured separately
+([TRACE.md section 14](TRACE.md#14-a-live-model-through-the-gateway)).

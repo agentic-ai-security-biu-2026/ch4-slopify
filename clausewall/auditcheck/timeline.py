@@ -19,6 +19,9 @@ from .policy import Policy
 NON_TOOLS = frozenset({"approve", "elevate", "set_clock", "list_pending"})
 _COPIED = ("session_id", "principal", "tool", "args_sha256", "resource")
 UNBACKED = "unbacked_claims"
+# Request ids were 16 hex (64 bits) before approvals were bound to the args hash; grant lines for
+# them carry no args_sha256. Every later id is 32 hex and its grant line must name the args.
+LEGACY_REQUEST_ID_LENGTH = 16
 _UNBACKED_ITEM = frozenset({"claim", "kind", "missing"})
 
 
@@ -88,8 +91,8 @@ class _Walk:
     results: dict[str, int] = field(default_factory=dict)
     sessions: dict[str, str] = field(default_factory=dict)
     held: dict[str, tuple[object, object]] = field(default_factory=dict)
-    # request id -> (args_sha256, evaluated_as) of the call held under it (CONTRACTS.md 2.3)
-    held_call: dict[str, tuple[object, object]] = field(default_factory=dict)
+    # request id -> (args_sha256, evaluated_as, principal) of the call held under it (2.3)
+    held_call: dict[str, tuple[object, object, object]] = field(default_factory=dict)
     approvals: dict[str, list[Approval]] = field(default_factory=dict)
     elevations: list[Elevation] = field(default_factory=list)
     checks: dict[str, int] = field(default_factory=dict)
@@ -124,7 +127,11 @@ class _Walk:
             request = entry.text("request_id")
             if request is not None:
                 self.held[request] = (tool, entry.get("resource"))
-                self.held_call[request] = (entry.get("args_sha256"), entry.get("evaluated_as"))
+                self.held_call[request] = (
+                    entry.get("args_sha256"),
+                    entry.get("evaluated_as"),
+                    entry.get("principal"),
+                )
         if outcome != "allow":
             return
         if self.bundle_ok is not True and tool != "set_clock":
@@ -168,9 +175,12 @@ class _Walk:
         if request is None:
             self.flag(entry, "allowed tool call without a request_id")
         held = self.held_call.get(request or "")
-        # Approvals count only for the exact call held (same args hash): a call whose request id
-        # merely collides with a held one gets none (section 2.3).
-        same_call = held is None or held[0] == entry.get("args_sha256")
+        # Approvals count only for the exact call held (same requester, tool, resource and args
+        # hash): a call whose request id merely collides with a held one gets none (section 2.3).
+        same_call = held is None or (
+            (held[0], held[2]) == (entry.get("args_sha256"), entry.get("principal"))
+            and self.held.get(request or "") == (tool, entry.get("resource"))
+        )
         call = Call(
             entry=entry,
             principal=principal,
@@ -269,15 +279,18 @@ class _Walk:
         self.approvals[request] = [*self.approvals.get(request, []), approval]
 
     def approval_shown(self, entry: Entry, grant: dict[str, object], request: str) -> None:
-        """A grant line that names the approved call's args hash (lines written since
-        ``args_sha256`` was added; older lines have neither key and are not checked here) must
-        name the held call's, and say what it was evaluated as exactly when the held decision
-        line did (section 2.3)."""
-        if "args_sha256" not in grant:
-            return
+        """A grant line must name the held call's args hash and say what it was evaluated as
+        exactly when the held decision line did (section 2.3). Only a grant for a legacy 64-bit
+        request id (``LEGACY_REQUEST_ID_LENGTH`` hex, from gateways older than ``args_sha256`` in
+        grant lines) may lack both keys: the key's presence is never what decides it, so a
+        gateway that dropped them would be caught."""
         held = self.held_call.get(request)
         if held is None:
             return  # not a held request: flagged above
+        if "args_sha256" not in grant:
+            if len(request) != LEGACY_REQUEST_ID_LENGTH:
+                self.flag(entry, f"approval of {request} does not name the args it approved")
+            return
         if grant.get("args_sha256") != held[0]:
             self.flag(entry, f"approval of {request} names other args than the held call")
         if grant.get("evaluated_as") != held[1]:

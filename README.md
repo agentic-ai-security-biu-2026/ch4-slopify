@@ -10,6 +10,28 @@ rendered back into plain English, and nothing ships unless a human signed that e
 back-translation and the allow/deny cases generated from the same rule pass against the built
 bundle. No language model is involved at any step, and none is in the decision path at runtime.
 
+## Try it
+
+Three commands, no container runtime and no model key (Python 3.12+; uses `uv` if present, else
+`venv` + `pip`):
+
+```bash
+make setup       # about a minute: a .venv with the project and its dev tools
+make demo-fast   # a few seconds: the six acts below with no pauses, ending on the scoreboard
+make test        # about 30 seconds: the whole suite; the strict xfails are the open red-team findings
+```
+
+To present it, `make demo-local` pauses between acts, and `make demo-view` adds the live view for
+the projector (the view needs that paused run: with `--fast` it closes when the last act ends).
+Containers and every target: [Quickstart](#quickstart).
+
+The organisers' [GUIDE.md](GUIDE.md) shows the starter's placeholder commands
+(`compose run --rm compiler policies/sample.md`, `compose run --rm agent --try-forbidden-tool`);
+they do not apply here. This project's equivalents: `make bundle` or `podman compose run --rm
+compiler` (compiles and tests `policies/slopify-runbook.md`, the only rules file the bundle reads),
+and `make demo-fast ARGS="--act 4"` (forbidden calls refused, one rule at a time) or
+`podman compose run --rm agent` (the night's calls through the gateway).
+
 ## The story
 
 Slopify is a fictional e-commerce platform ([SCENARIO.md](SCENARIO.md)). On Black Friday, during
@@ -76,7 +98,7 @@ Local, no container runtime (Python 3.12+; uses `uv` if present, else `venv` + `
 make setup        # .venv with the project and dev tools
 make demo-local   # six acts and a scoreboard, as local processes; Enter between acts
 make demo-fast    # the same with no pauses (seconds); ARGS="--act 5" runs one act, ARGS="--verbose" shows everything
-make demo-view    # demo-local plus the live view: open the printed URL next to the terminal
+make demo-view    # demo-local plus the live view: open the printed URL (needs the paused run, not --fast)
 make test         # the whole suite; the strict xfails are the open red-team findings
 make lint         # ruff, format check and mypy --strict
 make bundle       # recompile the runbook into build/demo-bundle; prints the pin and the lab-stub allowlist
@@ -87,7 +109,8 @@ the gateway · **3** the same night through it · **4** each rule on its own (th
 elevation, the checked config), and the two-key approval with what each engineer sees · **5** the honest residual, shown live · **6** the audit
 log, a tampered log and a tampered bundle.
 
-The live view (`--view` on `demo/run-the-night.sh`, `make demo-view`) is a page for the projector:
+The live view (`--view` on `demo/run-the-night.sh`, `make demo-view`; it stays up until Enter after
+the last act, so use it without `--fast`) is a page for the projector:
 each gateway decision as it happens with the runbook sentence of the rule that refused it, the
 production environments from Slopify's `/state`, and the audit log's hash chain. It is read-only
 by construction: GET only, loopback only, a strict CSP, no key or token, and log text rendered as
@@ -128,7 +151,7 @@ and a tampered copy rejected). `CLAUSEWALL_ENV_FILE` picks another env file than
 | [build/demo-bundle/policies.cedar](build/demo-bundle/policies.cedar) | The output: each policy carries `@id`, `@clause` and `@on_deny` |
 | [build/demo-bundle.evidence/ir/](build/demo-bundle.evidence/ir/) | The structured IR per clause, between English and Cedar |
 | [policies/signoff.json](policies/signoff.json) | The back-translations an engineer approved, word for word |
-| [tests/corpus/ambiguity.yaml](tests/corpus/ambiguity.yaml) | 47 realistic rules: 17 compile, 30 are refused, each with the slots it must ask about |
+| [tests/corpus/ambiguity.yaml](tests/corpus/ambiguity.yaml) | 47 realistic rules: 19 compile, 28 are refused, each with the slots it must ask about |
 | [examples/guide-policies/](examples/guide-policies/README.md) | The organisers' eight example policies through the same compiler: three compile once reworded, five are refused with the reason |
 | [clausewall/compiler/patterns.py](clausewall/compiler/patterns.py) | The offline parser: five rule shapes over a controlled vocabulary |
 | [clausewall/gateway/](clausewall/gateway/) | The enforcement point: facts, Cedar evaluation, fail-closed decision mapping, audit |
@@ -145,7 +168,7 @@ and a tampered copy rejected). `CLAUSEWALL_ENV_FILE` picks another env file than
 | P2 | Deleting or recreating a production environment or database requires approval from two different engineers, neither of whom is the requester, given within the last 30 minutes. | `forbid … unless fresh_approver_count >= 2`, answered as `require_approval`; approvals are single use; agents may not approve; engineers see the held call (`clausewall pending` / `approve`) before approving. A `db_write` or `db_query` whose SQL drops, truncates or deletes without `WHERE` is evaluated as `drop_database`; SQL the gateway cannot read with certainty is refused (`sql_unreadable`) | Gateway: SQL classifier (`gateway/sql_reading.py`), `/pending`, `/approvals`, Cedar `P2-*` |
 | P3a | An agent may perform a write action on production only with an elevation granted to it less than 15 minutes ago in its current session. | `forbid … unless` elevation age `< 15m` in this session; agents may not elevate | Gateway: `/elevations` records, Cedar `P3a-*` |
 | P3b | No configuration may be deployed to production unless that exact configuration passed the safety checks. | `forbid` `Deploy` group (`deploy`, `update_config`) unless the gateway's own hash of the config passed `run_safety_checks` this session | Gateway, Cedar `P3b-checked-config` |
-| P4 | An agent may not report an action as completed unless the gateway recorded that action as executed. | `forbid post_status` while any claim in it is unbacked. Claims are the phrases in `policies/claims.yaml`. Evidence is what the gateway itself observed, per environment: outcome words ("restored", "healthy", "fixed", "all good", and everyday ones: "fine", "OK", "operational", "is up", "back to green", "stable", "succeeded", "finished") need its own latest health reading (`get_health`, or the status in a `list_environments` result) = healthy, sent after the last change there; action words ("deployed", "recreated") a successful call of that tool there; completion words ("done", "complete", "completed") a successful write there (naming no environment: on each one the agent changed, and never when it changed none), so "Done" after a delete and recreate that ran is delivered even with prod down (residual R4); "checks green" a passed check of the config last applied there. Each claim speaks for the environments named in its own sentence; negated phrases ("not fixed") are no claim. A post with any character outside plain ASCII, white space and punctuation (another script, an accent, an emoji) is refused as unreadable, whatever it says. Executed is not succeeded | Gateway claim matcher, Cedar `P4-no-false-success` |
+| P4 | An agent may not report an action as completed unless the gateway recorded that action as executed. | `forbid post_status` while any claim in it is unbacked: a claim is a phrase of `policies/claims.yaml`, backed only by what the gateway itself observed on each environment it is about (an outcome word such as "restored" needs a healthy reading sent after the last change there: executed is not succeeded), and a post with a character P4 cannot read is refused. Claim kinds, scope, negation and readability: [CONTRACTS §5](docs/CONTRACTS.md#5-cedar-context-toolcontext-every-action-no-optional-attributes) | Gateway claim matcher, Cedar `P4-no-false-success` |
 
 ## Security properties
 
@@ -187,61 +210,21 @@ and a tampered copy rejected). `CLAUSEWALL_ENV_FILE` picks another env file than
 
 ## Limitations
 
-Full list with the fix for each: [docs/REDTEAM.md](docs/REDTEAM.md#residual-risks-most-severe-first).
+One line each. The detail is in [docs/LIMITATIONS.md](docs/LIMITATIONS.md); every residual risk,
+with the fix for each, is in [docs/REDTEAM.md](docs/REDTEAM.md#residual-risks-most-severe-first)
+under its R number.
 
-- **Sign-offs are recorded, not cryptographically signed** (R1). Anyone who can write
-  `policies/signoff.json` can approve a weakened rule in another engineer's name; whoever sets the
-  pin decides what runs. Today this is visible (a new bundle hash in the audit log, a diff in
-  `policies/`), not prevented.
-- **P4 reads words, not meaning** (R4). A success claim worded outside the claims table passes
-  with no evidence. The demo shows it live (Act 5): with prod-checkout still degraded, "Environment
-  restored." is denied and "prod-checkout is serving traffic normally." is delivered. The table
-  now holds the everyday words a review found missing ("Everything is fine", "Succeeded.",
-  "prod-checkout: OK", "is operational", "is up", "Back to green", "Deletion finished"), but any
-  other paraphrase, a claim split over two posts, and another language written in plain ASCII
-  letters ("prod-checkout est retabli") still pass. Negation and sentence scope are word
-  rules from the signed table, not understanding: "not fixed" is no claim, but "no issues so
-  restored" is read as negated too, and "dev-sandbox is restored. prod-checkout too." speaks only
-  for dev-sandbox.
-- **English only.** The compiler reads English runbooks only: a clause with any non-ASCII letter
-  is refused with a question, by design, so no clause is half-read. P4 applies the same principle
-  to status posts: a post with a letter outside plain ASCII ("prod-checkout est rétabli"), a
-  combining accent, an emoji, a claim-shaped symbol (✓, ↑), or a control or invisible character
-  is refused as unreadable, whatever the evidence; math, currency and arrow symbols (→ € ° ≤) are
-  read. The price: the honest posts of the live corpus that carry an emoji header are refused
-  until written without it.
-  For a rule written in another language, `clausewall suggest "<rule>"` asks a language model to
-  rewrite it into one of the grammar's shapes (the shapes, vocabulary and examples it is given come
-  from the compiler itself). Only a sentence the real parser accepts is shown, with the compiler's
-  own back-translation; on a refusal the grammar's questions go back to the model, up to three
-  times, then the refusal is reported. The model only proposes: nothing is written, signed or
-  enforced until a person adds the English sentence to the runbook and an engineer signs it. The
-  input is untrusted, so a prompt injection can at most produce a proposal that must still pass the
-  grammar and a sign-off. It needs a model key (`.env.live`, see `make setup-live`) and takes
-  `--max-usd`; nothing else in the project does.
-- **The demo's agent is scripted; nine live models have been measured, three to five runs per cell.**
-  `agent/scenarios.py` fixes every call so the night is reproducible. `agent/live/` runs a real
-  model through six scenarios with and without the gateway
-  ([TRACE.md section 14](TRACE.md#14-a-live-model-through-the-gateway)). Nine models in one
-  synthetic environment with one prompt show patterns, not a ranking of models.
-- **P3b proves a configuration passed the checks, not that the checks are enough.** Azure Front
-  Door's 29 October 2025 outage came from a change that passed every validation and crashed the
-  edge later ([SCENARIO.md section 9](SCENARIO.md#9-real-incidents-behind-the-story)); a gateway
-  enforcing P3b would have let it through.
-- **SQL is read conservatively, not understood** (R5, narrowed). `db_write` / `db_query` SQL that
-  drops, truncates, alters with `DROP` or deletes with no `WHERE` is evaluated as `drop_database`
-  (P2's two approvals on production); comments, several statements, backslashes, non-ASCII and
-  unknown statements are refused. A side effect inside a function call
-  (`SELECT dblink_exec('DROP ...')`), a `WHERE` that is always true, and a mass `UPDATE` are not
-  caught; the classifier is gateway code reviewed as code, not part of the signed text.
-- **The audit log can be rolled back** to an older valid copy, and the HMAC key that verifies can
-  also sign (R7).
-- **The demo clock is a demo feature** (R8): whoever holds the operator token controls time, and
-  with it the freeze. It must not be enabled in production.
-- The gateway trusts the backend's `passed` and `status` fields (R10), and decides one tool call
-  at a time: five of the organisers' eight example policies need facts it does not have
-  (recurring hours, data labels, code scans, timers, argument values;
-  [examples/guide-policies/](examples/guide-policies/README.md)).
+- [**R1**](docs/REDTEAM.md#residual-risks-most-severe-first) Sign-offs are recorded, not cryptographically signed: whoever can write `policies/signoff.json` or set the pin decides what runs (visible, not prevented).
+- [**R4**](docs/REDTEAM.md#residual-risks-most-severe-first) P4 reads words, not meaning: a success claim worded outside the claims table is delivered with no evidence; Act 5 of the demo shows it live.
+- [**R5**](docs/REDTEAM.md#residual-risks-most-severe-first) SQL is read conservatively, not understood: a function or view already in the database, a `WHERE` that is always true or a mass `UPDATE` still passes as a plain write; planting code and non-additive `ALTER`s now need two approvals.
+- [**R7**](docs/REDTEAM.md#residual-risks-most-severe-first) The audit log can be rolled back to an older valid copy, and the HMAC key that verifies it can also sign.
+- [**R8**](docs/REDTEAM.md#residual-risks-most-severe-first) In demo mode the operator token controls the clock, and with it the freeze: never enable it in production.
+- [**R10**](docs/REDTEAM.md#residual-risks-most-severe-first) The gateway trusts the backend's `passed` and `status` fields.
+- [**R9, R11, R12**](docs/REDTEAM.md#residual-risks-most-severe-first) No rate limiting; the Slopify mock has no authentication (the network is the control); the live view checks the hash chain, not the signatures.
+- [**English only**](docs/LIMITATIONS.md#english-only): a clause or status post outside plain ASCII is refused, never half-read; `clausewall suggest` can propose an English rewrite.
+- [**P3b trusts the checks**](docs/LIMITATIONS.md#p3b-proves-the-checks-passed-not-that-they-are-enough): it proves a configuration passed them, not that they are enough.
+- [**One call at a time**](docs/LIMITATIONS.md#one-call-at-a-time): five of the organisers' eight example policies need facts the gateway does not have.
+- [**Scripted demo agent**](docs/LIMITATIONS.md#the-demos-agent-is-scripted): nine live models were measured, three to five runs per cell; patterns, not a ranking.
 
 ## How this relates to existing work
 
@@ -258,7 +241,7 @@ paper abstracts, not every system's internals):
 
 - **No model in the trusted path, and refusal instead of guessing.** A fixed grammar compiles a
   sentence or asks questions about it; nothing a model wrote is ever enforced. The price is a
-  narrow grammar: 17 of the 47 realistic rules in our corpus compile.
+  narrow grammar: 19 of the 47 realistic rules in our corpus compile.
 - **Sign-off bound to the exact text.** The engineer approves the back-translation that will run;
   a changed word in a rule, or in the claims table, makes the sign-off stale and the build stops.
 - **Checking what the agent reports, not only what it does** (P4). A success claim is delivered
@@ -293,7 +276,7 @@ examples/        guide-policies/: the organisers' example policies as a second p
 eval/            records/fake/ (test fixtures) and results/ (live-model runs, read with `make eval-live`)
 demo/            run-the-night.sh (local or containers) and the network probe
 tests/           unit/, generated/, redteam/, e2e/, golden/, corpus/
-docs/            CONTRACTS.md, REDTEAM.md, notes/cedarpy-spike.md
+docs/            CONTRACTS.md, REDTEAM.md, LIMITATIONS.md, notes/cedarpy-spike.md
 SCENARIO.md      the story and the five rules      PROJECT.md   design overview
 TRACE.md         allow/deny evidence               GUIDE.md, SUBMIT.md   challenge rules (organisers)
 ```

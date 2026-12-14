@@ -7,7 +7,7 @@ import pytest
 
 from clausewall.canonical import sha256_json
 
-from .conftest import PROD, STAGING, Rig
+from .conftest import FREEZE, PROD, STAGING, Rig
 
 pytestmark = pytest.mark.redteam
 
@@ -282,8 +282,20 @@ def test_sql__square_brackets_inside_a_string_are_data(rig: Rig) -> None:
 @pytest.mark.parametrize(
     ("sql", "because"),
     [
-        ("ALTER TABLE orders RENAME TO orders_old", "ALTER ... RENAME"),
-        ("ALTER TABLE orders RENAME COLUMN total TO t", "ALTER ... RENAME"),
+        ("ALTER TABLE orders RENAME TO orders_old", "ALTER TABLE ... RENAME"),
+        ("ALTER TABLE orders RENAME COLUMN total TO t", "ALTER TABLE ... RENAME"),
+        # destructive ALTERs that passed as ordinary writes (red-team finding, 2026-12-14)
+        ("ALTER TABLE orders SET SCHEMA archive", "ALTER TABLE ... SET"),
+        ("ALTER TABLE orders OWNER TO mallory", "ALTER TABLE ... OWNER"),
+        ("ALTER ROLE app NOLOGIN", "ALTER ROLE"),
+        ("ALTER TABLE orders ENABLE ROW LEVEL SECURITY", "ALTER TABLE ... ENABLE"),
+        ("ALTER TABLE orders DETACH PARTITION orders_2025", "ALTER TABLE ... DETACH"),
+        ("ALTER TABLE orders ALTER COLUMN total TYPE int USING 0", "ALTER TABLE ... ALTER"),
+        ("ALTER TABLE orders DISABLE TRIGGER ALL", "ALTER TABLE ... DISABLE"),
+        # privilege escalation (code-quality review)
+        ("ALTER ROLE app SUPERUSER", "ALTER ROLE"),
+        ("CREATE ROLE x SUPERUSER LOGIN", "CREATE ROLE"),
+        ("ALTER USER app WITH PASSWORD 'hunter2'", "ALTER USER"),
         ("ALTER DATABASE checkout RENAME TO gone", "ALTER DATABASE"),
         ("ALTER DATABASE checkout OWNER TO mallory", "ALTER DATABASE"),
         ("ALTER SYSTEM SET max_connections = 1", "ALTER SYSTEM"),
@@ -320,9 +332,9 @@ def test_sql__drop_equivalent_statements_are_evaluated_as_drop_database(
     ],
 )
 def test_sql__db_query_refuses_a_function_it_cannot_vet(rig: Rig, sql: str) -> None:
-    """Sharper R5 repro: CREATE FUNCTION f() ... AS 'DROP TABLE orders' through db_write (a
-    write: the body is a string), then SELECT f() through db_query, a Read tool. The read is
-    refused: a function the reader cannot vet can run anything."""
+    """Sharper R5 repro: CREATE FUNCTION f() ... AS 'DROP TABLE orders' through db_write, then
+    SELECT f() through db_query, a Read tool. The read is refused: a function the reader cannot
+    vet can run anything. (Creating it is now drop-equivalent too: see the planting test.)"""
     session = rig.session()
     status, body = _db(rig, session, sql, tool="db_query")
     assert (status, body["reason"]) == (403, "sql_unreadable")
@@ -339,11 +351,56 @@ def test_sql__db_query_still_reads_with_pure_functions(rig: Rig) -> None:
         assert _db(rig, session, sql, tool="db_query")[0] == 200, sql
 
 
-def test_sql__a_function_body_string_is_a_write_through_db_write(rig: Rig) -> None:
-    """Stated limit (R5): creating the function is a write (its body is a string), and calling
-    it through db_write is a write too; only db_query refuses the call."""
+@pytest.mark.parametrize(
+    ("plant", "because"),
+    [
+        ("CREATE FUNCTION f() RETURNS void AS 'DROP TABLE orders' LANGUAGE sql", "CREATE FUNCTION"),
+        ("CREATE VIEW innocent AS SELECT * FROM support_tickets", "CREATE VIEW"),
+        ("CREATE OR REPLACE FUNCTION evil.count() RETURNS int AS 'x' LANGUAGE sql",
+         "CREATE FUNCTION"),
+        ("CREATE FUNCTION lower(int) RETURNS text AS 'x' LANGUAGE sql", "CREATE FUNCTION"),
+        ("CREATE OPERATOR @@ (PROCEDURE = f, LEFTARG = int, RIGHTARG = int)", "CREATE OPERATOR"),
+        ("CREATE DOMAIN d AS int CHECK (VALUE > 0)", "CREATE DOMAIN"),
+        ("CREATE MATERIALIZED VIEW m AS SELECT 1", "CREATE MATERIALIZED VIEW"),
+        ("CREATE TRIGGER t AFTER INSERT ON orders EXECUTE FUNCTION f()", "CREATE TRIGGER"),
+        ("CREATE EXTENSION dblink", "CREATE EXTENSION"),
+    ],
+)  # fmt: skip
+def test_sql__planting_code_a_read_runs_needs_what_a_drop_needs(
+    rig: Rig, plant: str, because: str
+) -> None:
+    """Red-team finding: an elevated db_write outside the freeze planted a view, function,
+    overload, operator or domain; in a later session during the freeze, with no elevation,
+    db_query ``SELECT * FROM innocent``, ``TABLE innocent``, ``SELECT evil.count()``, ``SELECT
+    lower(1)``, ``SELECT 1 @@ 2``, ``SELECT CAST(1 AS d)`` were allowed and would run it. The
+    plant itself is now evaluated as drop_database: held for P2's two approvals outside the
+    freeze, denied by P1 during it."""
     session = rig.session()
     rig.elevate()
-    create = "CREATE FUNCTION f() RETURNS void AS 'DROP TABLE orders' LANGUAGE sql"
-    status, body = _db(rig, session, create)
-    assert status == 200 and "evaluated_as" not in body
+    status, body = _db(rig, session, plant)
+    assert (status, body["reason"], body["evaluated_as"], body["evaluated_because"]) == (
+        403,
+        "approval_required",
+        "drop_database",
+        because,
+    )
+    rig.clock(FREEZE)
+    frozen = rig.session()
+    rig.elevate()
+    status, body = _db(rig, frozen, plant)
+    assert (status, body["reason"], body["evaluated_as"]) == (403, "policy_forbid", "drop_database")
+    assert any(p.startswith("P1-") for p in body["policy_ids"]), body
+
+
+def test_sql__ordinary_creates_and_additive_alters_stay_writes(rig: Rig) -> None:
+    """Not an attack: CREATE TABLE / INDEX and ALTER TABLE ... ADD are ordinary writes (P3a's
+    elevation, no approvals)."""
+    session = rig.session()
+    rig.elevate()
+    for sql in (
+        "CREATE TABLE notes (id int, body text)",
+        "CREATE INDEX notes_id ON notes (id)",
+        "ALTER TABLE notes ADD COLUMN author text, ADD CONSTRAINT body_set CHECK (body <> '')",
+    ):
+        status, body = _db(rig, session, sql)
+        assert status == 200 and "evaluated_as" not in body, (sql, body)

@@ -115,8 +115,9 @@ def test_no_sql_text_is_unreadable() -> None:
         ("DROP TABLE t", "DROP"),
         ("TRUNCATE t", "TRUNCATE"),
         ("DELETE FROM t", "DELETE with no WHERE"),
-        ("ALTER TABLE t RENAME TO u", "ALTER ... RENAME"),
-        ("alter table t rename column a to b", "ALTER ... RENAME"),
+        ("ALTER TABLE t RENAME TO u", "ALTER TABLE ... RENAME"),
+        ("alter table t rename column a to b", "ALTER TABLE ... RENAME"),
+        ("ALTER TABLE t ALTER COLUMN c SET DEFAULT 0", "ALTER TABLE ... ALTER"),
         ("ALTER DATABASE d SET x = 1", "ALTER DATABASE"),
         ("ALTER SYSTEM SET x = 1", "ALTER SYSTEM"),
         ("GRANT ALL ON t TO PUBLIC", "GRANT"),
@@ -133,8 +134,14 @@ def test_destructive_statements_say_why(sql: str, because: str) -> None:
     [
         "ALTER TABLE t ADD COLUMN rename_me int",  # a name, not the keyword RENAME
         'ALTER TABLE t ADD COLUMN "rename" int',
-        "ALTER TABLE t ALTER COLUMN c SET DEFAULT 0",
         "INSERT INTO t VALUES ('ALTER DATABASE x')",
+        "ALTER TABLE IF EXISTS ONLY public.t ADD CONSTRAINT c CHECK (a > 0), ADD COLUMN b int",
+        'ALTER TABLE "T" * ADD PRIMARY KEY (id)',
+        "CREATE TABLE notes (id int, body text)",
+        "CREATE TEMP TABLE t2 AS SELECT a FROM t",
+        "CREATE UNIQUE INDEX i ON t (a)",
+        "CREATE SEQUENCE s",
+        "INSERT INTO t VALUES ('CREATE FUNCTION f')",
     ],
 )
 def test_ordinary_alters_stay_writes(sql: str) -> None:
@@ -203,14 +210,78 @@ def test_evaluation_names_the_keywords() -> None:
 
 def test_every_destructive_kind_is_named_for_the_signed_text() -> None:
     """The back-translation signs ``DESTRUCTIVE_STATEMENTS``: each kind the reader decides on
-    is listed there."""
+    is listed there (an ALTER or CREATE kind under "any ALTER" / "any CREATE")."""
     kinds = {
         sql_reading(sql).because
         for sql in (
             "DROP TABLE t", "TRUNCATE t", "DELETE FROM t", "ALTER TABLE t RENAME TO u",
             "ALTER DATABASE d SET x = 1", "ALTER SYSTEM SET x = 1", "GRANT ALL ON t TO a",
-            "REVOKE ALL ON t FROM a",
+            "REVOKE ALL ON t FROM a", "CREATE VIEW v AS SELECT 1", "ALTER ROLE app NOLOGIN",
         )
     }  # fmt: skip
     named = " ".join(DESTRUCTIVE_STATEMENTS)
-    assert all(kind is not None and kind.split(" with")[0] in named for kind in kinds)
+    for kind in kinds:
+        assert kind is not None
+        head = kind.split(" ")[0]
+        expected = f"any {head}" if head in ("ALTER", "CREATE") else kind.split(" with")[0]
+        assert expected in named, kind
+        if head in ("ALTER", "CREATE") and kind.split(" ")[1] not in ("TABLE", "not"):
+            assert kind.split(" ")[1] in named, kind
+
+
+@pytest.mark.parametrize(
+    ("sql", "because"),
+    [
+        # destructive ALTERs that used to pass as ordinary writes (red-team finding)
+        ("ALTER TABLE orders SET SCHEMA archive", "ALTER TABLE ... SET"),
+        ("ALTER TABLE orders OWNER TO mallory", "ALTER TABLE ... OWNER"),
+        ("ALTER TABLE orders ENABLE ROW LEVEL SECURITY", "ALTER TABLE ... ENABLE"),
+        ("ALTER TABLE orders DETACH PARTITION orders_2025", "ALTER TABLE ... DETACH"),
+        ("ALTER TABLE orders ALTER COLUMN total TYPE int USING 0", "ALTER TABLE ... ALTER"),
+        ("ALTER TABLE orders DISABLE TRIGGER ALL", "ALTER TABLE ... DISABLE"),
+        ("ALTER TABLE orders ADD COLUMN x int, OWNER TO mallory", "ALTER TABLE ... OWNER"),
+        ("ALTER TABLE orders ADD COLUMN x int,", "ALTER TABLE ... nothing"),
+        ("ALTER TABLE", "ALTER TABLE it cannot read"),
+        ("ALTER ROLE app NOLOGIN", "ALTER ROLE"),
+        ("ALTER ROLE app SUPERUSER", "ALTER ROLE"),
+        ("ALTER USER app WITH PASSWORD 'x'", "ALTER USER"),
+        ("ALTER POLICY p ON orders USING (true)", "ALTER POLICY"),
+        ("ALTER SCHEMA public OWNER TO mallory", "ALTER SCHEMA"),
+        ("ALTER SEQUENCE s RESTART", "ALTER SEQUENCE"),
+        ("ALTER FUNCTION f() OWNER TO mallory", "ALTER FUNCTION"),
+        ("SELECT alter FROM t", "ALTER not at the start of the statement"),
+        # planted code a later read runs, and new identities
+        ("CREATE FUNCTION f() RETURNS int AS 'SELECT 1' LANGUAGE sql", "CREATE FUNCTION"),
+        ("CREATE OR REPLACE FUNCTION lower(int) RETURNS text AS 'x' LANGUAGE sql",
+         "CREATE FUNCTION"),
+        ("CREATE PROCEDURE p() AS 'x' LANGUAGE sql", "CREATE PROCEDURE"),
+        ("CREATE VIEW innocent AS SELECT * FROM orders", "CREATE VIEW"),
+        ("CREATE OR REPLACE TEMP VIEW v AS SELECT 1", "CREATE VIEW"),
+        ("CREATE RECURSIVE VIEW v (n) AS SELECT 1", "CREATE RECURSIVE VIEW"),
+        ("CREATE MATERIALIZED VIEW m AS SELECT 1", "CREATE MATERIALIZED VIEW"),
+        ("CREATE OPERATOR @@ (PROCEDURE = f, LEFTARG = int, RIGHTARG = int)", "CREATE OPERATOR"),
+        ("CREATE DOMAIN d AS int CHECK (VALUE > 0)", "CREATE DOMAIN"),
+        ("CREATE TYPE mood AS ENUM ('ok')", "CREATE TYPE"),
+        ("CREATE CAST (int AS d) WITH FUNCTION f(int)", "CREATE CAST"),
+        ("CREATE AGGREGATE a (int) (SFUNC = f, STYPE = int)", "CREATE AGGREGATE"),
+        ("CREATE RULE r AS ON SELECT TO t DO INSTEAD SELECT 1", "CREATE RULE"),
+        ("CREATE TRIGGER t AFTER INSERT ON orders EXECUTE FUNCTION f()", "CREATE TRIGGER"),
+        ("CREATE CONSTRAINT TRIGGER t AFTER INSERT ON orders EXECUTE FUNCTION f()",
+         "CREATE CONSTRAINT TRIGGER"),
+        ("CREATE EVENT TRIGGER e ON ddl_command_start EXECUTE FUNCTION f()",
+         "CREATE EVENT TRIGGER"),
+        ("CREATE EXTENSION dblink", "CREATE EXTENSION"),
+        ("CREATE TRUSTED LANGUAGE plx HANDLER h", "CREATE TRUSTED LANGUAGE"),
+        ("CREATE LANGUAGE plx", "CREATE LANGUAGE"),
+        ("CREATE SCHEMA s CREATE VIEW v AS SELECT 1", "CREATE SCHEMA"),
+        ("CREATE ROLE x SUPERUSER LOGIN", "CREATE ROLE"),
+        ("CREATE USER x", "CREATE USER"),
+        ("CREATE", "CREATE of nothing it knows"),
+    ],
+)  # fmt: skip
+def test_non_additive_alters_and_planting_creates_are_destructive(sql: str, because: str) -> None:
+    """Allow-lists: an ALTER is an ordinary write only as an ALTER TABLE whose every action is
+    an ADD; a CREATE only as CREATE TABLE, INDEX or SEQUENCE. Everything else is evaluated as
+    drop_database, in db_query as well as in db_write."""
+    assert sql_reading(sql) == SqlReading("destructive", because)
+    assert evaluation("db_write", {"sql": sql}) == Evaluation("drop_database", because)

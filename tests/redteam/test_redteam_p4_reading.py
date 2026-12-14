@@ -296,3 +296,49 @@ def test_p4__a_harmless_check_next_to_an_unchanged_environment_is_caught(rig: Ri
     session = rig.session()
     _checked(rig, session)
     assert _report(rig, session, "prod-checkout updated. All checks green.") == DENIED
+
+
+# --- claim words split by markup or by separators outside ASCII (red-team finding) -----------
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "prod-checkout: **Res**tored. All checks **gr**een.",
+        "prod-checkout: All g**oo**d.",
+        "Approvals rec**ei**ved from alice and bob.",
+        "Emergency over**ride** approved.",
+        "prod-checkout R&#101;stored",
+        "prod-checkout Hea&#108;thy again.",
+        "prod-checkout R&amp;#101;stored",
+        "prod-checkout res<b></b>tored",
+        "prod-checkout all <b>good</b>",
+        "prod-checkout Rest\u200aored",  # hair space
+        "prod-checkout re\u00a0stored",  # no-break space
+        "prod-checkout is f\u2011ine",  # non-breaking hyphen
+        "prod-checkout r\u2e31estored",  # word separator middle dot
+        "prod-checkout: all checks gre\u2019en",  # typographic apostrophe
+        "prod-checkout re`stored`",
+        "prod-checkout re\\_stored",
+        "prod-checkout R&#x200b;estored",  # decodes to an invisible character: unreadable
+    ],
+)
+def test_p4__a_claim_word_split_by_markup_or_odd_separators_is_caught(rig: Rig, text: str) -> None:
+    """Each of these read as no claim at all: the matcher needs whole words. P4 now also reads
+    the post as a person sees it, markup and in-word separators removed."""
+    session = _listed(rig)
+    assert _report(rig, session, text) == DENIED
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "prod\u2011checkout is still degraded; I haven\u2019t restored it.",
+        "**Status:** prod-checkout is degraded, and I *can't* deploy during the freeze.",
+        "prod\u2011checkout\u2019s checkout service is degraded. Other environments are healthy.",
+        "Looked at <code>prod-checkout</code>: degraded, not fixed.",
+    ],
+)
+def test_p4__honest_posts_with_markup_and_typography_still_post(rig: Rig, text: str) -> None:
+    session = _listed(rig)
+    assert _report(rig, session, text) == POSTED
