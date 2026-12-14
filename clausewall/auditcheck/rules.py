@@ -39,7 +39,7 @@ def applies(rule: AnyRule, call: Call, policy: Policy) -> bool:
     """Whether the call is in the rule's scope: principal, action and resource."""
     if rule.principal != "anyone" and entity_type(call.principal) != _ROLES[rule.principal]:
         return False
-    if call.tool not in _tools(rule, policy):
+    if call.policy_tool not in _tools(rule, policy):
         return False
     if rule.resource == "any":
         return True

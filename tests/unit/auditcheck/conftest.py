@@ -138,8 +138,10 @@ class History:
         request_id: str | None = None,
         result: bool = True,
         args: object = None,
+        evaluated_as: str | None = None,
     ) -> int:
-        """A tool call decision (and its result line when allowed and ``result``)."""
+        """A tool call decision (and its result line when allowed and ``result``); a SQL call
+        the gateway evaluated as another tool names it in ``evaluated_as``."""
         resource = "Platform::slopify" if env is None else f"Environment::{env}"
         args = args if args is not None else ({"env": env} if env else {})
         identity = {
@@ -156,6 +158,7 @@ class History:
             decision=decision,
             request_id=rid,
             **{k: v for k, v in identity.items() if k not in ("principal", "tool")},
+            **({} if evaluated_as is None else {"evaluated_as": evaluated_as}),
         )
         if decision == "allow" and result:
             self.result(receipt, identity)
@@ -171,8 +174,8 @@ class History:
             **identity,
         )
 
-    def request_id(self, tool: str, env: str, principal: str = AGENT) -> str:
-        args = {"env": env}
+    def request_id(self, tool: str, env: str, principal: str = AGENT, args: object = None) -> str:
+        args = args if args is not None else {"env": env}
         return sha256_json({"principal": principal, "tool": tool, "args": args})[:16]
 
     def check(self) -> CheckReport:

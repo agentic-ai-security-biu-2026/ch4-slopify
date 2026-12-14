@@ -11,6 +11,7 @@ from types import MappingProxyType
 
 from clausewall.bundle import Bundle
 from clausewall.catalog import (
+    NAMESPACE,
     CallTarget,
     CallValidationError,
     EntityUid,
@@ -18,7 +19,7 @@ from clausewall.catalog import (
     entity_string,
     validate_call,
 )
-from clausewall.claim_table import HEALTH_TOOL, LIST_TOOL, ClaimTable
+from clausewall.claim_table import HEALTH_TOOL, LIST_TOOL, UNREADABLE_POST, ClaimTable
 from clausewall.gateway.audit import AuditError, AuditLine, result_line
 from clausewall.gateway.engine import Decision, decide
 from clausewall.gateway.facts import (
@@ -45,6 +46,7 @@ from clausewall.gateway.pipeline import (
     valid_bundle,
     write_decision,
 )
+from clausewall.gateway.sql_reading import UnreadableSqlError, evaluated_tool
 from clausewall.gateway.state import (
     PLATFORM_TARGET,
     CallEnd,
@@ -70,6 +72,10 @@ MISSING_EVIDENCE: Mapping[str, str] = MappingProxyType(
     }
 )
 UNKNOWN_KIND_MISSING = "no evidence observed by the gateway"
+UNREADABLE_MISSING = (
+    "P4 reads plain English only: the post has a character other than ASCII, white space or "
+    "punctuation (another script, an accent, an emoji or symbol); write it in plain ASCII"
+)
 
 
 @dataclass(frozen=True)
@@ -83,6 +89,7 @@ class Call:
     args: dict[str, object]
     target: CallTarget
     now: datetime
+    evaluated_as: str  # the catalog tool Cedar evaluated it as (``sql_reading``); usually ``tool``
 
     @property
     def request_id(self) -> str:
@@ -102,8 +109,14 @@ def call_tool(
         session_id = _session(deps, principal, request)  # 5
         draft = replace(draft, session_id=session_id)
         name, checked, target = _catalog(bundle, tool, args)  # 6
-        call = Call(bundle, principal, session_id, name, checked, target, now)
-        draft = replace(draft, resource=entity_string(target.resource), request_id=call.request_id)
+        evaluated, target = _evaluated_as(bundle, name, checked, target)  # 6, SQL (§6.1)
+        call = Call(bundle, principal, session_id, name, checked, target, now, evaluated)
+        draft = replace(
+            draft,
+            resource=entity_string(target.resource),
+            request_id=call.request_id,
+            evaluated_as=evaluated if evaluated != name else None,
+        )
         if principal not in bundle.principals:  # 7
             raise DeniedError(deny("unknown_principal"))
         decision, unbacked = _decide_and_consume(deps, call)  # 8
@@ -133,12 +146,14 @@ def unbacked_detail(
     A pure function of the ids and the bundle's table: deterministic, and none of it is text
     the agent wrote (claim ids come from the signed table, not from the post)."""
     kinds = {claim_id: rule.kind for claim_id, rule in claims.items()} if claims else {}
+
+    def missing(claim_id: str) -> str:
+        if claim_id == UNREADABLE_POST:
+            return UNREADABLE_MISSING
+        return MISSING_EVIDENCE.get(kinds.get(claim_id, ""), UNKNOWN_KIND_MISSING)
+
     return tuple(
-        {
-            "claim": claim_id,
-            "kind": kinds.get(claim_id),
-            "missing": MISSING_EVIDENCE.get(kinds.get(claim_id, ""), UNKNOWN_KIND_MISSING),
-        }
+        {"claim": claim_id, "kind": kinds.get(claim_id), "missing": missing(claim_id)}
         for claim_id in sorted(set(unbacked))
     )
 
@@ -177,6 +192,25 @@ def _catalog(
     if not isinstance(args, dict):  # unreachable: validate_call refused it; narrows the type
         raise DeniedError(deny(InvalidArgsError.reason))
     return tool, dict(args), target
+
+
+def _evaluated_as(
+    bundle: Bundle, tool: str, args: dict[str, object], target: CallTarget
+) -> tuple[str, CallTarget]:
+    """Step 6, for a tool that carries SQL (docs/CONTRACTS.md 6.1): the catalog tool it is
+    evaluated as, and that tool's Cedar action on the same resource. Unreadable SQL, or an
+    equivalent tool the bundle's catalog lacks or that targets something else, is a deny."""
+    try:
+        evaluated = evaluated_tool(tool, args)
+    except UnreadableSqlError as exc:
+        raise DeniedError(deny(exc.reason)) from exc
+    if evaluated == tool:
+        return tool, target
+    spec, own = bundle.catalog.tools.get(evaluated), bundle.catalog.tools[tool]
+    if spec is None or spec.resource_arg != own.resource_arg:
+        raise DeniedError(deny(UnreadableSqlError.reason))
+    action = EntityUid(type=f"{NAMESPACE}::Action", id=evaluated)
+    return evaluated, CallTarget(action=action, resource=target.resource)
 
 
 def _preflight_passes(deps: Deps, call: Call) -> bool:
@@ -283,11 +317,12 @@ def _execute(deps: Deps, draft: Draft, decided: AuditLine, call: Call) -> Reply:
     catalog = call.bundle.catalog
     env, writes = (
         call_environment(catalog, call.tool, call.args),
-        writes_environment(catalog, call.tool),
+        writes_environment(catalog, call.tool) or writes_environment(catalog, call.evaluated_as),
     )
     started = deps.store.update(lambda state: begin_call(state, call.principal, env, writes))
     reply = _call_backend(deps, call)
-    receipt = {"decision": "allow", "receipt_id": draft.receipt_id}
+    evaluated = {"evaluated_as": draft.evaluated_as} if draft.evaluated_as else {}
+    receipt = {"decision": "allow", "receipt_id": draft.receipt_id, **evaluated}
     try:
         deps.audit.append(
             result_line(

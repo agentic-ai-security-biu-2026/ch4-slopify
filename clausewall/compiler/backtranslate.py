@@ -59,8 +59,11 @@ _EVIDENCE = {
 
 _CLAIMS_HEAD = (
     "Unless: every claim the gateway recognises in the post (its channel name and its text) is "
-    "backed by the gateway's own records. A claim is one of the phrases listed below, matched as "
-    "whole words; case, look-alike letters and the punctuation or spacing between words are "
+    "backed by the gateway's own records. The gateway reads plain English only: a post with any "
+    "character other than ASCII, white space or punctuation (a letter of another script, an "
+    "accented letter, an emoji or other symbol) is refused as unreadable, whatever it says. "
+    "A claim is one of the phrases listed below, matched as "
+    "whole words; case and the punctuation or spacing between words are "
     "ignored. The post is read in sentences: a sentence ends at a semicolon, at a line break, and "
     "at a full stop, exclamation or question mark followed by a space or the end of the post (so "
     "a dot inside a version number does not end one). A claim must be backed on every "

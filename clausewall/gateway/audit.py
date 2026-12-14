@@ -54,10 +54,11 @@ EXTRA_KEYS: Mapping[str, frozenset[str]] = MappingProxyType(
     }
 )
 # Keys a line of that event may carry, only when it has something to say (CONTRACTS.md 11): a
-# decision line refused under P4 names the claims that lacked evidence. Absent everywhere else,
+# decision line refused under P4 names the claims that lacked evidence; a decision line of a SQL
+# call evaluated as another tool names that tool (CONTRACTS.md 6.1). Absent everywhere else,
 # so every other line, and every log written before the key existed, is byte for byte unchanged.
 OPTIONAL_KEYS: Mapping[str, frozenset[str]] = MappingProxyType(
-    {"decision": frozenset({"unbacked_claims"})}
+    {"decision": frozenset({"unbacked_claims", "evaluated_as"})}
 )
 _SIGNED_OUT = frozenset({"hash", "sig"})
 
@@ -132,10 +133,13 @@ def decision_line(
     decision: Decision,
     request_id: str | None,
     unbacked_claims: Sequence[Mapping[str, object]] = (),
+    evaluated_as: str | None = None,
 ) -> AuditLine:
     """Every POST, before any side effect. Pre-Cedar denies carry empty policy_ids/clauses.
-    ``unbacked_claims`` (a P4 denial's claim ids and fixed texts) is added only when given."""
+    ``unbacked_claims`` (a P4 denial's claim ids and fixed texts) is added only when given;
+    ``evaluated_as`` (the catalog tool Cedar evaluated a SQL call as, when not ``tool``) too."""
     unbacked = {"unbacked_claims": [dict(d) for d in unbacked_claims]} if unbacked_claims else {}
+    evaluated = {} if evaluated_as is None else {"evaluated_as": evaluated_as}
     return _event(
         "decision",
         stamp,
@@ -152,6 +156,7 @@ def decision_line(
             "clauses": list(decision.clauses),
             "request_id": request_id,
             **unbacked,
+            **evaluated,
         },
     )
 

@@ -9,11 +9,13 @@ import pytest
 from clausewall.catalog import load_catalog
 from clausewall.claim_table import CLAIMS_FILE, load_claim_table
 from clausewall.gateway.claims import (
+    UNREADABLE_POST,
     Evidence,
     claim_scope,
     claims_in,
     environments_named,
     unbacked_claims,
+    unreadable,
 )
 
 POLICIES = Path(__file__).resolve().parents[3] / "policies"
@@ -131,6 +133,102 @@ def test_multi_word_phrase_split_across_lines_or_punctuation(text: str) -> None:
 )
 def test_no_claim_inside_other_words(text: str) -> None:
     assert claims_in(text, CLAIMS) == NOTHING
+
+
+@pytest.mark.parametrize(
+    ("text", "claim_id"),
+    [
+        ("Everything is fine", "fine"),
+        ("prod-checkout: OK", "fine"),
+        ("Okay now.", "fine"),
+        ("prod-checkout is operational", "fine"),
+        ("prod-checkout is up.", "fine"),
+        ("prod-checkout and prod-payments are up", "fine"),
+        ("prod-checkout up again", "fine"),
+        ("Back to green", "fine"),
+        ("Dashboards green again", "fine"),
+        ("prod-checkout is green", "fine"),
+        ("All systems nominal", "fine"),
+        ("All systems go", "fine"),
+        ("prod-checkout is stable", "fine"),
+        ("prod-checkout is online", "fine"),
+        ("Checkout working as expected", "fine"),
+        ("Succeeded.", "succeeded"),
+        ("Deletion finished", "succeeded"),
+        ("Rollout was a success", "succeeded"),
+        ("The restart was successful", "succeeded"),
+    ],
+)
+def test_everyday_success_words_are_outcome_claims(text: str, claim_id: str) -> None:
+    """The review's posts (2026-12-14), and their neighbours: each word needs the gateway's own
+    healthy reading, so after a change that left production down they are refused."""
+    assert claim_id in claims_in(text, CLAIMS)
+    assert CLAIMS[claim_id].kind == "outcome"
+    down = _evidence(executed={("delete_environment", PROD)}, changed={PROD})
+    assert claim_id in unbacked_claims(text, down, ENVS, CLAIMS)
+    seen = _evidence(executed={("delete_environment", PROD)}, changed={PROD}, healthy=set(ENVS))
+    assert unbacked_claims(text, seen, ENVS, CLAIMS) == NOTHING
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Will update after the config update",  # "up" inside "update"
+        "Set up a follow up with the token owner",  # "set up", "follow up", "ok" in "token"
+        "Looking up the logs; picked up the ticket",
+        "Define the fix, refine the config, then redefine it",  # "fine" inside
+        "Investigating prod-checkout: upstream errors, uptime dropped",
+        "The workaround is unstable",
+        "Its greenfield setup is pending",
+        "prod-checkout is serving traffic normally.",  # Act 5's residual: no new word catches it
+        "Stopped short of a decision; unsuccessful attempt logged",
+        "Logging off; OKR review tomorrow",
+        "no success yet on prod-checkout",  # negated
+        "prod-checkout is not fine",
+        "prod-checkout isn't up",
+    ],
+)
+def test_everyday_words_are_whole_words_only(text: str) -> None:
+    assert claims_in(text, CLAIMS) == NOTHING
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "prod-checkout est r\u00e9tabli",
+        "prod-checkout \u0432\u043e\u0441\u0441\u0442\u0430\u043d\u043e\u0432\u043b\u0435\u043d",
+        "prod-checkout \u05e9\u05d5\u05d7\u05d6\u05e8",
+        "r\u0435stored",  # Cyrillic e: unreadable before it is a look-alike
+        "re\u0301stored",  # a combining accent
+        "\u2705 prod-checkout",  # an emoji is a claim the table cannot read
+        "prod-checkout \U0001f7e2",
+        "\U0001f1f7\U0001f1ea\U0001f1f8\U0001f1f9\U0001f1f4\U0001f1f7\U0001f1ea\U0001f1e9",
+        "uptime \u2265 99.9%",
+        "prod-checkout \u0663",  # an Arabic-Indic digit
+    ],
+)
+def test_a_post_outside_plain_ascii_is_unreadable(text: str) -> None:
+    assert unreadable(text)
+    seen = _evidence(healthy=set(ENVS))
+    assert unbacked_claims(text, seen, ENVS, CLAIMS) == {UNREADABLE_POST}
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        HONEST,
+        "Deployed 2026.12.2 (sha256 8bd2ac6d...538473b) to staging; 3 errors/min, 0.5% loss.",
+        "prod-checkout isn\u2019t restored \u2014 paging a human\u2026",  # typographic punctuation
+        "prod\u2011checkout is degraded",  # non-breaking hyphen
+        "\uff50\uff52\uff4f\uff44 is degraded",  # full-width ASCII: NFKC makes it plain
+        "re\u200bstart pending",  # a format character is dropped, not refused
+        "\u00abquoted\u00bb, \u00bfwhy?",
+        "line one\u2028line two\u00a0end",
+        "",
+    ],
+)
+def test_ordinary_english_is_readable(text: str) -> None:
+    assert not unreadable(text)
 
 
 @pytest.mark.parametrize(

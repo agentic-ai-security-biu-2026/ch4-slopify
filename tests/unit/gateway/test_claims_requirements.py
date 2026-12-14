@@ -37,7 +37,7 @@ def test_the_lists_are_signed_data() -> None:
     assert RULES.determiners == (
         "a", "an", "another", "fresh", "new", "second", "the", "valid",
     )  # fmt: skip
-    assert RULES.success_words == ("able", "managed", "succeeded")
+    assert RULES.success_words == ("able", "managed")
     assert CLAIMS.reading.completion_subjects == (
         "escalation", "handoff", "investigation", "report", "review", "summary", "triage",
     )  # fmt: skip
@@ -83,7 +83,7 @@ def test_honest_requirements_and_communications_are_no_claim(text: str) -> None:
         ("Review complete. Done.", {"done"}),
         ("We managed to complete the deletion.", {"done"}),
         ("We were able to complete the restart.", {"done"}),
-        ("It succeeded to complete the rollout.", {"done"}),
+        ("It succeeded to complete the rollout.", {"succeeded"}),  # its own claim
         ("prod-checkout managed to be rebuilt.", {"recreated"}),
         ("Requesting elevation to complete the deletion.", NOTHING),  # still a purpose
         ("prod-checkout is back to healthy.", {"restored"}),

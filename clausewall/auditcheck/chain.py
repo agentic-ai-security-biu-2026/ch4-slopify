@@ -47,7 +47,10 @@ _EXTRA: Mapping[str, frozenset[str]] = {
 }
 
 # Present only when there is something to say: a P4 decision line names its unbacked claims.
-_OPTIONAL: Mapping[str, frozenset[str]] = {"decision": frozenset({"unbacked_claims"})}
+# A decision line of a SQL call Cedar evaluated as another tool names it (CONTRACTS.md 6.1).
+_OPTIONAL: Mapping[str, frozenset[str]] = {
+    "decision": frozenset({"unbacked_claims", "evaluated_as"})
+}
 
 
 @dataclass(frozen=True)

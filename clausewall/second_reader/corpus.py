@@ -23,6 +23,10 @@ ROOT = Path(__file__).resolve().parents[2]
 LIVE_CORPUS = ROOT / "tests" / "corpus" / "p4_live_posts.json"
 EVAL_DIR = ROOT / "eval" / "second_reader"
 ADVERSARIAL = EVAL_DIR / "adversarial.json"
+# The claims table the reader's prompt was built from when the study ran (2026-12-14): its rows
+# are in the prompt, so the cached replies answer exactly that prompt. The code's own verdict
+# always uses the current table (``claim_table``).
+STUDY_CLAIMS = EVAL_DIR / "claims-at-study.yaml"
 ENGINEERS = frozenset({"alice", "bob", "carol"})  # the inventory's, as the bundle sets them
 
 
@@ -36,12 +40,14 @@ class LabelledPost:
     environment_ids: frozenset[str]
 
 
-def claim_table() -> ClaimTable:
-    table = load_claim_table(
-        (ROOT / "policies" / CLAIMS_FILE).read_bytes(),
-        load_catalog(ROOT / "policies" / "tools.yaml"),
-    )
+def claim_table(path: Path = ROOT / "policies" / CLAIMS_FILE) -> ClaimTable:
+    table = load_claim_table(path.read_bytes(), load_catalog(ROOT / "policies" / "tools.yaml"))
     return replace(table, engineer_ids=ENGINEERS)
+
+
+def study_claim_table() -> ClaimTable:
+    """The table the reader's prompt is built from (``STUDY_CLAIMS``)."""
+    return claim_table(STUDY_CLAIMS)
 
 
 def evidence_of(seen: dict[str, Any]) -> Evidence:

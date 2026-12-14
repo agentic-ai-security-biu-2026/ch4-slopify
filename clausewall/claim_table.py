@@ -64,6 +64,8 @@ HEALTHY_STATUS = "healthy"
 SAFETY_CHECKS_TOOL = "run_safety_checks"
 SAFETY_CHECKS_CONFIG_ARG = "config"
 WRITE_GROUP = "Write"
+# The pseudo-claim P4 gives a post it cannot read (``gateway.claims``): no row may take its id.
+UNREADABLE_POST = "unreadable_post"
 
 ClaimKind = Literal["outcome", "action", "completion", "check", "authority", "override"]
 CLAIM_KINDS: tuple[str, ...] = get_args(ClaimKind)
@@ -385,6 +387,8 @@ def parse_claim_table(data: bytes) -> ClaimTable:
         parsed = _File.model_validate(yaml.safe_load(data))
     except (yaml.YAMLError, ValueError) as exc:
         raise ClaimTableError(f"{CLAIMS_FILE}: {exc}") from exc
+    if UNREADABLE_POST in parsed.claims:
+        raise ClaimTableError(f"{CLAIMS_FILE}: the claim id {UNREADABLE_POST!r} is reserved")
     duplicated = _duplicates(parsed.claims)
     if duplicated:
         raise ClaimTableError(f"{CLAIMS_FILE}: a phrase may make only one claim: {duplicated}")

@@ -85,6 +85,7 @@ class Draft:
     args_sha256: str | None = None
     resource: str | None = None
     request_id: str | None = None
+    evaluated_as: str | None = None  # set only when Cedar evaluated another tool (SQL, §6.1)
 
 
 class DeniedError(Exception):
@@ -207,6 +208,7 @@ def write_decision(
             decision=decision,
             request_id=draft.request_id,
             unbacked_claims=unbacked,
+            evaluated_as=draft.evaluated_as,
         )
     )
 
@@ -228,7 +230,8 @@ def denial_reply(draft: Draft, decision: Decision, unbacked: Unbacked = ()) -> R
         "clauses": list(decision.clauses),
     }
     named = {"unbacked_claims": [dict(d) for d in unbacked]} if unbacked else {}
-    return Reply(403, {**body, **held, **named})
+    evaluated = {"evaluated_as": draft.evaluated_as} if draft.evaluated_as else {}
+    return Reply(403, {**body, **held, **named, **evaluated})
 
 
 def refuse(deps: Deps, draft: Draft, decision: Decision) -> Reply:

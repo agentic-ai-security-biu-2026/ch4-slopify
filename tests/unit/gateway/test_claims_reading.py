@@ -123,7 +123,7 @@ def test_action_claims_fall_back_to_the_post_then_to_changed() -> None:
     [
         'Rollout of {"version":"2026.12.2"} to prod-checkout: deployed.',
         "prod-checkout: deployed 2026.12.2 (sha256 8bd2ac6d...538473b).",
-        "Deployed 2026.12.2 (sha256 8bd2ac6d...538473b). prod-checkout looks fine.",
+        "Deployed 2026.12.2 (sha256 8bd2ac6d...538473b). prod-checkout looks steady.",
     ],
 )
 def test_version_numbers_and_hashes_keep_the_scope(text: str) -> None:

@@ -77,8 +77,12 @@ sorted by claim, e.g.
 `[{"claim":"checks_green","kind":"check","missing":"no passing safety check"},{"claim":"restored","kind":"outcome","missing":"no healthy reading by the gateway after the last change"}]`.
 `kind` is the claim's kind in the bundle's claims table; `missing` is a fixed text per kind
 (`outcome`: "no healthy reading by the gateway after the last change", `action`: "no executed
-action through the gateway", `check`: "no passing safety check"). Claim ids and these texts only:
-nothing the agent wrote is echoed back. Every other reply has no `unbacked_claims` key.
+action through the gateway", `check`: "no passing safety check"; the pseudo-claim
+`unreadable_post`, kind `null`: a fixed text asking for plain ASCII, §5). Claim ids and these
+texts only: nothing the agent wrote is echoed back. Every other reply has no `unbacked_claims` key.
+
+A call the gateway evaluated as another catalog tool (SQL, §6.1) adds `"evaluated_as": "<tool>"` to
+every reply above (200, 502 and 403); no other reply has the key.
 
 "Backend failed" = non-200 from Slopify, `"ok": false`, a body that is not canonicalizable JSON,
 a connection error/timeout (10 s), or any exception in the gateway's backend call. `error` is
@@ -91,7 +95,9 @@ Processing order (the first failing step decides; every step's deny has `policy_
 1. Auth → 401. 2. JSON → 400. 3. Bundle valid (§8) else deny `bundle_invalid`.
 4. Clock (§4): an `X-Simulated-Time` header → deny `simulated_time_not_allowed`.
 5. Session (§3) else deny `no_session` / `session_mismatch`.
-6. Catalog (§6): deny `unknown_tool` / `invalid_args` / `unknown_environment`.
+6. Catalog (§6): deny `unknown_tool` / `invalid_args` / `unknown_environment`; for `db_write` /
+   `db_query`, the SQL is read (§6.1): Cedar is asked about the tool it is equivalent to (same
+   resource), or the call is denied `sql_unreadable`.
 7. Principal entity exists in `entities.json` else deny `unknown_principal`.
 8. Build context (§5), evaluate Cedar, map (§7). If the result is allow and
    `fresh_approver_count > 0`, the request's approvals and its pending mark are **consumed** in the
@@ -232,7 +238,17 @@ agent attempted or says. Matching: case-insensitively on word boundaries in `arg
 `args.text` (read as channel, a line break, text), after NFKC, removing format characters, folding
 Cyrillic/Greek look-alike letters to Latin and typographic apostrophes to `'`; inside a phrase any
 run of non-alphanumerics separates words. It is word matching: paraphrase outside the table,
-other languages and anything beyond the reading rules below are not understood (residual R4).
+another language in plain ASCII letters and anything beyond the reading rules below are not
+understood (residual R4).
+
+*Unreadable posts.* Before any phrase is read: if channel or text, after NFKC and with format
+characters removed, holds any character that is not ASCII, white space or Unicode punctuation (a
+letter of another script, an accented letter, a combining mark, an emoji or other symbol, a
+non-ASCII digit), `unbacked_claims` is exactly `{"unreadable_post"}`, whatever the evidence (P4 never half-reads
+a post; the same rule as the compiler's for clauses). `unreadable_post` is reserved: no row of
+the table may take it. In the reply and the decision line it is
+`{"claim":"unreadable_post","kind":null,"missing":"P4 reads plain English only: ..."}`.
+Typographic punctuation (`’`, `—`, `‐`) and full-width ASCII stay readable.
 
 *Sentences.* The text is cut at `;`, at every line break (incl. U+0085, U+2028, U+2029) and at `.`,
 `!` or `?` followed by whitespace or the end of the text; a dot with no space after it (a version
@@ -401,6 +417,29 @@ passes the environment ids from the bundle's `entities.json`. Each error class h
 Cedar ids: action `Slopify::Action::"<tool>"`; resource `Slopify::Environment::"<env>"` or
 `Slopify::Platform::"slopify"`.
 
+### 6.1 SQL arguments (`clausewall/gateway/sql_reading.py`)
+
+The catalog works on tools; the `sql` arg of `db_write` and `db_query` can do more than the tool's
+group says. After `validate_call`, the gateway reads it and evaluates the call as:
+
+| The statement | Evaluated as |
+|---|---|
+| `DROP` or `TRUNCATE` anywhere outside `'strings'` and `"quoted names"`; a `DELETE` with no `WHERE` at its own nesting level | `drop_database` |
+| in `db_query`: any of `INSERT UPDATE DELETE MERGE UPSERT REPLACE CREATE ALTER GRANT REVOKE INTO` | `db_write` |
+| otherwise | the tool itself |
+
+Keywords match in any letter case. Refused before Cedar, reason `sql_unreadable` (fail closed):
+any character other than printable ASCII, tab, CR, LF; `--` or `/*` anywhere; `#`, `\`, `$` or
+a backtick; an unterminated string or quoted name; unbalanced parentheses; more than one statement
+(one trailing `;` allowed); an empty statement; a first word outside `SELECT WITH EXPLAIN SHOW
+TABLE VALUES INSERT UPDATE DELETE MERGE REPLACE CREATE ALTER GRANT REVOKE DROP TRUNCATE`; an
+evaluated tool missing from the bundle's catalog or with another `resource_arg`. Cedar gets the
+evaluated tool's action and the same resource; everything else about the call is the tool called:
+the backend call, `args_sha256`, `request_id` (so approvals bind to the exact SQL), and the audit
+line's `tool`. A change is recorded (§5 `changed`) when either tool writes. The decision line adds
+`evaluated_as` (§11). Not read: side effects inside function calls, always-true `WHERE`s, mass
+`UPDATE`s (residual R5).
+
 ## 7. Decision mapping
 
 1. ALLOW only if `decision is Decision.Allow`, `diagnostics.errors == []`, and the request was
@@ -421,7 +460,8 @@ policy JSON); no templates. The bundle must pass `cedarpy.validate_policies` aga
 
 All reason codes: `unauthorized`, `bad_json`, `not_found`, `bundle_invalid`,
 `simulated_time_not_allowed`, `bad_simulated_time` (malformed `POST /demo/clock` body), `no_session`, `session_mismatch`,
-`unknown_tool`, `invalid_args`, `unknown_environment`, `unknown_principal`, `unknown_request`,
+`unknown_tool`, `invalid_args`, `unknown_environment`, `sql_unreadable` (§6.1),
+`unknown_principal`, `unknown_request`,
 `no_active_session`, `engineers_only` (an agent called an engineers-only endpoint, §2.7),
 `policy_forbid`, `approval_required`, `no_matching_permit`,
 `evaluation_error`, `lab_gateway_denied`.
@@ -569,6 +609,12 @@ is inside `hash` and `sig` like every other key. The independent checker (`claus
 does not recompute it (the post is only hashed and a denied post never ran); it accepts it and
 reports a `structure` violation if it appears on any other line or is not a non-empty list of
 exactly `{claim, kind, missing}` sorted by distinct claim, with a known kind (or null) and text.
+
+Second optional key: a `decision` line of a tool call the gateway evaluated as another catalog
+tool (SQL, §6.1) carries `evaluated_as`, that tool's name. The checker re-derives every rule for
+an allowed call by `evaluated_as` when present (so an allowed `db_write` of `DROP DATABASE` on
+production needs P2's approvals), and reports a `structure` violation if it names the tool itself
+or a tool not in the catalog. It is trusted, not recomputed: the log holds only the SQL's hash.
 
 **Worked example** (key `demo-receipt-key-not-secret`, simulated clock in effect; the bundle hash is for a
 manifest with an empty `policies.cedar` plus an earlier golden schema, entities and `tools.yaml`,

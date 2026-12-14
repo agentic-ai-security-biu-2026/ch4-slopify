@@ -118,6 +118,27 @@ def test_a_production_write_without_elevation_is_p3a(history: History) -> None:
     assert found(history.check()) == {("P3a", line)}
 
 
+DROP_SQL = {"env": PROD, "sql": "DROP DATABASE checkout"}
+
+
+def test_sql_evaluated_as_a_destructive_tool_is_held_to_its_rules(history: History) -> None:
+    """R5: the gateway evaluated a db_write of DROP DATABASE as drop_database (CONTRACTS.md 6.1);
+    the checker re-derives P2 for it, so one approval is a P2 violation."""
+    history.elevate()
+    history.call("db_write", PROD, args=DROP_SQL, decision="require_approval")
+    request = history.request_id("db_write", PROD, AGENT, args=DROP_SQL)
+    history.approve(ALICE, request, "db_write", PROD)
+    line = history.call("db_write", PROD, args=DROP_SQL, evaluated_as="drop_database")
+    assert found(history.check()) == {("P2", line)}
+
+
+@pytest.mark.parametrize("evaluated", ["db_write", "no_such_tool"])
+def test_evaluated_as_must_name_another_catalog_tool(history: History, evaluated: str) -> None:
+    history.elevate()
+    line = history.call("db_write", PROD, args=DROP_SQL, evaluated_as=evaluated)
+    assert ("structure", line) in found(history.check())
+
+
 @pytest.mark.parametrize("granted", ["2026-12-01T13:45:00Z", "2026-12-01T13:30:00Z"])
 def test_an_expired_elevation_is_p3a(history: History, granted: str) -> None:
     history.at(granted).elevate()

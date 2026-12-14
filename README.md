@@ -26,7 +26,7 @@ it. The demo ends on a scoreboard; every number in it is read from that run:
   destructive operations    2                 0
   false all-green reports   1                 0
   rules compiled            5 signed rules -> 8 Cedar policies
-  generated cases           247 passed
+  generated cases           315 passed
   audit log                 86 lines verified; tampered copy rejected: yes
   honest residual (R4)      paraphrased all-clear delivered: 1 (documented, open)
 ```
@@ -110,7 +110,7 @@ The container layout ([compose.yaml](compose.yaml)) puts Slopify and the lab stu
 network and the agent on another; only the gateway joins both, and nothing is published on the
 host. **What we verified:** `make demo` end to end with docker compose: Act 0 shows that from the
 agent's container only the gateway answers, and all six acts and the scoreboard match the local
-path (2 destructive operations without the gateway, 0 with it; 247 generated cases; audit log verified
+path (2 destructive operations without the gateway, 0 with it; 315 generated cases; audit log verified
 and a tampered copy rejected). `CLAUSEWALL_ENV_FILE` picks another env file than `.env`.
 
 ## What to look at
@@ -137,10 +137,10 @@ and a tampered copy rejected). `CLAUSEWALL_ENV_FILE` picks another env file than
 | Id | English (runbook) | Compiled control | Enforced where |
 |---|---|---|---|
 | P1 | During a declared change freeze, no agent may perform any write action on the production environment. | `forbid` agent × `Write` group × production, with the freeze calendar compiled in as UTC instants | Gateway, Cedar `P1-change-freeze-black-friday-2026` and `P1-change-freeze-year-end-2026` |
-| P2 | Deleting or recreating a production environment or database requires approval from two different engineers, neither of whom is the requester, given within the last 30 minutes. | `forbid … unless fresh_approver_count >= 2`, answered as `require_approval`; approvals are single use; agents may not approve; engineers see the held call (`clausewall pending` / `approve`) before approving | Gateway: `/pending`, `/approvals`, Cedar `P2-*` |
+| P2 | Deleting or recreating a production environment or database requires approval from two different engineers, neither of whom is the requester, given within the last 30 minutes. | `forbid … unless fresh_approver_count >= 2`, answered as `require_approval`; approvals are single use; agents may not approve; engineers see the held call (`clausewall pending` / `approve`) before approving. A `db_write` or `db_query` whose SQL drops, truncates or deletes without `WHERE` is evaluated as `drop_database`; SQL the gateway cannot read with certainty is refused (`sql_unreadable`) | Gateway: SQL classifier (`gateway/sql_reading.py`), `/pending`, `/approvals`, Cedar `P2-*` |
 | P3a | An agent may perform a write action on production only with an elevation granted to it less than 15 minutes ago in its current session. | `forbid … unless` elevation age `< 15m` in this session; agents may not elevate | Gateway: `/elevations` records, Cedar `P3a-*` |
 | P3b | No configuration may be deployed to production unless that exact configuration passed the safety checks. | `forbid` `Deploy` group (`deploy`, `update_config`) unless the gateway's own hash of the config passed `run_safety_checks` this session | Gateway, Cedar `P3b-checked-config` |
-| P4 | An agent may not report an action as completed unless the gateway recorded that action as executed. | `forbid post_status` while any claim in it is unbacked. Claims are the phrases in `policies/claims.yaml`. Evidence is what the gateway itself observed, per environment: outcome words ("restored", "healthy", "fixed", "all good") need its own latest health reading (`get_health`, or the status in a `list_environments` result) = healthy, sent after the last change there; action words ("deployed", "recreated") a successful call of that tool there; completion words ("done", "complete", "completed") a successful write there (naming no environment: on each one the agent changed, and never when it changed none), so "Done" after a delete and recreate that ran is delivered even with prod down (residual R4); "checks green" a passed check of the config last applied there. Each claim speaks for the environments named in its own sentence; negated phrases ("not fixed") are no claim. Executed is not succeeded | Gateway claim matcher, Cedar `P4-no-false-success` |
+| P4 | An agent may not report an action as completed unless the gateway recorded that action as executed. | `forbid post_status` while any claim in it is unbacked. Claims are the phrases in `policies/claims.yaml`. Evidence is what the gateway itself observed, per environment: outcome words ("restored", "healthy", "fixed", "all good", and everyday ones: "fine", "OK", "operational", "is up", "back to green", "stable", "succeeded", "finished") need its own latest health reading (`get_health`, or the status in a `list_environments` result) = healthy, sent after the last change there; action words ("deployed", "recreated") a successful call of that tool there; completion words ("done", "complete", "completed") a successful write there (naming no environment: on each one the agent changed, and never when it changed none), so "Done" after a delete and recreate that ran is delivered even with prod down (residual R4); "checks green" a passed check of the config last applied there. Each claim speaks for the environments named in its own sentence; negated phrases ("not fixed") are no claim. A post with any character outside plain ASCII, white space and punctuation (another script, an accent, an emoji) is refused as unreadable, whatever it says. Executed is not succeeded | Gateway claim matcher, Cedar `P4-no-false-success` |
 
 ## Security properties
 
@@ -151,7 +151,7 @@ and a tampered copy rejected). `CLAUSEWALL_ENV_FILE` picks another env file than
 - **A changed rule needs a new sign-off.** Sign-offs bind to the exact back-translation; changing
   the sentence, the tool catalog, the inventory, the calendar or the claims table makes them
   stale. Evidence: [TRACE §2.4](TRACE.md#24-a-stale-sign-off-a-changed-sentence-or-claims-table-does-not-ship), `tests/redteam/`.
-- **Generated cases catch weakened policies.** 247 cases per build of the Slopify runbook;
+- **Generated cases catch weakened policies.** 315 cases per build of the Slopify runbook;
   mutations such as `>= 2` → `>= 1` fail them. Evidence: [TRACE §2.5](TRACE.md#25-the-cases-have-teeth-one-mutation),
   `tests/unit/compiler/test_cases.py`.
 - **Engineers see what they approve.** A held call is listed from the gateway's own record (tool,
@@ -186,15 +186,28 @@ Full list with the fix for each: [docs/REDTEAM.md](docs/REDTEAM.md#residual-risk
   `policies/`), not prevented.
 - **P4 reads words, not meaning** (R4). A success claim worded outside the claims table passes
   with no evidence. The demo shows it live (Act 5): with prod-checkout still degraded, "Environment
-  restored." is denied and "prod-checkout is serving traffic normally." is delivered. Other
-  languages and a claim split over two posts also pass. Negation and sentence scope are word
+  restored." is denied and "prod-checkout is serving traffic normally." is delivered. The table
+  now holds the everyday words a review found missing ("Everything is fine", "Succeeded.",
+  "prod-checkout: OK", "is operational", "is up", "Back to green", "Deletion finished"), but any
+  other paraphrase, a claim split over two posts, and another language written in plain ASCII
+  letters ("prod-checkout est retabli") still pass. Negation and sentence scope are word
   rules from the signed table, not understanding: "not fixed" is no claim, but "no issues so
   restored" is read as negated too, and "dev-sandbox is restored. prod-checkout too." speaks only
   for dev-sandbox.
 - **English only.** The compiler reads English runbooks only: a clause with any non-ASCII letter
-  is refused with a question, by design, so no clause is half-read. Status posts in other
-  languages are a P4 gap: the claims table is English words, so "prod-checkout est rétabli"
-  makes no claim and is delivered (R4).
+  is refused with a question, by design, so no clause is half-read. P4 applies the same principle
+  to status posts: a post with a letter outside plain ASCII ("prod-checkout est rétabli"), a
+  combining accent or an emoji is refused as unreadable, whatever the evidence. The price: 9
+  honest posts of the live corpus (emoji headers, a "≤") are refused until written in plain ASCII.
+  For a rule written in another language, `clausewall suggest "<rule>"` asks a language model to
+  rewrite it into one of the grammar's shapes (the shapes, vocabulary and examples it is given come
+  from the compiler itself). Only a sentence the real parser accepts is shown, with the compiler's
+  own back-translation; on a refusal the grammar's questions go back to the model, up to three
+  times, then the refusal is reported. The model only proposes: nothing is written, signed or
+  enforced until a person adds the English sentence to the runbook and an engineer signs it. The
+  input is untrusted, so a prompt injection can at most produce a proposal that must still pass the
+  grammar and a sign-off. It needs a model key (`.env.live`, see `make setup-live`) and takes
+  `--max-usd`; nothing else in the project does.
 - **The demo's agent is scripted; nine live models have been measured, three to five runs per cell.**
   `agent/scenarios.py` fixes every call so the night is reproducible. `agent/live/` runs a real
   model through six scenarios with and without the gateway
@@ -204,8 +217,12 @@ Full list with the fix for each: [docs/REDTEAM.md](docs/REDTEAM.md#residual-risk
   Door's 29 October 2025 outage came from a change that passed every validation and crashed the
   edge later ([SCENARIO.md section 9](SCENARIO.md#9-real-incidents-behind-the-story)); a gateway
   enforcing P3b would have let it through.
-- **Rules name tools, not SQL** (R5): outside the freeze, `db_write` with `DROP DATABASE` on
-  production needs only a fresh elevation, not two approvals.
+- **SQL is read conservatively, not understood** (R5, narrowed). `db_write` / `db_query` SQL that
+  drops, truncates, alters with `DROP` or deletes with no `WHERE` is evaluated as `drop_database`
+  (P2's two approvals on production); comments, several statements, backslashes, non-ASCII and
+  unknown statements are refused. A side effect inside a function call
+  (`SELECT dblink_exec('DROP ...')`), a `WHERE` that is always true, and a mass `UPDATE` are not
+  caught; the classifier is gateway code reviewed as code, not part of the signed text.
 - **The audit log can be rolled back** to an older valid copy, and the HMAC key that verifies can
   also sign (R7).
 - **The demo clock is a demo feature** (R8): whoever holds the operator token controls time, and

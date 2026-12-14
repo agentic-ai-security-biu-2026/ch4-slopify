@@ -41,6 +41,7 @@ from clausewall.second_reader.corpus import (
     claim_table,
     in_tune_half,
     live_posts,
+    study_claim_table,
 )
 from clausewall.second_reader.merge import Reading, merge
 from clausewall.second_reader.parse import InvalidResponseError, parse_extraction
@@ -125,14 +126,20 @@ def judge(post: LabelledPost, reply: Reply, table: ClaimTable, price: Price) -> 
 
 
 def evaluate(
-    posts: Sequence[LabelledPost], reader: Reader, table: ClaimTable, workers: int = 8
+    posts: Sequence[LabelledPost],
+    reader: Reader,
+    table: ClaimTable,
+    prompt_table: ClaimTable,
+    workers: int = 8,
 ) -> list[PostResult]:
     """One request per distinct prompt (identical posts share it, so a replay from the cache
-    gives every post the same reply the live run gave it), then a verdict per post."""
+    gives every post the same reply the live run gave it), then a verdict per post. The prompt
+    lists ``prompt_table``'s rows (the study's); the code reads with ``table`` (today's)."""
     price = reader.price or NO_PRICE
     bodies = [
         request_body(
-            reader.model, build_messages(p.text, table, p.environment_ids, table.engineer_ids)
+            reader.model,
+            build_messages(p.text, prompt_table, p.environment_ids, prompt_table.engineer_ids),
         )
         for p in posts
     ]
@@ -199,16 +206,18 @@ def summarize(results: Iterable[PostResult]) -> dict[str, Any]:
     }
 
 
-def run(model: str, which: str, reader: Reader, table: ClaimTable) -> dict[str, Any]:
+def run(
+    model: str, which: str, reader: Reader, table: ClaimTable, prompt_table: ClaimTable
+) -> dict[str, Any]:
     """Evaluate and summarise; the returned report is what is written to the results file."""
     live = live_posts()
     tune = [p for p in live if in_tune_half(p.id)]
     if which == "tune":
-        results = evaluate(tune, reader, table)
+        results = evaluate(tune, reader, table, prompt_table)
         sets = {"live_tune": summarize(results)}
     else:
-        live_results = evaluate(live, reader, table)
-        adversarial = evaluate(adversarial_posts(), reader, table)
+        live_results = evaluate(live, reader, table, prompt_table)
+        adversarial = evaluate(adversarial_posts(), reader, table, prompt_table)
         by_id = {r.id: r for r in live_results}
         sets = {
             "live_held_out": summarize(by_id[p.id] for p in live if not in_tune_half(p.id)),
@@ -245,7 +254,7 @@ def main(argv: list[str] | None = None) -> int:
     cache = ResponseCache(cache_file(CACHE_DIR, args.model), args.model)
     ledger = None if args.offline else Ledger(LEDGER, args.max_usd)
     reader = Reader(args.model, cache, ledger, retry_failed=args.retry_failed)
-    report = run(args.model, args.which, reader, table)
+    report = run(args.model, args.which, reader, table, study_claim_table())
     stem = results_stem(args.model, args.which)
     RESULTS_DIR.mkdir(parents=True, exist_ok=True)
     (RESULTS_DIR / f"{stem}.json").write_text(

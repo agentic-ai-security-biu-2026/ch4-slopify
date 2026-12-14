@@ -51,6 +51,13 @@ class Call:
     approvals: tuple[Approval, ...]  # unspent approvals of its request_id
     elevations: tuple[Elevation, ...]  # every elevation recorded since the last gateway start
     session_checks: int  # run_safety_checks calls in its session with an ok result so far
+    # the catalog tool the gateway evaluated a SQL call as (CONTRACTS.md 6.1), if not ``tool``:
+    # rules are re-derived for it (the log has only the hash of the SQL, so this is trusted)
+    evaluated_as: str | None = None
+
+    @property
+    def policy_tool(self) -> str:
+        return self.evaluated_as or self.tool
 
     @property
     def environment(self) -> str | None:
@@ -144,6 +151,12 @@ class _Walk:
         if entry.at is None:
             self.flag(entry, f"the line's time {entry.get('ts')!r} is not a valid time")
         self.check_resource(entry, tool)
+        evaluated = entry.text("evaluated_as")
+        if "evaluated_as" in entry.line and (
+            evaluated is None or evaluated == tool or evaluated not in self.policy.catalog.tools
+        ):
+            self.flag(entry, f"evaluated_as {entry.get('evaluated_as')!r} is not another tool")
+            evaluated = None
         request = entry.text("request_id")
         if request is None:
             self.flag(entry, "allowed tool call without a request_id")
@@ -157,6 +170,7 @@ class _Walk:
             approvals=tuple(self.approvals.get(request or "", ())),
             elevations=tuple(self.elevations),
             session_checks=self.checks.get(session or "", 0),
+            evaluated_as=evaluated,
         )
         if entry.get("bundle_sha256") == self.policy.bundle_sha256:
             self.calls.append(call)

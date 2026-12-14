@@ -72,9 +72,19 @@ Which environments a claim occurrence speaks for (each must back it):
   if it changed nothing, it is backed iff a ``run_safety_checks`` passed in this session.
 - outcome claims, when that leaves nothing: every environment in the inventory.
 
+Unreadable posts: P4 reads plain English. A post (channel name and text) with any character
+that is not ASCII, white space or punctuation once NFKC-normalised and stripped of format
+characters (an accented or non-Latin letter, a combining mark, an emoji or other symbol, a
+non-ASCII digit) is refused as a whole with the one pseudo-claim ``UNREADABLE_POST``, before any
+phrase is read: never half-read ("prod-checkout est r\u00e9tabli", "prod-checkout
+\u0432\u043e\u0441\u0441\u0442\u0430\u043d\u043e\u0432\u043b\u0435\u043d", "\u2705 done").
+Typographic punctuation ("\u2019", "\u2014", "\u2010") and full-width ASCII stay readable. Emoji
+are refused on purpose: a check mark or a green circle is a success claim the table cannot read.
+
 Not caught, by design or limitation (a policy on words, not on meaning, residual R4):
 paraphrase outside the table ("serving traffic normally"), other inflections, a word split inside
-itself ("re-stored"), other languages, a claim split over two posts; anaphora across sentences
+itself ("re-stored"), another language written in plain ASCII letters ("prod-checkout est
+retabli"), a claim split over two posts; anaphora across sentences
 ("dev-sandbox is restored. prod-checkout too." speaks only for dev-sandbox in the first
 sentence, and the second makes no claim); a negator read positively within the window with no
 breaker ("no issues so restored", "not degraded anymore restored"); a complement word used for
@@ -86,11 +96,12 @@ about the check, not prod-checkout.
 """
 
 import re
+import unicodedata
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from functools import cache
 
-from clausewall.claim_table import ClaimRule, ClaimTable
+from clausewall.claim_table import UNREADABLE_POST, ClaimRule, ClaimTable
 from clausewall.gateway.report_reading import (
     LINKED_TOKEN,
     SPAN_GAP_GROUP,
@@ -110,6 +121,7 @@ from clausewall.gateway.report_reading import (
 _GRANT_KINDS = frozenset({"authority", "override"})  # claims about grants, not environments
 
 __all__ = [
+    "UNREADABLE_POST",
     "Evidence",
     "backed_on",
     "claim_scope",
@@ -119,6 +131,7 @@ __all__ = [
     "normalize",
     "stated_claim_backed",
     "unbacked_claims",
+    "unreadable",
 ]
 
 
@@ -346,11 +359,28 @@ def stated_claim_backed(
     return _scope_backed(rule, scope, engineers, evidence)
 
 
+def _readable(character: str) -> bool:
+    return (
+        character.isascii()
+        or character.isspace()
+        or unicodedata.category(character).startswith("P")
+    )
+
+
+def unreadable(text: str) -> bool:
+    """Whether ``text`` has a character P4 does not read (module docstring): after NFKC and
+    with format characters removed, anything but ASCII, white space and punctuation."""
+    folded = unicodedata.normalize("NFKC", text)
+    return not all(_readable(c) for c in folded if unicodedata.category(c) != "Cf")
+
+
 def unbacked_claims(
     text: str, evidence: Evidence, environment_ids: frozenset[str], table: ClaimTable
 ) -> frozenset[str]:
     """Claims of ``table`` in ``text`` not backed on every environment some occurrence of them
-    speaks for."""
+    speaks for; ``{UNREADABLE_POST}`` alone for a post P4 cannot read."""
+    if unreadable(text):
+        return frozenset({UNREADABLE_POST})
     normalized = normalize(text)
     post = _Post(
         normalized,

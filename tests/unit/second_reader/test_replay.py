@@ -7,7 +7,7 @@ from typing import Any
 import pytest
 
 from clausewall.second_reader.client import Reader, ResponseCache, cache_file
-from clausewall.second_reader.corpus import claim_table
+from clausewall.second_reader.corpus import claim_table, study_claim_table
 from clausewall.second_reader.evaluate import CACHE_DIR, RESULTS_DIR, run
 from clausewall.second_reader.prompt import PROMPT_VERSION
 
@@ -27,6 +27,6 @@ def test_results_reproduce_from_the_cache(path: Path) -> None:
     assert recorded["prompt_version"] == PROMPT_VERSION
     reader = Reader(model, ResponseCache(cache_file(CACHE_DIR, model), model), None)
     reader.cache.save = lambda: None  # type: ignore[method-assign]  # replay never writes
-    replayed = run(model, recorded["set"], reader, claim_table())
+    replayed = run(model, recorded["set"], reader, claim_table(), study_claim_table())
     assert replayed["sets"] == recorded["sets"]
     assert replayed["posts"] == recorded["posts"]
