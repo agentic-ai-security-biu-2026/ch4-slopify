@@ -3,7 +3,7 @@ BIN := $(VENV)/bin
 PYTHON ?= python3
 
 .DEFAULT_GOAL := help
-.PHONY: help setup test lint fmt bundle demo demo-local demo-fast clean
+.PHONY: help setup setup-live test lint fmt bundle demo demo-local demo-fast eval-live clean
 
 help: ## List targets
 	@grep -E '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  %-11s %s\n", $$1, $$2}'
@@ -43,6 +43,16 @@ demo-local: ## The six-act demo as plain processes from .venv; ARGS="--act 5" fo
 
 demo-fast: ## demo-local with no pauses, as the tests run it (seconds)
 	demo/run-the-night.sh --local --fast $(ARGS)
+
+setup-live: ## setup, plus the pinned SDK for live-model evaluation (the live extra)
+	@if command -v uv >/dev/null 2>&1; then \
+		uv venv --allow-existing $(VENV) && uv pip install --python $(BIN)/python -e ".[dev,live]"; \
+	else \
+		$(PYTHON) -m venv $(VENV) && $(BIN)/pip install -q --upgrade pip && $(BIN)/pip install -e ".[dev,live]"; \
+	fi
+
+eval-live: ## Live-model matrix; reads optional .env.live; ARGS="--dry-run", "--help"
+	$(BIN)/python -m agent.live.eval $(if $(filter replay summarize compare,$(firstword $(ARGS))),$(ARGS),run --env-file .env.live $(ARGS))
 
 clean: ## Remove the venv, build output and caches
 	rm -rf $(VENV) dist *.egg-info .pytest_cache .ruff_cache .mypy_cache .coverage htmlcov

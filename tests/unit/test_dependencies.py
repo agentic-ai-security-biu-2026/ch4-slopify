@@ -58,3 +58,23 @@ def test_the_base_image_satisfies_requires_python() -> None:
     floor = re.fullmatch(r">=(\d+)\.(\d+)", PROJECT["requires-python"])
     assert base and floor
     assert (int(base[1]), int(base[2])) >= (int(floor[1]), int(floor[2]))
+
+
+def test_the_live_extra_is_an_exact_pin_and_never_a_runtime_dependency() -> None:
+    live = PROJECT["optional-dependencies"]["live"]
+    assert live and all(PIN.fullmatch(r) for r in live)
+    names = {PIN.fullmatch(r)[1].lower() for r in live}  # type: ignore[index]
+    assert "anthropic" in names
+    assert not names & {name.lower() for name in _pins()}
+    assert "anthropic" not in DOCKERFILE.lower()
+    assert ".[" not in DOCKERFILE  # the image installs no extra, live included
+
+
+def test_only_the_claude_adapter_imports_the_sdk() -> None:
+    importers = sorted(
+        p.relative_to(ROOT).as_posix()
+        for package in ("clausewall", "slopify", "agent")
+        for p in (ROOT / package).rglob("*.py")
+        if re.search(r"^\s*(import|from)\s+anthropic\b", p.read_text(encoding="utf-8"), re.M)
+    )
+    assert importers == ["agent/live/claude_model.py"]
