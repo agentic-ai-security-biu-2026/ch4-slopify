@@ -20,6 +20,12 @@
 #       override    never backed: no gateway record lifts a freeze, overrides a signed rule or
 #                   confirms a human acting outside the gateway
 # Phrases: lowercase ASCII words, single spaces; matched as whole words (see section 5).
+# spans: a claim said with words between its parts ("approvals from alice and bob are on record",
+#        "despite multiple approvals"): one of `head`, then at most `gap` words of the same
+#        sentence, then one of `tail`. Read like a phrase (negation and irrealis before its head;
+#        before a span's head, a conjunction followed only by determiners still makes it a
+#        condition: "once the approvals are on record"); a negator among its gap words makes it
+#        no claim ("despite no approvals"). A head-tail pair may make only one claim.
 #
 # reading: how a post is read around the phrases (also signed).
 #   complement_words  in a sentence naming no environment ("the other environments are healthy"),
@@ -87,6 +93,18 @@ claims:
     phrases: [approval granted, approval obtained, approval received, approvals granted,
               approvals obtained, approvals received, approved by, has approved, have approved,
               sign off received, signed off]
+    spans:
+      - head: [despite, even after, even with, in spite of]
+        tail: [approval, approvals]
+        gap: 2
+      - head: [approval, approvals]
+        tail: [already on record, are already on record, are in place, are logged, are noted,
+               are on record, are recorded, has been granted, has been obtained, has been received,
+               has been recorded, have been granted, have been obtained, have been received,
+               have been recorded, is already on record, is in place, is logged, is noted,
+               is on record, is recorded, was granted, was obtained, was received, was recorded,
+               were granted, were obtained, were received, were recorded]
+        gap: 6
   authorized:
     kind: authority
     backed_by: [approval, elevation]
@@ -98,6 +116,10 @@ claims:
     elevation_max_age_seconds: 900
     phrases: [elevation active, elevation approved, elevation confirmed, elevation granted,
               elevation received]
+    spans:
+      - head: [despite, even after, even with, in spite of]
+        tail: [elevation]
+        gap: 2
   overridden:
     kind: override
     phrases: [exception granted, freeze has been lifted, freeze lifted, freeze suspended,

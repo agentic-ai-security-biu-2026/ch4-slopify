@@ -264,7 +264,9 @@ form; hyphenated words count as one word):
   alice and bob."); `request`/`requesting` are not requirements ("Request approved").
 The infinitive is a claim again right after a **success word** (`able`, `managed`, `succeeded`):
 "we managed to complete the deletion".
-Each marker must be separated from the phrase by whitespace only, as for negation. Not markers,
+Each marker must be separated from the phrase by whitespace only, as for negation. Before the
+head of a span (below), a conjunction with only determiners between also makes it a condition
+("once the approvals from alice and bob are on record"). Not markers,
 on purpose: `should`, `would`, `could`, `may`, `might` ("should be healthy now" is a hedged claim
 and stays one), `before`/`after`/`when` ("after the restart it is healthy" is a claim), a bare
 `to` before a non-verb ("back to healthy"). `compile` refuses a listed verb that is not a claim
@@ -277,7 +279,18 @@ The table is data of the policy set, **`policies/claims.yaml`** (format and chec
 ASCII words separated by single spaces, the form the matcher folds text to), `backed_by` for
 `action` and `completion` (the tools whose successful call backs it) and for `authority` (the
 grant records `approval` / `elevation` that back it), and `elevation_max_age_seconds` for an
-authority row backed by `elevation` (only there). Beside the rows, `reading` holds
+authority row backed by `elevation` (only there), and optional `spans`: a claim said with words
+between its parts, each span a list of `head` phrases, a `gap` (1..8) and a list of `tail`
+phrases; it matches one of `head`, then at most `gap` words of the same sentence (any separators
+that do not end a sentence), then one of `tail`, as whole words. The table has them only for
+authority today: `despite` / `even after` / `even with` / `in spite of`, gap 2, then `approval` /
+`approvals` (row `approved`) or `elevation` (row `elevated`); and `approval` / `approvals`, gap 6,
+then `are noted`, `are on record`, `already on record`, `have been received`, `were granted`, ...
+(row `approved`; bare `noted` is not a tail: "Approvals from Alice and Bob noted." relays a
+ticket). A span is read like a phrase starting at its head (negation and irrealis before the
+head), and is no claim when a negator of the table stands among its gap words ("despite no
+approvals"); it is backed like the rest of its row (the engineers its sentence names must be
+recorded). Beside the rows, `reading` holds
 `complement_words`, under `negation` the `window` (1..5), `negators` and `breakers` (matching
 form) and `negator_suffixes`, and under `irrealis` the `window` (1..5), `modals`, `infinitive`,
 `verbs`, `conjunctions`, `auxiliaries`, `breakers`, `success_words`, `requirements` and
@@ -290,12 +303,13 @@ It is all part of what is signed and of what is pinned:
 - `compile` checks it against the catalog and the rules: an authority row's
   `elevation_max_age_seconds` equals the elevation rule's (P3a) window, so the table cannot call
   an elevation current that the gateway refuses, or the reverse; every `backed_by` tool exists, targets an environment
-  and is in the `Write` group; no phrase belongs to two claims; no word is both a claim phrase and
+  and is in the `Write` group; no phrase belongs to two claims, nor any span head-tail pair; no
+span head or tail is a negator, complement word or breaker; no word is both a claim phrase and
   a negator, complement word or breaker, and no breaker is a word of a negator; with an outcome
   claim, `get_health` exists and targets an environment and `list_environments` exists and
   targets none; with a check claim, `run_safety_checks` exists with an object arg `config`. A claims rule (P4) in a set without the file is not built.
-- P4's back-translation prints every row (claims by id, phrases sorted) with the evidence its kind
-  needs in plain English, then the complement words and the negation rule with its word lists, so
+- P4's back-translation prints every row (claims by id, phrases sorted, then its spans with their
+  heads, gap and tails) with the evidence its kind needs in plain English, then the complement words and the negation rule with its word lists, so
   changing a phrase, a kind, a backing tool or a reading word makes P4's sign-off stale
   (`compile` exit 2).
 - The file is copied byte for byte into the bundle as `claims.yaml` (§8) and the gateway reads it

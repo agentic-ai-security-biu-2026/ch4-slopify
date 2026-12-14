@@ -242,3 +242,19 @@ def test_a_claims_rule_without_a_table_is_an_error() -> None:
 
 def test_other_rules_ignore_the_table() -> None:
     assert back_translate(rule("P3b"), CATALOG, INVENTORY, CALENDARS) == text("P3b")
+
+
+def test_every_span_is_printed() -> None:
+    rendered = text("P4")
+    spans = [(cid, span) for cid, claim in CLAIMS.items() for span in claim.spans]
+    assert spans
+    for _, span in spans:
+        heads = ", ".join(f'"{word}"' for word in span.head)
+        tails = ", ".join(f'"{word}"' for word in span.tail)
+        assert f"one of {heads}, then at most {span.gap} words of the same sentence" in rendered
+        assert f"then one of {tails}" in rendered
+
+
+def test_a_changed_span_makes_p4_stale() -> None:
+    table = _table("gap: 2", "gap: 3")
+    assert back_translate(rule("P4"), CATALOG, INVENTORY, CALENDARS, table) != text("P4")

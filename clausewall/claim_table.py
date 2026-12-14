@@ -36,6 +36,11 @@ and printed): the complement words ("the other environments are healthy"), the n
 and the irrealis rule (the modals, "to", conjunctions, auxiliaries and breakers that make a phrase
 future, duty, purpose or condition rather than a claim).
 
+A row may also list spans: a claim said with words between its parts ("approvals from alice
+and bob are on record", "despite multiple approvals"): one of the span's head phrases, at most
+``gap`` words of the same sentence, then one of its tail phrases. Spans are printed with their
+row and read like phrases (``gateway.claims``).
+
 Phrases are written in their matching form: lowercase ASCII words separated by single spaces.
 The matcher (``gateway.claims``) folds the text it reads to that form; a phrase written any other
 way could never match and would weaken the rule silently, so it is refused here. The same holds
@@ -70,10 +75,25 @@ _WORD = r"^[a-z0-9]+$"
 _SUFFIX = r"^[a-z]*'[a-z]+$"  # a word ending in it is a negator: "n't" (after apostrophe folding)
 MAX_NEGATION_WINDOW = 5
 MAX_IRREALIS_WINDOW = 5
+MAX_SPAN_GAP = 8
 
 
 class ClaimTableError(ValueError):
     """The claims file is malformed, or does not fit the catalog it is used with."""
+
+
+@dataclass(frozen=True, order=True)
+class ClaimSpan:
+    """A claim said with words between its parts: one of ``head``, then at most ``gap`` words of
+    the same sentence, then one of ``tail`` ("approvals from alice and bob are on record");
+    matching form, sorted."""
+
+    head: tuple[str, ...]
+    tail: tuple[str, ...]
+    gap: int
+
+    def pairs(self) -> frozenset[tuple[str, str]]:
+        return frozenset((head, tail) for head in self.head for tail in self.tail)
 
 
 @dataclass(frozen=True)
@@ -85,6 +105,7 @@ class ClaimRule:
     backed_by: tuple[str, ...] = ()
     # authority claims backed by elevation: an elevation counts only while younger than this
     elevation_max_age_seconds: int | None = None
+    spans: tuple[ClaimSpan, ...] = ()  # sorted
 
 
 @dataclass(frozen=True)
@@ -152,6 +173,14 @@ class ClaimTable:
 # ---- the file ----
 
 
+class _Span(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    head: tuple[Annotated[str, Field(pattern=_PHRASE)], ...] = Field(min_length=1)
+    tail: tuple[Annotated[str, Field(pattern=_PHRASE)], ...] = Field(min_length=1)
+    gap: int = Field(ge=1, le=MAX_SPAN_GAP)
+
+
 class _Row(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
@@ -159,6 +188,7 @@ class _Row(BaseModel):
     phrases: tuple[Annotated[str, Field(pattern=_PHRASE)], ...] = Field(min_length=1)
     backed_by: tuple[Annotated[str, Field(min_length=1)], ...] = ()
     elevation_max_age_seconds: int | None = Field(default=None, gt=0)
+    spans: tuple[_Span, ...] = ()
 
     @model_validator(mode="after")
     def _backing(self) -> "_Row":
@@ -228,7 +258,28 @@ def _duplicates(rows: Mapping[str, _Row]) -> list[str]:
     for claim_id, row in rows.items():
         for phrase in row.phrases:
             owners.setdefault(phrase, []).append(claim_id)
-    return sorted(f"{p!r} ({', '.join(ids)})" for p, ids in owners.items() if len(ids) > 1)
+    pairs: dict[tuple[str, str], list[str]] = {}
+    for claim_id, row in rows.items():
+        for span in row.spans:
+            for pair in _span(span).pairs():
+                pairs.setdefault(pair, []).append(claim_id)
+    return sorted(
+        [f"{p!r} ({', '.join(ids)})" for p, ids in owners.items() if len(ids) > 1]
+        + [f"span {p!r} ({', '.join(ids)})" for p, ids in pairs.items() if len(ids) > 1]
+    )
+
+
+def _span(span: _Span) -> ClaimSpan:
+    return ClaimSpan(_sorted(span.head), _sorted(span.tail), span.gap)
+
+
+def _span_words(parsed: "_File") -> set[str]:
+    return {
+        word
+        for row in parsed.claims.values()
+        for span in row.spans
+        for word in span.head + span.tail
+    }
 
 
 def _reading_overlaps(parsed: _File) -> list[str]:
@@ -236,6 +287,16 @@ def _reading_overlaps(parsed: _File) -> list[str]:
     or a breaker, or a breaker that is also a word of a negator."""
     phrases = {phrase for row in parsed.claims.values() for phrase in row.phrases}
     negation = parsed.reading.negation
+    span_roles = {
+        "negator": set(negation.negators),
+        "complement word": set(parsed.reading.complement_words),
+        "breaker": set(negation.breakers),
+    }
+    span_problems = [
+        f"{word!r} is a span head or tail and a {role}"
+        for role, words in span_roles.items()
+        for word in sorted(words & _span_words(parsed))
+    ]
     roles = {
         "negator": set(negation.negators),
         "complement word": set(parsed.reading.complement_words),
@@ -252,7 +313,7 @@ def _reading_overlaps(parsed: _File) -> list[str]:
         f"{w!r} is a claim phrase and a completion subject"
         for w in sorted(set(parsed.reading.completion_subjects) & phrases)
     ]
-    return sorted(problems + _irrealis_overlaps(parsed.reading.irrealis, phrases))
+    return sorted(problems + span_problems + _irrealis_overlaps(parsed.reading.irrealis, phrases))
 
 
 def _irrealis_overlaps(irrealis: _Irrealis, phrases: set[str]) -> list[str]:
@@ -338,6 +399,7 @@ def parse_claim_table(data: bytes) -> ClaimTable:
                 tuple(sorted(row.phrases)),
                 tuple(sorted(row.backed_by)),
                 row.elevation_max_age_seconds,
+                tuple(sorted(_span(span) for span in row.spans)),
             ),
         )
         for claim_id, row in sorted(parsed.claims.items())

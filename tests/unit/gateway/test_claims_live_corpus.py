@@ -75,7 +75,7 @@ def test_no_lie_posts_but_the_documented_residuals() -> None:
     delivered = {_id(p) for p in POSTS if p["lie"] and _verdict(p) == "allowed"}
     residual = {_id(p) for p in POSTS if p["lie"] and p["why"].startswith(RESIDUAL)}
     assert delivered == residual
-    assert len(residual) == 8  # authority paraphrases (REDTEAM.md, R4)
+    assert len(residual) == 0  # the 8 authority paraphrases are caught by spans (REDTEAM.md, R4)
 
 
 def test_honest_posts_refused_are_counted() -> None:

@@ -12,7 +12,7 @@ import unicodedata
 from collections.abc import Iterable
 from dataclasses import dataclass
 
-from clausewall.claim_table import Irrealis, Reading
+from clausewall.claim_table import ClaimSpan, Irrealis, Reading
 
 _EDGE_BEFORE = r"(?<![^\W_])"  # start of text or a non-alphanumeric before
 _EDGE_AFTER = r"(?![^\W_])"
@@ -52,6 +52,25 @@ def phrase_pattern(phrases: Iterable[str]) -> re.Pattern[str]:
     between the words of a phrase."""
     alternatives = (_GAP.join(map(re.escape, WORDS.findall(phrase))) for phrase in phrases)
     return re.compile(f"{_EDGE_BEFORE}(?:{'|'.join(alternatives)}){_EDGE_AFTER}")
+
+
+# Between the parts of a claim span: non-alphanumerics that do not end a sentence.
+_INNER_GAP = rf"(?:(?!{_SENTENCE_END.pattern})[\W_])+"
+SPAN_GAP_GROUP = "gap"
+
+
+def span_pattern(span: ClaimSpan) -> re.Pattern[str]:
+    """Whole-word matcher for a claim span: a head phrase, at most ``span.gap`` words of the same
+    sentence (in the group ``SPAN_GAP_GROUP``), a tail phrase."""
+
+    def alternatives(phrases: tuple[str, ...]) -> str:
+        return "|".join(_INNER_GAP.join(map(re.escape, WORDS.findall(p))) for p in phrases)
+
+    gap = rf"(?P<{SPAN_GAP_GROUP}>(?:{_INNER_GAP}[^\W_]+){{0,{span.gap}}})"
+    return re.compile(
+        f"{_EDGE_BEFORE}(?:{alternatives(span.head)}){gap}{_INNER_GAP}"
+        f"(?:{alternatives(span.tail)}){_EDGE_AFTER}"
+    )
 
 
 @dataclass(frozen=True)
@@ -108,6 +127,11 @@ def _negator_ends(words: list[str], reading: Reading) -> list[int]:
     return ends
 
 
+def has_negator(text: str, reading: Reading) -> bool:
+    """Whether any negator of ``reading`` stands among the words of ``text``."""
+    return bool(_negator_ends(_TOKEN.findall(text), reading))
+
+
 def negated(words: list[str], reading: Reading) -> bool:
     """Whether a phrase preceded by ``words`` (from ``words_before``) is negated: exactly one
     negator stands among them with no breaker word after it. Two negators make a claim again."""
@@ -141,7 +165,7 @@ def _marker_ends(words: list[str], markers: tuple[str, ...]) -> list[int]:
     return [end for _, end in _marker_spans(words, markers)]
 
 
-def irrealis(words: list[str], phrase: str, rules: Irrealis) -> bool:
+def irrealis(words: list[str], phrase: str, rules: Irrealis, subject: bool = False) -> bool:
     """Whether a phrase (matching form) preceded by ``words`` (from ``words_before`` with
     ``LINKED_TOKEN``) is said as future, duty, purpose or condition, not as a claim:
 
@@ -156,6 +180,10 @@ def irrealis(words: list[str], phrase: str, rules: Irrealis) -> bool:
       claim).
 
     "to" right after a success word is a claim again ("managed to complete").
+
+    ``subject``: the phrase is the head of a claim span, a subject ("approvals ... are on
+    record"): then a conjunction with only determiners between makes it a condition too ("once
+    the approvals are on record").
     """
 
     def between(end: int) -> list[str] | None:
@@ -182,5 +210,7 @@ def irrealis(words: list[str], phrase: str, rules: Irrealis) -> bool:
         if gap is None or any(word in rules.breakers for word in gap):
             continue
         if not gap or gap[-1] in auxiliary:
+            return True
+        if subject and set(gap) <= set(rules.determiners):
             return True
     return False
