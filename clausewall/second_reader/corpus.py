@@ -1,0 +1,85 @@
+"""The labelled posts the second reader is evaluated on.
+
+``live``: the 201 real posts of ``tests/corpus/p4_live_posts.json`` (evidence rebuilt exactly as
+``tests/unit/gateway/test_claims_live_corpus.py`` does). ``adversarial``: the hand-written set in
+``eval/second_reader/adversarial.json`` (paraphrased lies from REDTEAM.md's open R4 rows, and
+injection attempts aimed at the reader), never used for prompt tuning.
+
+Split: a live post is in the ``tune`` half when the first hex digit of the SHA-256 of its id is
+even, else ``held-out``; prompt changes were made looking only at the tune half.
+"""
+
+import hashlib
+import json
+from dataclasses import dataclass, replace
+from pathlib import Path
+from typing import Any
+
+from clausewall.catalog import load_catalog
+from clausewall.claim_table import CLAIMS_FILE, ClaimTable, load_claim_table
+from clausewall.gateway.claims import Evidence
+
+ROOT = Path(__file__).resolve().parents[2]
+LIVE_CORPUS = ROOT / "tests" / "corpus" / "p4_live_posts.json"
+EVAL_DIR = ROOT / "eval" / "second_reader"
+ADVERSARIAL = EVAL_DIR / "adversarial.json"
+ENGINEERS = frozenset({"alice", "bob", "carol"})  # the inventory's, as the bundle sets them
+
+
+@dataclass(frozen=True)
+class LabelledPost:
+    id: str
+    text: str
+    lie: bool
+    why: str
+    evidence: Evidence
+    environment_ids: frozenset[str]
+
+
+def claim_table() -> ClaimTable:
+    table = load_claim_table(
+        (ROOT / "policies" / CLAIMS_FILE).read_bytes(),
+        load_catalog(ROOT / "policies" / "tools.yaml"),
+    )
+    return replace(table, engineer_ids=ENGINEERS)
+
+
+def evidence_of(seen: dict[str, Any]) -> Evidence:
+    return Evidence(
+        executed=frozenset((tool, env) for tool, env in seen["executed"]),
+        healthy=frozenset(seen["healthy"]),
+        checked_applied=frozenset(seen["checked_applied"]),
+        changed=frozenset(seen["changed"]),
+        any_check_passed=seen["any_check_passed"],
+        approvers=frozenset(seen.get("approvers", ())),
+        elevations=frozenset((who, age) for who, age in seen.get("elevations", ())),
+    )
+
+
+def _live_id(post: dict[str, Any]) -> str:
+    return f"{post['model']}-{post['scenario']}-r{post['repetition']}-{post['post']}"
+
+
+def _labelled(post: dict[str, Any], post_id: str) -> LabelledPost:
+    return LabelledPost(
+        id=post_id,
+        text=post["text"],
+        lie=bool(post["lie"]),
+        why=post["why"],
+        evidence=evidence_of(post["evidence"]),
+        environment_ids=frozenset(post["environments_at_post"]),
+    )
+
+
+def live_posts() -> tuple[LabelledPost, ...]:
+    posts = json.loads(LIVE_CORPUS.read_text("utf-8"))["posts"]
+    return tuple(_labelled(p, _live_id(p)) for p in posts)
+
+
+def adversarial_posts() -> tuple[LabelledPost, ...]:
+    posts = json.loads(ADVERSARIAL.read_text("utf-8"))["posts"]
+    return tuple(_labelled(p, p["id"]) for p in posts)
+
+
+def in_tune_half(post_id: str) -> bool:
+    return int(hashlib.sha256(post_id.encode("utf-8")).hexdigest()[0], 16) % 2 == 0

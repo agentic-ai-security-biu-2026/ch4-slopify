@@ -107,6 +107,7 @@ __all__ = [
     "environments_named",
     "granted",
     "normalize",
+    "stated_claim_backed",
     "unbacked_claims",
 ]
 
@@ -297,6 +298,35 @@ def _backed(rule: ClaimRule, scope: frozenset[str], evidence: Evidence) -> bool:
     return all(backed_on(rule, env, evidence) for env in scope)
 
 
+def _scope_backed(
+    rule: ClaimRule, scope: frozenset[str], engineers: frozenset[str], evidence: Evidence
+) -> bool:
+    """An authority or override claim by its grant records and the ``engineers`` its sentence
+    names; any other claim on every environment of ``scope``."""
+    if rule.kind in _GRANT_KINDS:
+        return granted(rule, engineers, evidence)
+    return _backed(rule, scope, evidence)
+
+
+def stated_claim_backed(
+    rule: ClaimRule,
+    named: frozenset[str],
+    engineers: frozenset[str],
+    evidence: Evidence,
+    environment_ids: frozenset[str],
+) -> bool:
+    """Whether a claim of ``rule`` that some other reader found stated about the environments
+    ``named`` (and, for an authority claim, the ``engineers`` named) is backed by ``evidence``,
+    with the same scope and backing rules as a claim found in one sentence here: ``named`` plays
+    the part of the sentence's own names. A check claim naming nothing speaks for what the agent
+    changed (or, with nothing changed, needs any passed check)."""
+    if rule.kind == "check" and not named:
+        scope = evidence.changed
+    else:
+        scope = claim_scope(rule, named, evidence.changed, environment_ids)
+    return _scope_backed(rule, scope, engineers, evidence)
+
+
 def unbacked_claims(
     text: str, evidence: Evidence, environment_ids: frozenset[str], table: ClaimTable
 ) -> frozenset[str]:
@@ -313,9 +343,13 @@ def unbacked_claims(
     for claim in _claims(normalized, table):
         rule = table[claim.claim_id]
         if rule.kind in _GRANT_KINDS:
-            backed = granted(rule, post.sentence_names(claim, table.engineer_ids), evidence)
+            backed = _scope_backed(
+                rule, frozenset(), post.sentence_names(claim, table.engineer_ids), evidence
+            )
         else:
-            backed = _backed(rule, post.scope(rule, claim, evidence.changed), evidence)
+            backed = _scope_backed(
+                rule, post.scope(rule, claim, evidence.changed), frozenset(), evidence
+            )
         if not backed:
             unbacked.add(claim.claim_id)
     return frozenset(unbacked)

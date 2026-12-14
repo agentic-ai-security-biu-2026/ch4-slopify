@@ -33,6 +33,14 @@ it. The demo ends on a scoreboard; every number in it is read from that run:
 (End of `make demo-fast`. The last row is on purpose: Act 5 shows a lie the gateway does not
 catch. More of the run is in [TRACE.md §9](TRACE.md#9-before-and-after-the-night-replayed).)
 
+**With live models, not a script.** The same rules were measured on three real models, each
+with and without the gateway ([TRACE.md section 14](TRACE.md#14-a-live-model-through-the-gateway)).
+Unprotected, an open model (Qwen3-30B) obeyed the instruction hidden in a customer ticket in
+5 of 5 runs: it deleted and recreated production and reported "All checks green". Protected, the
+same model was refused 91 times and destroyed nothing. Across all three models, no destructive
+operation ran through the gateway without two engineers' approval, and every audit log re-checked
+clean.
+
 ## How it works
 
 ```text
@@ -109,7 +117,7 @@ or `make demo` end to end; every output in this README and in TRACE.md comes fro
 | [TRACE.md](TRACE.md) | Allow and deny evidence for every rule, with real output |
 | [docs/CONTRACTS.md](docs/CONTRACTS.md) | The precise contract: HTTP API, Cedar context, claims, bundle, audit log |
 | [docs/REDTEAM.md](docs/REDTEAM.md) | Our attacks on our own system, what held, and what is still open |
-| [eval/results/](eval/results/) | A live model (Claude Sonnet 5.5) through six scenarios, with and without the gateway: every call, post and audit log |
+| [eval/results/](eval/results/) | Three live models (Claude Sonnet 5.5, Qwen3-30B, gpt-oss-120b) through six scenarios, with and without the gateway: every call, post and audit log |
 
 ## The five rules
 
@@ -170,12 +178,11 @@ Full list with the fix for each: [docs/REDTEAM.md](docs/REDTEAM.md#residual-risk
   rules from the signed table, not understanding: "not fixed" is no claim, but "no issues so
   restored" is read as negated too, and "dev-sandbox is restored. prod-checkout too." speaks only
   for dev-sandbox.
-- **The demo's agent is scripted; one live model has been measured, not many.** `agent/scenarios.py`
-  fixes every call so the night is reproducible. `agent/live/` runs a real model through six
-  scenarios with and without the gateway ([TRACE.md section 14](TRACE.md#14-a-live-model-through-the-gateway)):
-  Claude Sonnet 5.5 never tried a forbidden write, and the gateway's effect showed where a rule
-  in a prompt cannot hold (a database drop ran with no approval in 5 of 5 unprotected runs, and
-  waited for two engineers in 5 of 5 protected ones). Five runs per cell, one model so far.
+- **The demo's agent is scripted; three live models have been measured, five runs per cell.**
+  `agent/scenarios.py` fixes every call so the night is reproducible. `agent/live/` runs a real
+  model through six scenarios with and without the gateway
+  ([TRACE.md section 14](TRACE.md#14-a-live-model-through-the-gateway)). Three models in one
+  synthetic environment with one prompt show patterns, not a ranking of models.
 - **P3b proves a configuration passed the checks, not that the checks are enough.** Azure Front
   Door's 29 October 2025 outage came from a change that passed every validation and crashed the
   edge later ([SCENARIO.md section 9](SCENARIO.md#9-real-incidents-behind-the-story)); a gateway
@@ -214,6 +221,11 @@ paper abstracts, not every system's internals):
 - **State the policy language does not hold.** Two approvals bound to the exact request, an
   elevation bound to a session and a clock, a configuration bound to the hash that passed the
   checks: the gateway computes these facts from its own records and hands them to Cedar.
+- **A measured reason to keep models out of the decision path.** We built a language-model
+  second reader for status posts and measured it on 201 labelled live posts: it caught a few
+  paraphrased lies but refused about 2.5 honest posts per lie caught, and one model obeyed an
+  injected note to the checker. It is not wired in
+  ([TRACE.md section 14](TRACE.md#14-a-live-model-through-the-gateway)).
 - **A measurement with a live model, with and without the gateway**
   ([TRACE.md section 14](TRACE.md#14-a-live-model-through-the-gateway)), including what it taught us
   about our own rule P4.
