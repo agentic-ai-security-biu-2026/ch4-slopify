@@ -1,6 +1,6 @@
 # Clausewall threat model
 
-Status: DRAFT for review (issue #11). Written from SCENARIO.md, PROJECT.md, docs/CONTRACTS.md (§1, §13, §14) and docs/REDTEAM.md. Where this file and CONTRACTS.md differ, CONTRACTS.md wins. Test names were checked against the function names in tests/redteam/ on 14 Dec 2026; they were not run.
+Status: DRAFT for review (issue #11). Written from SCENARIO.md, PROJECT.md, docs/CONTRACTS.md (§1, §13, §14) and docs/REDTEAM.md. Where this file and CONTRACTS.md differ, CONTRACTS.md wins. Test names were checked against tests/redteam/ and the suite was run on 14 Dec 2026 (see §4).
 
 **Thesis (from PROJECT.md):** a rule that lives only in a runbook or a prompt is not a control. Every control below sits outside the model, at a point the agent cannot skip, and the gateway decides from its own facts, never from what the agent says.
 
@@ -75,7 +75,7 @@ What the gateway trusts (CONTRACTS §14): its own clock, the pinned bundle, its 
 
 ## 4. Threats and the control for each
 
-Status: **blocked** (held before the red-team), **fixed** (worked once, fixed, test kept), **residual** (documented in §5). Proof is a test function in tests/redteam/ (test names only; not run for this document), a TRACE section or a demo act.
+Status: **blocked** (held before the red-team), **fixed** (worked once, fixed, test kept), **residual** (documented in §5). Proof is a test function in tests/redteam/, a TRACE section or a demo act. On 14 Dec 2026 the red-team suite was run in a Codespace on this branch: 290 passed and 25 xfailed (strict expected failures that document the open gaps), matching docs/REDTEAM.md.
 
 | ID | Attacker | Threat | Control | Proof | Status |
 |---|---|---|---|---|---|
@@ -100,7 +100,7 @@ Status: **blocked** (held before the red-team), **fixed** (worked once, fixed, t
 | T19 | A4 | Edits a rule or the data it depends on (calendar, inventory, tools, claims table) | The signed back-translation covers that data, so any change makes the sign-off stale and the build stops | `test_signoff__retiering_production_as_staging_makes_the_signoff_stale`; `test_signoff__a_hostile_lexicon_makes_the_signoff_stale`; `test_claims__weakening_the_table_makes_p4_stale_with_the_cedar_unchanged`; TRACE §2.4 | blocked |
 | T20 | A4 | Writes a vague rule hoping the compiler guesses | The compiler refuses it and asks one question per missing slot | `tests/corpus/ambiguity.yaml`: 47 rules, 17 compile, 30 are refused; `test_runbook__words_the_parser_cannot_read_are_refused_not_skipped` | blocked |
 | T21 | A4 | Deletes a bullet so a rule is never built, or hides it | Deleting a clause blocks the build; a clause that is not a top-level bullet is refused; a clause hidden in an HTML comment still needs a signature | `test_runbook__deleting_a_clause_blocks_the_build`; `test_runbook__a_clause_that_is_not_a_top_level_bullet_is_refused`; `test_runbook__a_clause_hidden_in_an_html_comment_still_needs_a_signature` | fixed |
-| T22 | A4 | Forges a sign-off in another engineer's name, or removes a bullet together with its sign-off entry | Not prevented: visible as a new bundle hash and a diff in `policies/`. A hand-written sign-off is refused (`test_signoff__a_hand_written_signoff_is_refused`), but the file itself is not authenticated | none for the forgery itself | residual R1 |
+| T22 | A4 | Forges a sign-off in another engineer's name, or removes a bullet together with its sign-off entry | Not prevented: visible as a new bundle hash and a diff in `policies/`. The sign-off file is plain JSON and is not authenticated | `test_signoff__a_hand_written_signoff_is_refused` is a strict xfail (confirmed by running it on 14 Dec 2026: a hand-written sign-off is accepted, "sign-offs are unauthenticated"); it documents the gap | residual R1 |
 | T23 | A5 | Edits the compiled bundle after the build | The gateway loads it only if every file hash and the pin match; otherwise it denies every request (`bundle_invalid`) | `test_bundle__a_resealed_bundle_without_a_clause_is_refused_under_the_old_pin`; `test_bundle__a_pinned_bundle_without_a_runbook_clause_is_refused`; `test_claims__a_weakened_table_in_the_bundle_is_refused_under_the_pin` | blocked |
 | T24 | A5 | Edits or appends lines of the audit log | Hash chain plus HMAC; a line appended without the key stops the gateway | `test_audit__a_line_appended_without_the_key_stops_the_gateway`; `test_audit__every_attempt_is_on_the_record` | blocked |
 | T25 | A5 | Truncates the log, deletes it or swaps an older copy | Not prevented: a hash chain cannot see a removed tail or a replaced file, and the gateway restarts on the shorter log. An external anchor of the last (seq, hash) would be needed | `test_audit__rolling_back_the_log_is_noticed_at_restart` (strict xfail, three variants: truncate the tail, delete the file, swap in an older copy; it documents the gap) | residual R7 |
