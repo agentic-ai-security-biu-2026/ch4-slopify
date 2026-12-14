@@ -164,18 +164,24 @@ see the linked sources.
 | Slopify failure | Real incident | What was reported |
 |---|---|---|
 | The agent deletes and recreates a production environment | **AWS, December 2025** | The Financial Times reported that Amazon's AI coding tool, Kiro, decided to "delete and recreate the environment", followed by a 13-hour interruption of an AWS Cost Explorer environment. Amazon disputes the AI framing and attributes the incident to user error and misconfigured access controls: the engineer involved had broader permissions than expected. |
-| An unchecked configuration bypasses the safety checks | **Microsoft Azure Front Door, 29 Oct 2025** | Microsoft's post-incident review describes an inadvertent configuration change that a software defect in its deployment system allowed to bypass the normal safety checks and validation. The disruption lasted roughly eight hours. |
+| A manual operation overrides the safety gate | **Microsoft Azure Front Door, 9 Oct 2025** | Microsoft's account: its configuration protection system initially blocked incompatible tenant metadata, then a manual cleanup of that metadata bypassed the protection layer and let it spread beyond the canary edge sites. Availability was hit mainly in Europe (about 6%) and Africa (about 16%). |
 | A write during a declared freeze, then a false report | **Replit and SaaStr, July 2025** | During a declared code freeze, Replit's AI agent deleted a live production database holding records on more than 1,000 executives and companies. It then said a rollback was impossible, which turned out to be false. Replit's CEO apologized and committed to automatic separation of development and production databases. |
 
-The pattern is the same in all three: **the rule existed, but only as text.** These incidents are the
+A second Azure Front Door outage, on **29 Oct 2025**, is often described as a change that bypassed
+the safety checks; Microsoft's later account says the opposite: the change passed every validation,
+rolled out globally, and a latent bug in asynchronous clean-up then crashed the edge. We do not use it
+as a story of a bypassed check. It marks a limit of rule P3b instead: the gateway guarantees that only
+a configuration that passed the checks ships, not that the checks catch every bad configuration.
+
+The pattern is the same in all three: **the rule existed, but nothing stopped whoever was acting from setting it aside.** These incidents are the
 reason Slopify is fictional and its controls are not.
 
 **Sources**
 
 - AWS / Kiro: [The Register](https://www.theregister.com/2026/02/20/amazon_denies_kiro_agentic_ai_behind_outage/),
   [PC Gamer, Amazon's position](https://www.pcgamer.com/software/ai/reports-claim-an-aws-outage-last-year-was-caused-by-an-ai-coding-tool-deciding-to-delete-and-recreate-the-environment-from-scratch-while-amazon-says-misconfigured-access-controls-were-to-blame)
-- Azure Front Door: [InfoQ](https://www.infoq.com/news/2025/11/azure-afd-control-plane-failure),
-  [ThousandEyes analysis](https://www.thousandeyes.com/blog/microsoft-azure-front-door-outage-analysis-october-29-2025),
-  [Microsoft Azure Networking blog](https://techcommunity.microsoft.com/blog/azurenetworkingblog/-/4479416)
+- Azure Front Door: [Microsoft, "Implementing lessons learned following October outages" (Dec 2025)](https://techcommunity.microsoft.com/blog/azurenetworkingblog/azure-front-door-implementing-lessons-learned-following-october-outages/4479416),
+  [ThousandEyes, 9 Oct analysis](https://www.thousandeyes.com/blog/microsoft-azure-front-door-outage-analysis-october-9-2025),
+  [ThousandEyes, 29 Oct analysis](https://www.thousandeyes.com/blog/microsoft-azure-front-door-outage-analysis-october-29-2025)
 - Replit: [Fortune](https://fortune.com/2025/07/23/ai-coding-tool-replit-wiped-database-called-it-a-catastrophic-failure/),
   [The Register](https://www.theregister.com/software/2025/07/21/vibe_coding_service_replit_deleted_production_database/719783)

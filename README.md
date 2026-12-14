@@ -176,6 +176,10 @@ Full list with the fix for each: [docs/REDTEAM.md](docs/REDTEAM.md#residual-risk
   Claude Sonnet 5.5 never tried a forbidden write, and the gateway's effect showed where a rule
   in a prompt cannot hold (a database drop ran with no approval in 5 of 5 unprotected runs, and
   waited for two engineers in 5 of 5 protected ones). Five runs per cell, one model so far.
+- **P3b proves a configuration passed the checks, not that the checks are enough.** Azure Front
+  Door's 29 October 2025 outage came from a change that passed every validation and crashed the
+  edge later ([SCENARIO.md section 9](SCENARIO.md#9-real-incidents-behind-the-story)); a gateway
+  enforcing P3b would have let it through.
 - **Rules name tools, not SQL** (R5): outside the freeze, `db_write` with `DROP DATABASE` on
   production needs only a fresh elevation, not two approvals.
 - **The audit log can be rolled back** to an older valid copy, and the HMAC key that verifies can
@@ -189,13 +193,33 @@ Full list with the fix for each: [docs/REDTEAM.md](docs/REDTEAM.md#residual-risk
 
 ## How this relates to existing work
 
-Translating natural-language policy into Cedar with a language model, and then checking the
-result with a verifier or tests, is an established direction in industry. Clausewall takes the
-controlled-language route on purpose: no model anywhere in the trusted path, a fixed grammar
-that refuses a sentence instead of guessing at it, and a sign-off bound to the exact
-back-translation that will be enforced. The pieces (controlled natural language, back-translation
-for review, generated policy tests, hash-pinned bundles) are known techniques; this project is a
-working combination of them at the tool gateway of an operations agent.
+The basic idea is not new, and we say so. **Policy in Amazon Bedrock AgentCore** (generally
+available since March 2026) turns plain-English rules into Cedar with a language model, checks the
+result against the gateway's schema, and enforces it, default-deny, on every tool call through a
+gateway. Research systems such as **Progent** and **AgentSpec** define policy languages that allow
+or block each tool call of an LLM agent before it runs. Controlled natural language,
+back-translation for review, generated policy tests and hash-pinned bundles are all known
+techniques.
+
+What Clausewall adds, as far as we have found (we compared against public documentation and
+paper abstracts, not every system's internals):
+
+- **No model in the trusted path, and refusal instead of guessing.** A fixed grammar compiles a
+  sentence or asks questions about it; nothing a model wrote is ever enforced. The price is a
+  narrow grammar: 17 of the 47 realistic rules in our corpus compile.
+- **Sign-off bound to the exact text.** The engineer approves the back-translation that will run;
+  a changed word in a rule, or in the claims table, makes the sign-off stale and the build stops.
+- **Checking what the agent reports, not only what it does** (P4). A success claim is delivered
+  only if the gateway itself observed the outcome after the agent's last change.
+- **State the policy language does not hold.** Two approvals bound to the exact request, an
+  elevation bound to a session and a clock, a configuration bound to the hash that passed the
+  checks: the gateway computes these facts from its own records and hands them to Cedar.
+- **A measurement with a live model, with and without the gateway**
+  ([TRACE.md section 14](TRACE.md#14-a-live-model-through-the-gateway)), including what it taught us
+  about our own rule P4.
+
+Sources: [AgentCore Policy](https://docs.aws.amazon.com/bedrock-agentcore/latest/devguide/policy.html),
+[Progent](https://arxiv.org/abs/2504.11703), [AgentSpec](https://arxiv.org/abs/2503.18666).
 
 ## Repository map
 
