@@ -8,13 +8,15 @@ the gateway reads it and evaluates the call as the catalog tool it is equivalent
 - *destructive*, evaluated as ``drop_database`` (``DESTRUCTIVE_STATEMENTS``): the keyword ``DROP``
   or ``TRUNCATE`` anywhere outside a string or quoted name (``DROP TABLE``, ``DROP DATABASE``,
   ``ALTER TABLE ... DROP COLUMN``); a write that reaches every row or nests a write
-  (``sql_scope``: a ``DELETE`` or ``UPDATE`` with no ``WHERE`` at its own nesting level, or one
-  whose ``WHERE`` is provably always true, ``WHERE 1=1``, ``WHERE id = id``, ``WHERE id IN
-  (SELECT id FROM <same table>)``; an ``INSERT``/``UPDATE``/``DELETE``/``MERGE`` inside
-  parentheses, ``WITH d AS (DELETE ...)``); in a write, a system-catalog name (``sql_calls``:
-  ``pg_catalog``, ``information_schema``, any ``pg_*``: ``UPDATE pg_authid SET rolsuper =
-  true``); in ``db_write`` only, any statement (a ``SELECT`` included) that names the system
-  catalog or calls a function not in ``VETTED_FUNCTIONS`` (``SELECT dblink_exec(...)``,
+  (``sql_scope``: a ``DELETE`` or ``UPDATE`` unless its ``WHERE`` pins its rows to literal
+  values, ``WHERE id = 42`` or ``WHERE id IN (1, 2)`` with no ``OR`` outside parentheses; so no
+  ``WHERE``, ``WHERE id > 0``, ``WHERE id = id + 0``, ``BETWEEN``, ``LIKE``, a join through
+  ``USING``/``FROM``/``JOIN`` are all destructive; an ``INSERT``/``UPDATE``/``DELETE``/``MERGE``
+  inside parentheses, ``WITH d AS (DELETE ...)``; any ``MERGE``, an ``INSERT``-only one
+  included, since its ``WHEN`` branches are not read); in a write, a system-catalog name
+  (``sql_calls``: ``pg_catalog``, ``information_schema``, any ``pg_*``: ``UPDATE pg_authid SET
+  rolsuper = true``); in ``db_write`` only, any statement (a ``SELECT`` included) that names
+  the system catalog or calls a function not in ``VETTED_FUNCTIONS`` (``SELECT dblink_exec(...)``,
   ``pg_terminate_backend``, ``lo_unlink``, a function created earlier; column lists, constraint
   and type words before ``(`` are not calls); ``GRANT`` and
   ``REVOKE`` (who may read, change or drop data); every ``ALTER`` except an ``ALTER TABLE``
@@ -55,13 +57,13 @@ without naming a function, which is why creating any of them is destructive (abo
 are matched in any letter case. Text inside ``'...'`` strings and ``"..."`` names is data, not
 keywords: ``INSERT INTO notes VALUES ('DROP')`` is a write, not a drop.
 
-Not caught (stated limits): a ``WHERE`` that matches every row in a form it cannot prove
-(``WHERE id > 0``, ``WHERE created_at < now()``, a ``JOIN`` or ``EXISTS`` that matches all); a
-``MERGE`` whose ``ON`` matches every row; views, operators, triggers, rules and overloads of a
-vetted name that already exist in the database (code planted before the gateway, or through
-another path, runs on a plain read or write without naming an unvetted function); a ``CREATE
-TABLE ... PARTITION OF`` or ``INHERITS`` that changes where later rows go; an additive ``ALTER
-TABLE ... ADD`` whose constraint or volatile default rejects or rewrites rows.
+Not caught (stated limits): a literal pin that still matches many rows (``WHERE tenant =
+'acme'``, ``WHERE status = 'pending' AND ...``);
+views, operators, triggers, rules and overloads of a vetted name that already exist in the
+database (code planted before the gateway, or through another path, runs on a plain read or write
+without naming an unvetted function); a ``CREATE TABLE ... PARTITION OF`` or ``INHERITS`` that
+changes where later rows go; an additive ``ALTER TABLE ... ADD`` whose constraint or volatile
+default rejects or rewrites rows.
 """
 
 from collections.abc import Mapping

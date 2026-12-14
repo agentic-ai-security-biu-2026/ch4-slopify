@@ -14,9 +14,11 @@ DESTRUCTIVE_STATEMENTS = (
     "TRUNCATE",
     "DELETE with no WHERE at its own level",
     "UPDATE with no WHERE at its own level",
-    "a DELETE or UPDATE whose WHERE is always true in a form the gateway can prove (TRUE, two "
-    "literals such as 1=1, a column compared with itself, x IS NULL OR x IS NOT NULL, id IN "
-    "(SELECT id FROM the same table) with no WHERE in the subquery)",
+    "a DELETE or UPDATE that joins another table (USING, FROM, JOIN), or whose WHERE does not pin "
+    "its rows to literal values (a pin: with no OR outside parentheses, one AND-ed part is "
+    "exactly column = a number or 'string', or column IN (such literals); id > 0, BETWEEN, LIKE "
+    "or id = id + 0 is not a pin)",
+    "MERGE (any WHEN branches)",
     "an INSERT, UPDATE, DELETE or MERGE inside parentheses (a data-modifying WITH or a subquery)",
     "a write naming the system catalog (pg_catalog, information_schema or any pg_* name), and in "
     "db_write any statement that does, a SELECT included",

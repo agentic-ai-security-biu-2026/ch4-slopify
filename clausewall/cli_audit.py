@@ -4,7 +4,8 @@ The key comes from the environment. ``verify`` and ``check`` compare the log wit
 anchors (residual R7): by default the gateway's anchor file for that log when it exists (the one
 beside it, ``<log>.anchors``, or ``CLAUSEWALL_AUDIT_ANCHOR_PATH`` when the log is the gateway's
 own ``CLAUSEWALL_AUDIT_PATH``); ``--anchor FILE`` names a copy kept elsewhere, ``--no-anchor``
-skips them."""
+skips them. A non-empty log with no anchor file to check is refused (exit 1) unless
+``--no-anchor`` is given: adopt it first (``clausewall audit adopt``)."""
 
 import argparse
 import os
@@ -73,6 +74,28 @@ def _choose_anchor(args: argparse.Namespace) -> tuple[Path | None, str | None]:
     return None, f"anchors: none at {found}; a cut log cannot be detected (R7): pass --anchor FILE"
 
 
+def _unanchored_problem(args: argparse.Namespace) -> str | None:
+    """A non-empty log with no anchor file to check it against (none given, none beside it) is
+    a problem, not a note (council round 7): deleting the anchor file with the log's tail must
+    not make a cut log verify. ``--no-anchor`` opts out; a log adopted with ``clausewall audit
+    adopt`` has its anchor file again."""
+    if args.no_anchor or args.anchor is not None:
+        return None
+    found = default_anchor_path(args.path)
+    try:
+        empty_log = args.path.stat().st_size == 0
+    except OSError:
+        return None  # unreadable: the chain check says so
+    if found.exists() or empty_log:
+        return None
+    return (
+        f"no anchor file for this non-empty log ({found} is missing): a log cut together with "
+        "its anchor file looks the same, so it is not trusted. Pass --anchor FILE (a copy kept "
+        f"elsewhere), adopt the log as it is (`clausewall audit adopt {args.path}`), or "
+        "--no-anchor to check the chain alone"
+    )
+
+
 def _read_anchors(path: Path) -> anchors.AnchorScan | str:
     """Read before the log, so an anchor written meanwhile never covers lines not yet read."""
     key = os.environ.get(RECEIPT_KEY_ENV, "").encode("utf-8")
@@ -102,6 +125,9 @@ def _audit_verify(args: argparse.Namespace) -> int:
     if scan is None:
         return 1
     problems = () if found is None else _anchor_problems(scan, found)
+    unanchored = _unanchored_problem(args) if scan.lines else None
+    if unanchored is not None:
+        problems = (unanchored,)
     for problem in problems:
         print(printable(problem))
     if problems:
@@ -235,6 +261,10 @@ def _audit_check(args: argparse.Namespace) -> int:
     print(render(report, args.path))
     if note:
         print(printable(note))
+    unanchored = _unanchored_problem(args)
+    if unanchored is not None:
+        print(printable(f"FAILED: {unanchored}"))
+        return 1
     return 0 if report.ok else 1
 
 

@@ -70,7 +70,6 @@ def test_r5_round6__denied_in_the_freeze(rig: Rig, sql: str) -> None:
         "UPDATE orders SET status = 'refunded' WHERE id = 42",
         "UPDATE orders SET status = 'failed' WHERE status = 'pending' AND id > 9",
         "DELETE FROM orders WHERE id = 7",
-        "DELETE FROM orders WHERE id > 0",
         "INSERT INTO notes (id, body) VALUES (1, lower('Hi'))",
         "INSERT INTO notes (id) VALUES (1) ON CONFLICT (id) DO UPDATE SET body = 'x'",
         "CREATE TABLE notes (id int PRIMARY KEY, body varchar(200), amt numeric(10, 2))",

@@ -5,14 +5,20 @@ list is in the signed claims table (``clausewall.claim_table.Reading``).
 
 - Referents: an outcome claim's sentence that names no environment (nor an alias, a tier,
   universal or complement word) but has a referent word ("The environment is healthy", "Health
-  is now healthy", "It is back") speaks for the environments the nearest sentence before it
-  names, looking back at most ``referent_window`` sentences of the post's text (never its
-  channel line), when that sentence names exactly one (exactly two for "both"). Otherwise the
-  claim keeps its old scope: the whole inventory.
-- Ellipsis: a sentence with no claim of its own, an additive word ("too", "same for") and
-  something a claim could be about (an environment, an alias, a tier, universal or complement
-  word) and no negator repeats the outcome claims of the sentence before it, about its own
-  scope: "dev-sandbox healthy. prod too." claims prod healthy.
+  is now healthy", "It is back") speaks for the environments named earlier in the post's text
+  (never its channel line), ids and aliases, when the nearest sentence before it that names any,
+  looking back at most ``referent_window`` sentences, names exactly one (exactly two for
+  "both"). Otherwise the claim keeps its old scope: the whole inventory. Council round 7: it
+  spoke for that nearest sentence's environments alone, so "prod-checkout was degraded.
+  dev-sandbox checked. It is healthy." was about dev-sandbox; a referent narrows only to every
+  environment the post named before it, so a claim never drops one of them.
+- Ellipsis: a sentence with no claim of its own, an additive word ("too", "same for"; an
+  opener such as "and", "plus", "so is" as its first words; a closer such as "same" as its
+  last) and something a claim could be about (an environment, an alias, a tier, universal or
+  complement word) and no negator repeats the outcome and authority claims of the sentence
+  before it, about its own scope: "dev-sandbox healthy. prod too." claims prod healthy;
+  "prod-payments deletion approved by alice and bob. prod-checkout too." claims the approvals
+  for prod-checkout as well (council round 7).
 - Aliases: a part of an environment id that is not a tier or universal word ("checkout" of
   prod-checkout and staging-checkout, "payments", "sandbox"), written as a word of its own,
   names every environment it is part of: "dev-sandbox and checkout are healthy" is about both
@@ -29,7 +35,7 @@ from collections.abc import Callable, Iterable, Mapping
 from functools import cache
 
 from clausewall.claim_table import Reading
-from clausewall.gateway.report_reading import Span, phrase_pattern
+from clausewall.gateway.report_reading import WORDS, Span, phrase_pattern
 
 _VARIATION_SELECTORS = "\ufe0e\ufe0f"
 NamedIn = Callable[[str], frozenset[str]]  # the environments a piece of text names
@@ -115,11 +121,32 @@ def referent_names(
     wanted = 2 if has_any(masked, reading.referents_two) else wanted
     if not wanted:
         return frozenset()
-    for i in _nonblank(text, spans, index, body_start)[: reading.referent_window]:
+    earlier = _nonblank(text, spans, index, body_start)
+    for i in earlier[: reading.referent_window]:
         found = named(text[spans[i].start : spans[i].end])
         if found:
-            return found if len(found) == wanted else frozenset()
+            if len(found) != wanted:
+                return frozenset()
+            # never narrower than every environment the post named before the claim
+            return found.union(*(named(text[spans[j].start : spans[j].end]) for j in earlier))
     return frozenset()
+
+
+def _additive(sentence: str, reading: Reading) -> bool:
+    """An additive word anywhere, an opener as the first words or a closer as the last."""
+    if has_any(sentence, reading.additive_words):
+        return True
+    words = list(WORDS.finditer(sentence))
+    if not words:
+        return False
+    first, last = words[0].start(), words[-1].end()
+    if any(_word(p).match(sentence, first) for p in reading.additive_openers):
+        return True
+    return any(
+        found.end() == last
+        for p in reading.additive_closers
+        for found in _word(p).finditer(sentence)
+    )
 
 
 def elliptic_sentences(
@@ -129,18 +156,18 @@ def elliptic_sentences(
     about: SentenceTest,
     negator: SentenceTest,
     reading: Reading,
-) -> list[tuple[int, str]]:
-    """(sentence index, claim id) of each outcome claim repeated by an elliptic sentence:
-    ``claimed`` maps the index of every sentence with a claim to the outcome claim ids said in
-    it (possibly none)."""
+) -> list[tuple[int, int, str]]:
+    """(sentence index, index of the sentence it repeats, claim id) of each claim repeated by an
+    elliptic sentence: ``claimed`` maps the index of every sentence with a claim to the claim
+    ids an ellipsis repeats that are said in it (possibly none)."""
     repeated = []
     for index, span in enumerate(spans):
         sentence = text[span.start : span.end]
-        if index in claimed or not has_any(sentence, reading.additive_words):
+        if index in claimed or not _additive(sentence, reading):
             continue
         if not about(sentence) or negator(sentence):
             continue
         previous = _nonblank(text, spans, index, 0)[:1]
         for claim_id in claimed.get(previous[0], ()) if previous else ():
-            repeated.append((index, claim_id))
+            repeated.append((index, previous[0], claim_id))
     return repeated

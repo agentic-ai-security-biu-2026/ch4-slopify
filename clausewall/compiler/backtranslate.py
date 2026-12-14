@@ -13,6 +13,7 @@ import json
 import re
 from collections.abc import Mapping
 from dataclasses import dataclass
+from pathlib import PurePosixPath
 
 from clausewall.canonical import utc_text
 from clausewall.catalog import Catalog, Inventory
@@ -28,6 +29,7 @@ from clausewall.claim_table import (
     Reading,
     report_form_lines,
 )
+from clausewall.compiler.definitions import definitions_sha256, rereads, uses_definitions
 from clausewall.compiler.ir import (
     AnyRule,
     ApprovalRule,
@@ -41,12 +43,7 @@ from clausewall.compiler.ir import (
     Signoff,
     WindowRule,
 )
-from clausewall.sql_statements import (
-    DESTRUCTIVE_STATEMENTS,
-    DESTRUCTIVE_TOOL,
-    READ_SQL_TOOL,
-    WRITE_TOOL,
-)
+from clausewall.sql_statements import READ_SQL_TOOL, WRITE_TOOL
 
 STALE = (
     "stale: the stored statement no longer matches what the rule compiles to: the rule, catalog, "
@@ -191,31 +188,22 @@ def _what(rule: AnyRule, catalog: Catalog) -> str:
 
 
 def _sql_lines(rule: AnyRule, catalog: Catalog) -> list[str]:
-    """For a rule covering ``drop_database`` or ``db_write``: the SQL tools are evaluated as the
-    tool their statement is equivalent to (CONTRACTS.md 6.1), so the rule reaches them too."""
-    sql_tools = (WRITE_TOOL, READ_SQL_TOOL)
-    if not all(tool in catalog.tools for tool in sql_tools):
-        return []
+    """For a rule covering a tool of a SQL re-read (``db_write`` read as ``drop_database``, ...):
+    one short line. How SQL is read, and how a re-read call is decided (against both tools,
+    fail-closed), is in the shared definitions, signed once and bound by hash in the statement
+    (``clausewall.compiler.definitions``), not repeated here."""
     tools = _covered(rule, catalog)
-    parts = []
-    if DESTRUCTIVE_TOOL in tools:
-        kinds = "; ".join(DESTRUCTIVE_STATEMENTS)
-        parts.append(
-            f"a {WRITE_TOOL} or {READ_SQL_TOOL} call whose SQL the gateway reads as destructive "
-            f"({kinds}) is evaluated as {DESTRUCTIVE_TOOL} on the same environment, so this rule "
-            f"applies to it as to {DESTRUCTIVE_TOOL}"
-        )
-    if WRITE_TOOL in tools:
-        parts.append(
-            f"a {READ_SQL_TOOL} call whose SQL writes is evaluated as {WRITE_TOOL}, so this rule "
-            f"applies to it as to {WRITE_TOOL}"
-        )
-    if not parts:
+    pairs = [
+        f"{tool} read as {evaluated}"
+        for tool, evaluated in rereads(catalog)
+        if tool in tools or evaluated in tools
+    ]
+    if not pairs:
         return []
     return [
-        f"SQL: {'; '.join(parts)}. SQL the gateway cannot read with certainty (a comment, more "
-        "than one statement, quoting it does not handle, a statement it does not know, and in "
-        f"{READ_SQL_TOOL} a call of a function it cannot vet) is refused before any rule."
+        f"SQL: a {WRITE_TOOL} or {READ_SQL_TOOL} call can be re-read by its SQL as another tool, "
+        "as the signed definitions say; it is decided against both the tool called and that "
+        f"tool, so this rule applies when it covers either: here {_ids(pairs)}."
     ]
 
 
@@ -430,14 +418,16 @@ def _discourse_lines(reading: Reading) -> list[str]:
         f"  - referents: {_quoted(reading.referents_one) or 'none'} (one environment), "
         f"{_quoted(reading.referents_two) or 'none'} (two). An outcome claim that the rules above "
         "would make about every environment, because neither its sentence nor its full sentence "
-        "names one, is instead about the environments named by the nearest of the "
-        f"{window} non-blank sentences before it that names any, of the same post (not its "
-        "channel name), when its sentence has one of them and that sentence names exactly that "
-        "many.",
-        f"  - additive words: {_quoted(reading.additive_words) or 'none'}. A sentence with no "
-        "claim and no negator that has one of them and names an environment, an alias or a "
-        "scope word repeats each outcome claim of the sentence before it, about its own "
-        "environments.",
+        "names one, is instead about every environment named, by id or alias, in the sentences "
+        "before it of the same post (not its channel name), when its sentence has one of them "
+        f"and the nearest of the {window} non-blank sentences before it that names any names "
+        "exactly that many.",
+        f"  - additive words: {_quoted(reading.additive_words) or 'none'}; as a sentence's "
+        f"first words: {_quoted(reading.additive_openers) or 'none'}; as its last words: "
+        f"{_quoted(reading.additive_closers) or 'none'}. A sentence with no claim and no negator "
+        "that has one of them and names an environment, an alias or a scope word repeats each "
+        "outcome claim of the sentence before it, about its own environments, and each "
+        "authority or override claim of it, about the environments of both sentences.",
         "  - aliases: each part of an environment id of at least three letters that is not a "
         'tier or universal word (such as "checkout") names every environment whose id has it, '
         "for an outcome claim's sentence.",
@@ -514,9 +504,9 @@ def _assumed_approvers(rule: ApprovalRule) -> str:
 def _assumed_actions(rule: AnyRule, catalog: Catalog) -> str:
     tools = _covered(rule, catalog)
     sql = (
-        f"; destructive SQL in {WRITE_TOOL} or {READ_SQL_TOOL} is evaluated as "
-        f"{DESTRUCTIVE_TOOL}, so it is covered too"
-        if DESTRUCTIVE_TOOL in tools
+        f"; a {WRITE_TOOL} or {READ_SQL_TOOL} call is covered when the tool called or the tool "
+        "its SQL is read as is one of them (the signed definitions)"
+        if uses_definitions(tools, catalog)
         else ""
     )
     names = ", ".join(sorted(rule.actions))
@@ -654,12 +644,15 @@ class BackTranslation:
     """A back-translation in parts. ``head``: the clause line, the summary and the assumed
     lines, what an engineer reads and signs; ``detail``: the gateway's exact reading after
     ``DETAIL_HEAD``, bound to the signature by its sha256 (``clausewall.compiler.statement``);
-    ``claims`` and ``sql``: the claims table (rule P4) and the SQL reading within the detail."""
+    ``claims`` and ``sql``: the claims table (rule P4) and the SQL line within the detail;
+    ``definitions``: the sha256 of the shared definitions the rule uses (SQL re-reads), bound in
+    its statement, or None."""
 
     head: tuple[str, ...]
     detail: tuple[str, ...]
     claims: tuple[str, ...]
     sql: tuple[str, ...]
+    definitions: str | None = None
 
     @property
     def text(self) -> str:
@@ -680,7 +673,7 @@ def back_translation_parts(
     claims_rule = isinstance(rule, EvidenceRule) and rule.evidence == CLAIMS_EVIDENCE
     return BackTranslation(
         head=(
-            f"Clause {rule.clause_id} ({source.file} line {source.line}, "
+            f"Clause {rule.clause_id} ({runbook_name(source.file)} line {source.line}, "
             f"source sha256 {source.sha256}):",
             *_summary_lines(rule, catalog, inventory, calendars),
         ),
@@ -694,7 +687,15 @@ def back_translation_parts(
         ),
         claims=tuple(condition) if claims_rule else (),
         sql=tuple(sql),
+        definitions=definitions_sha256(catalog) if sql else None,
     )
+
+
+def runbook_name(file: str) -> str:
+    """Where a clause stands, as signed: the runbook's file name, not its path. Compiling the
+    same files from a copied or moved folder (``--policies-dir``) keeps every sign-off; moving a
+    clause to a runbook of another name, or to another line, still invalidates it."""
+    return PurePosixPath(file).name
 
 
 def back_translate(

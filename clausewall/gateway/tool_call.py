@@ -29,7 +29,7 @@ from clausewall.claim_table import (
     ClaimTable,
 )
 from clausewall.gateway.audit import AuditError, AuditLine, result_line
-from clausewall.gateway.engine import Decision, decide
+from clausewall.gateway.engine import Decision, decide_reread
 from clausewall.gateway.facts import (
     build_context,
     call_environment,
@@ -296,6 +296,16 @@ def _report(deps: Deps, call: Call, state: GatewayState) -> VerifiedReport | Non
     )
 
 
+def _actions(call: Call) -> tuple[EntityUid, ...]:
+    """The Cedar actions a call is decided against (CONTRACTS.md 6.1): its own tool's, and,
+    when the gateway re-reads its SQL as another tool, that tool's too (evaluated last). Both
+    must allow (``engine.decide_reread``): a rule naming only ``db_write`` still holds a
+    ``db_write`` the gateway reads as ``drop_database``."""
+    own = EntityUid(type=f"{NAMESPACE}::Action", id=call.tool)
+    evaluated = call.target.action
+    return (evaluated,) if evaluated == own else (own, evaluated)
+
+
 def _decide_and_consume(deps: Deps, call: Call) -> Verdict:
     """Step 8, atomically. Facts are read, Cedar decides and, if the allow rested on approvals,
     those approvals are spent, all under the state lock: two identical approved calls racing
@@ -336,8 +346,8 @@ def _decide_and_consume(deps: Deps, call: Call) -> Verdict:
             )
         except Exception:  # a fact that cannot be computed is a deny, never an allow
             return state, (deny("evaluation_error"), frozenset(), None)
-        decision = decide(
-            call.bundle, call.principal, call.target.action, call.target.resource, context
+        decision = decide_reread(
+            call.bundle, call.principal, _actions(call), call.target.resource, context
         )
         verdict = (decision, context.unbacked_claims, verified)
         if decision.outcome == "allow" and context.fresh_approver_count > 0:

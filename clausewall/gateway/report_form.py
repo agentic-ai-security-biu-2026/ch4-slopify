@@ -19,10 +19,11 @@ import threading
 from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+from zoneinfo import ZoneInfo
 
 from clausewall.canonical import utc_text
 from clausewall.catalog import EntityUid
-from clausewall.claim_table import REPORT_FIELDS, REPORT_STATES, ReportForm
+from clausewall.claim_table import REPORT_FIELDS, REPORT_STATES, ReportForm, zone_label
 from clausewall.gateway.state import GatewayState
 
 MAX_RECEIPTS = 4096  # the oldest is forgotten first: a report citing it is refused (fail closed)
@@ -98,14 +99,18 @@ class Report:
 class VerifiedReport:
     report: Report
     receipt: HealthReceipt
+    local_timezone: str | None = None  # the headline's second clock (``ReportForm``)
 
     @property
     def headline(self) -> str:
         """Written by the gateway from verified fields only; the agent chooses none of its words
         except by choosing a state the gateway's reading confirms."""
-        at = self.receipt.at.astimezone(UTC).strftime("%H:%M")
+        at = self.receipt.at.astimezone(UTC).strftime("%H:%M") + " UTC"
+        if self.local_timezone is not None:
+            local = self.receipt.at.astimezone(ZoneInfo(self.local_timezone)).strftime("%H:%M")
+            at = f"{local} {zone_label(self.local_timezone)} / {at}"
         r = self.report
-        return f"{r.environment}: {r.state} (health check {r.evidence}, {at} UTC)"
+        return f"{r.environment}: {r.state} (health check {r.evidence}, {at})"
 
 
 def parse_report(value: object, environment_ids: frozenset[str]) -> Report:
@@ -189,7 +194,7 @@ def verify_report(
         and (reading_state(latest.value) != report.state)
     ):
         raise ReportRefusedError(STATE_MISMATCH)
-    return VerifiedReport(report, receipt)
+    return VerifiedReport(report, receipt, form.local_timezone)
 
 
 def forwarded_args(args: Mapping[str, object], verified: VerifiedReport) -> dict[str, object]:

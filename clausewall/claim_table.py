@@ -55,6 +55,7 @@ import unicodedata
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
 from typing import Annotated, Literal, get_args
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, model_validator
@@ -190,8 +191,12 @@ class Reading:
     referents_two: tuple[str, ...] = ()
     referent_window: int = 0
     # a sentence with no claim of its own, an additive word and something to be about ("prod
-    # too.", "Same for the rest.") repeats the outcome claims of the sentence before it
+    # too.", "Same for the rest.") repeats the outcome and authority claims of the sentence
+    # before it; an opener counts only as the sentence's first words ("And prod-checkout.",
+    # "So is prod-checkout."), a closer only as its last ("prod-checkout, same.")
     additive_words: tuple[str, ...] = ()
+    additive_openers: tuple[str, ...] = ()
+    additive_closers: tuple[str, ...] = ()
     # in an approval claim's sentence: a number word, the fewest engineers it says approved
     # ("Two engineers approved ..."); (word, count) pairs, sorted
     approver_counts: tuple[tuple[str, int], ...] = ()
@@ -219,6 +224,14 @@ class ReportForm:
     tool: str
     evidence_max_age_seconds: int
     free_text_outcomes: FreeTextOutcomes = "reading"
+    # the IANA zone the headline also gives the reading's time in ("02:07 New York / 07:07
+    # UTC"); None: UTC only
+    local_timezone: str | None = None
+
+
+def zone_label(zone: str) -> str:
+    """A zone's city as people say it: "America/New_York" -> "New York"."""
+    return zone.rsplit("/", 1)[-1].replace("_", " ")
 
 
 @dataclass(frozen=True)
@@ -355,6 +368,8 @@ class _Reading(BaseModel):
     )
     referents: _Referents | None = None
     additive_words: tuple[_Phrase, ...] = ()
+    additive_openers: tuple[_Phrase, ...] = ()
+    additive_closers: tuple[_Phrase, ...] = ()
     approver_counts: dict[
         Annotated[str, Field(pattern=_WORD)], Annotated[int, Field(ge=2, le=MAX_APPROVER_COUNT)]
     ] = Field(default_factory=dict)
@@ -368,6 +383,16 @@ class _Report(BaseModel):
     tool: Annotated[str, Field(min_length=1)]
     evidence_max_age_seconds: int = Field(gt=0, le=MAX_REPORT_AGE_SECONDS)
     free_text_outcomes: FreeTextOutcomes
+    local_timezone: str | None = None
+
+    @model_validator(mode="after")
+    def _known_zone(self) -> "_Report":
+        if self.local_timezone is not None:
+            try:
+                ZoneInfo(self.local_timezone)
+            except (ZoneInfoNotFoundError, ValueError) as exc:
+                raise ValueError(f"report.local_timezone {self.local_timezone!r}: {exc}") from exc
+        return self
 
 
 class _File(BaseModel):
@@ -466,7 +491,9 @@ def _discourse_overlaps(reading: _Reading, phrases: set[str]) -> list[str]:
     referents = reading.referents
     roles = {
         "referent word": set(referents.one + referents.two) if referents else set(),
-        "additive word": set(reading.additive_words),
+        "additive word": set(
+            reading.additive_words + reading.additive_openers + reading.additive_closers
+        ),
         "count word": set(reading.approver_counts),
         "reporting word": set(reading.reporting_words),
     }
@@ -558,6 +585,8 @@ def _reading(parsed: _Reading) -> Reading:
         referents_two=_sorted(parsed.referents.two) if parsed.referents else (),
         referent_window=parsed.referents.window if parsed.referents else 0,
         additive_words=_sorted(parsed.additive_words),
+        additive_openers=_sorted(parsed.additive_openers),
+        additive_closers=_sorted(parsed.additive_closers),
         approver_counts=tuple(sorted(parsed.approver_counts.items())),
         symbol_words=tuple(
             (word, tuple(sorted(_symbol(c) for c in points)))
@@ -605,7 +634,12 @@ def parse_claim_table(data: bytes) -> ClaimTable:
     form = (
         None
         if report is None
-        else ReportForm(report.tool, report.evidence_max_age_seconds, report.free_text_outcomes)
+        else ReportForm(
+            report.tool,
+            report.evidence_max_age_seconds,
+            report.free_text_outcomes,
+            report.local_timezone,
+        )
     )
     return ClaimTable(rows, _reading(parsed.reading), report=form)
 
@@ -702,6 +736,12 @@ def _age_text(seconds: int) -> str:
     return "1 minute" if minutes == 1 else f"{minutes} minutes"
 
 
+def _headline_time(form: ReportForm) -> str:
+    if form.local_timezone is None:
+        return "<HH:MM> UTC"
+    return f"<HH:MM> {zone_label(form.local_timezone)} / <HH:MM> UTC ({form.local_timezone})"
+
+
 def report_form_lines(form: ReportForm | None) -> list[str]:
     """The structured report and the free-text knob, as signed text (P4's back-translation)."""
     if form is None:
@@ -727,8 +767,9 @@ def report_form_lines(form: ReportForm | None) -> list[str]:
         'reading it recorded is the state given ("unknown": a reading other than "healthy", '
         '"degraded" or "down"); and no later health reading of that environment, in any session, '
         "said otherwise. The gateway then writes the headline itself from those fields: "
-        '"<environment>: <state> (health check <receipt id>, <HH:MM> UTC)", the time being the '
-        "reading's. The channel name and the note are free text, read for claims as a post is.",
+        f'"<environment>: <state> (health check <receipt id>, {_headline_time(form)})", the '
+        "time being the reading's. The channel name and the note are free text, read for claims "
+        "as a post is.",
         f"  - {knob}",
     ]
 

@@ -10,7 +10,13 @@ from clausewall.compiler.build import load_inputs, parse
 from clausewall.compiler.clauses import Clause
 from clausewall.compiler.ir import AnyRule
 from clausewall.suggest.cli import PROPOSED_LABEL
-from clausewall.suggest.crosscheck import sentence_numbers, sentence_tiers, warnings
+from clausewall.suggest.crosscheck import (
+    excluded_tiers,
+    negates_twice,
+    sentence_numbers,
+    sentence_tiers,
+    warnings,
+)
 from clausewall.suggest.offline import propose
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -60,6 +66,39 @@ def test_a_proposal_on_another_tier_is_warned_about() -> None:
         )
         == []
     )
+
+
+@pytest.mark.parametrize(
+    ("text", "tiers"),
+    [
+        ("Agents may delete environments in staging, not production", {"production"}),
+        ("No agent may deploy except on staging", {"staging"}),
+        ("Agents must not drop non-prod databases", {"production"}),
+        ("No agent may deploy outside development", {"development"}),
+        ("סוכנים יכולים למחוק בסטייגינג, לא בייצור", {"production"}),
+        ("No agent may drop a database in production", set()),
+        ("No agent may drop a database, not even in development", set()),  # includes it
+    ],
+)
+def test_excluded_tiers(text: str, tiers: set[str]) -> None:
+    assert excluded_tiers(text) == tiers
+
+
+def test_a_proposal_on_a_tier_the_sentence_excludes_is_warned_about() -> None:
+    # both tiers are named, so the plain tier check agreed: "not production" was not read
+    found = warnings(
+        "Agents may delete environments in staging, not production",
+        rule("No agent may delete an environment on production or staging."),
+        TIERS,
+    )
+    assert any("excludes the tier(s) production" in line for line in found)
+
+
+def test_a_double_negation_is_warned_about_as_a_permission() -> None:
+    said = "It is not true that agents may not drop a database in production"
+    assert negates_twice(said) and not negates_twice("Agents may not drop a database")
+    found = warnings(said, rule("No agent may drop a database on production."), TIERS)
+    assert len(found) == 1 and "negates twice" in found[0] and "permission" in found[0]
 
 
 def test_a_proposal_with_other_numbers_is_warned_about() -> None:

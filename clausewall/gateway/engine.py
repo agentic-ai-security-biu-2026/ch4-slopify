@@ -63,6 +63,46 @@ def decide(
         return _evaluation_error((), (_describe(exc),))
 
 
+def decide_reread(
+    bundle: Bundle,
+    principal: EntityUid,
+    actions: tuple[EntityUid, ...],
+    resource: EntityUid,
+    context: ToolContext,
+) -> Decision:
+    """A call the gateway re-reads as another tool (SQL, CONTRACTS.md 6.1), decided against
+    every action in ``actions``: the tool called and the tool it is evaluated as. One Cedar
+    request per action, combined fail-closed: it is allowed only if every request is; any deny
+    denies; otherwise any hold holds. A rule that names only the tool called (``db_write``)
+    still holds a call re-read as ``drop_database``, and a rule on the evaluated tool still
+    holds it too. The last action is the evaluated one: an allow is reported as its allow.
+    Never raises."""
+    if not actions:
+        return _evaluation_error((), ("no action to evaluate",))
+    decisions = tuple(decide(bundle, principal, a, resource, context) for a in actions)
+    return combine(decisions)
+
+
+def combine(decisions: tuple[Decision, ...]) -> Decision:
+    """The fail-closed combination of one call's decisions (``decide_reread``): the strictest
+    outcome wins (deny > require_approval > allow); the reason is the first such decision's,
+    and the policy ids, clauses and errors of every decision with that outcome are merged."""
+    if not decisions:
+        return _evaluation_error((), ("no decision to combine",))
+    strictest: tuple[Outcome, ...] = ("deny", "require_approval")
+    for outcome in strictest:
+        worst = [d for d in decisions if d.outcome == outcome]
+        if worst:
+            return Decision(
+                outcome,
+                worst[0].reason,
+                tuple(sorted({p for d in worst for p in d.policy_ids})),
+                tuple(sorted({c for d in worst for c in d.clauses})),
+                tuple(dict.fromkeys(e for d in worst for e in d.errors)),
+            )
+    return decisions[-1]
+
+
 def _decide(
     bundle: Bundle,
     principal: EntityUid,

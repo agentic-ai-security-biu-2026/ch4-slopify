@@ -46,6 +46,7 @@ ALGORITHM = "ed25519"
 SIGNOFF_TYPE = "clausewall.signoff.v1"
 APPROVAL_TYPE = "clausewall.approval.v2"  # v2: bound to the bundle and to the hold's nonce
 ELEVATION_TYPE = "clausewall.elevation.v1"
+DEFINITIONS_TYPE = "clausewall.definitions.v1"  # the shared definitions, signed once a bundle
 SIGNING_KEY_ENV = "CLAUSEWALL_SIGNING_KEY"  # path of the signer's own private key (PEM)
 LAB_KEYS_ENV = "CLAUSEWALL_LAB_KEYS_DIR"
 LAB_KEY_SUFFIX = ".ed25519.lab-only-not-secret.pem"
@@ -144,6 +145,21 @@ def signoff_payload(
         "line": line,
         "source_sha256": source_sha256,
         "statement_sha256": statement_sha256,
+        "status": status,
+        "signed_by": signed_by,
+        "signed_at": signed_at,
+    }
+
+
+def definitions_payload(
+    *, definitions_sha256: str, status: str, signed_by: str, signed_at: str
+) -> dict[str, object]:
+    """What the sign-off of the shared definitions signs (``clausewall.compiler.definitions``):
+    the sha256 of their text, the status, the signer and the time. Its own type, so it can
+    never be replayed as a clause sign-off or the reverse."""
+    return {
+        "type": DEFINITIONS_TYPE,
+        "definitions_sha256": definitions_sha256,
         "status": status,
         "signed_by": signed_by,
         "signed_at": signed_at,

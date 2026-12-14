@@ -347,7 +347,7 @@ def test_brief_shows_a_report_refusal_and_the_gateways_headline() -> None:
     block, _ = render_brief(STATUS, "post_report()", Outcome("denied", refused), (), {},
                             frozenset())  # fmt: skip
     assert block.endswith("→  ⛔ DENIED: report_state_mismatch")
-    headline = "prod-checkout: degraded (health check r-1, 07:07 UTC)"
+    headline = "prod-checkout: degraded (health check r-1, 02:07 New York / 07:07 UTC)"
     posted = Outcome("allowed", {"ok": True, "result": {"message_id": 1, "headline": headline}})
     block, _ = render_brief(STATUS, "post_report()", posted, (), {}, frozenset())
     words = " ".join(block.split("→  ✅")[1].split())

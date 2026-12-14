@@ -419,14 +419,13 @@ def example_log(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 
 
 def test_cli_verify_ok(example_log: Path, capsys: pytest.CaptureFixture[str]) -> None:
-    assert main(["audit", "verify", str(example_log)]) == 0
+    assert main(["audit", "verify", str(example_log)]) == 1  # no anchor file beside it
+    capsys.readouterr()
+    assert main(["audit", "verify", str(example_log), "--no-anchor"]) == 0
     head = json.loads(EXAMPLE[2])["hash"]
     out = capsys.readouterr().out.splitlines()
     assert out[0] == f"OK: 3 lines, head {head}"
-    assert out[1] == (
-        f"anchors: none at {example_log}.anchors; a cut log cannot be detected (R7): "
-        "pass --anchor FILE"
-    )
+    assert out[1] == "anchors: not checked (--no-anchor); a cut log cannot be detected (R7)"
 
 
 def test_cli_verify_reports_problems(example_log: Path, capsys: pytest.CaptureFixture[str]) -> None:

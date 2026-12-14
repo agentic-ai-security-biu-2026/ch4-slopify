@@ -31,6 +31,7 @@ from clausewall.compiler.case_claims import (
     stated_evidence,
 )
 from clausewall.compiler.case_model import ApprovedCall, Case, ClaimReport
+from clausewall.compiler.definitions import rereads
 from clausewall.compiler.ir import (
     AnyRule,
     ApprovalRule,
@@ -69,6 +70,12 @@ class _Request:
     principal: str
     tool: str
     env: Environment | None  # None = the platform
+    evaluated: str | None = None  # the tool the gateway re-reads the call as (its SQL), if any
+
+    @property
+    def tools(self) -> tuple[str, ...]:
+        """The tools the call is decided as: itself, and the tool it is re-read as."""
+        return (self.tool,) if self.evaluated is None else (self.tool, self.evaluated)
 
 
 @dataclass(frozen=True)
@@ -131,11 +138,16 @@ class _Generator:
     def permitted(self, req: _Request) -> bool:
         return req.tool in (GRANT_ACTIONS if req.role == "engineer" else self.catalog.tools)
 
+    def covers(self, rule: AnyRule, tool: str) -> bool:
+        group = GRANT_GROUP if tool in GRANT_ACTIONS else self.catalog.tools[tool].group
+        return not ({tool} | self.catalog.group_closure(group)).isdisjoint(rule.actions)
+
     def in_scope(self, rule: AnyRule, req: _Request) -> bool:
-        group = GRANT_GROUP if req.tool in GRANT_ACTIONS else self.catalog.tools[req.tool].group
+        """A re-read call is in scope if the rule covers the tool called or the tool it is
+        re-read as: the gateway decides it against both (``engine.decide_reread``)."""
         return (
             rule.principal in ("anyone", req.role)
-            and not ({req.tool} | self.catalog.group_closure(group)).isdisjoint(rule.actions)
+            and any(self.covers(rule, tool) for tool in req.tools)
             and (
                 rule.resource == "any"
                 or (req.env is not None and req.env.tier in rule.resource.tiers)
@@ -280,6 +292,7 @@ class _Generator:
         others = sorted(set(fired) - {rule.clause_id, *also})
         age = facts.elevation_age
         return Case(
+            evaluated_as=req.evaluated,
             clause_id=rule.clause_id,
             name=f"{'+'.join((rule.clause_id, *also))}: {what}",
             principal=f"{_TYPE[req.role]}::{req.principal}",
@@ -432,6 +445,34 @@ class _Generator:
                 yield self.case(rule, f"{what} [{req.tool}]", req, change)
         if isinstance(rule, EvidenceRule) and rule.evidence == _CLAIMS_EVIDENCE:
             yield from self.claim_cases(rule, reqs[0])
+        yield from self.reread_cases(rule)
+
+    # -- calls the gateway re-reads as another tool (SQL, CONTRACTS.md 6.1) --
+
+    def reread_cases(self, rule: AnyRule) -> Iterator[Case]:
+        """For each re-read the rule covers by either tool (``db_write`` read as
+        ``drop_database``, ``db_query`` read as ``drop_database`` or ``db_write``): the call
+        with the rule violated, then satisfied. A rule naming only the tool called (``db_write``)
+        or only the group of it (Read) must still hold the re-read call: the round-7 hole, where
+        only the evaluated tool was decided, fails the violated case."""
+        roles = ROLES if rule.principal == "anyone" else (rule.principal,)
+        violation = self.violation(rule)
+        for tool, evaluated in rereads(self.catalog):
+            if not any(self.covers(rule, t) for t in (tool, evaluated)):
+                continue
+            has_env = self.catalog.tools[tool].resource_arg
+            reqs = [
+                replace(self.request(role, tool, env), evaluated=evaluated)
+                for role in roles
+                if self.permitted(_Request(role, "", tool, None))
+                for env in (self.inventory.environments if has_env else (None,))
+            ]
+            req = next((r for r in reqs if self.in_scope(rule, r)), None)
+            if req is None:
+                continue
+            label = f"{tool} re-read as {evaluated}"
+            yield self.case(rule, f"{label}, violated [{tool}]", req, violation)
+            yield self.case(rule, f"{label}, satisfied [{tool}]", req, {})
 
     def binding(self, rule: ApprovalRule, req: _Request) -> Iterator[tuple[str, _Change]]:
         """One approval short of the count on the exact call, plus one that must not count: of

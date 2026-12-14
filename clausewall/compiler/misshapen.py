@@ -15,7 +15,9 @@ the parser from slots and read back before it is offered):
 - an instruction to a person ("Never let an agent X");
 - "It is forbidden for agents to X";
 - an exemption ("X does not require approval ...");
-- "Not even engineers may X", which implies a rule for everyone else.
+- "Not even engineers may X", which implies a rule for everyone else;
+- "Neither X nor Y may ..." where X and Y are not together every principal (that case is read as
+  "No one may ...", in ``rewrites``): one rule restricts one principal.
 
 "No configuration may be deployed ..." (no agent named) is not misshapen: it binds anyone, as the
 real runbook's P3b does.
@@ -45,6 +47,7 @@ _FORBIDDEN_FOR = re.compile(
 )
 _EXEMPTION = re.compile(r"\b(?:do|does)(?: not| n t) (?:require|need)\b")
 _NOT_EVEN = re.compile(rf"not even (?P<who>.+?) {_MODAL} (?P<act>.+)")
+_NEITHER = re.compile(rf"neither (?P<a>.+?) nor (?P<b>.+?) {_MODAL} (?P<act>.+)")
 _MARKER_TAIL = re.compile(r" (?:unless|without|only with|during|,) .*$")
 _GENERIC = "'No <who> may <action> on <tiers>.'"
 
@@ -146,6 +149,14 @@ def misshapen(text: str, raw: str, principals: Mapping[str, str], suggest: Sugge
             "'does not require approval' states an exemption, but a rule can only add a "
             "restriction: a call no rule restricts is already allowed. Delete this bullet; if "
             "another rule holds these calls, narrow that rule instead."
+        )
+    if neither := _NEITHER.fullmatch(text):
+        rules = [
+            _fix(suggest(neither[w], neither["act"]), f"'No {neither[w]} may ...'") for w in "ab"
+        ]
+        return (
+            f"'Neither {neither['a']}s nor {neither['b']}s may ...' names two principals, but one "
+            f"rule restricts one principal. Write two bullets: {rules[0]} and {rules[1]}."
         )
     if even := _NOT_EVEN.fullmatch(text):
         everyone = suggest("one", even["act"])

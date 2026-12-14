@@ -7,7 +7,10 @@ environment tiers it names, the numbers it states (digits and number words), whe
 word that forbids or restricts at all ("Agents may deploy to staging" has none, so a proposal,
 which always restricts, reverses it), and whether it states a condition or exception ("unless",
 "except", "only", "but", "without") that the proposal dropped, or the proposal adds one the
-sentence never states. A disagreement is printed as a WARNING; an agreement proves nothing, and
+sentence never states. Two reversals a word list can also see: a tier the sentence excludes ("in
+staging, not production"; "except", "other than", "outside", "non-") that the proposal covers,
+and a sentence that negates twice ("It is not true that agents may not ..."), which grants. A
+disagreement is printed as a WARNING; an agreement proves nothing, and
 the proposal is still labelled as unchecked in meaning.
 """
 
@@ -68,6 +71,20 @@ _CONDITION_HE = ("אלא", "חוץ", "מלבד", "רק", "אבל", "בלי", "ל
 _HE_PREFIXES = "והשכלבמ"  # one-letter prefixes a Hebrew word may carry ("ולא", "שרק")
 
 
+# a tier word right after a word that excludes it: "not production", "except on staging"
+_EXCLUDE_EN = (
+    r"(?:\bnot|\bexcept|\bexcluding|\bother than|\boutside(?: of)?|\bnon-?)"
+    r"(?:\s+(?:in|on|to|the|for|any))*\s*"
+)
+_EXCLUDE_HE = ("לא", "חוץ", "מלבד", "למעט")
+# "it is not true that ... not": a negation of a negation, which grants
+_DOUBLE_EN = re.compile(
+    r"\bnot\s+(?:true|the\s+case|so)\b.*?\b(?:no|not|never|cannot|\w+n['\u2019]?t)\b",
+    re.IGNORECASE,
+)
+_DOUBLE_HE = re.compile(r"לא\s+נכון\s+ש.*?(?:\bלא\b|אסור|אין)")
+
+
 def _hebrew_words(text: str, words: Iterable[str]) -> list[str]:
     """The words of ``words`` that stand in ``text`` as whole tokens, a prefix or two allowed."""
     tokens = re.findall(r"[\u0590-\u05ff']+", text)
@@ -110,6 +127,24 @@ def sentence_tiers(text: str) -> set[str]:
     return found | {tier for word, tier in _TIERS_HE.items() if word in text}
 
 
+def excluded_tiers(text: str) -> set[str]:
+    """The tiers the sentence names only to exclude them ("not production", "except staging")."""
+    lower = text.lower()
+    found = {
+        tier for word, tier in _TIERS_EN.items() if re.search(rf"{_EXCLUDE_EN}{word}\b", lower)
+    }
+    for word, tier in _TIERS_HE.items():
+        for lead in _EXCLUDE_HE:
+            if re.search(rf"{lead}\s+\S{{0,3}}{word}", text):
+                found.add(tier)
+    return found
+
+
+def negates_twice(text: str) -> bool:
+    """'It is not true that agents may not ...': the outer negation cancels the inner one."""
+    return bool(_DOUBLE_EN.search(text) or _DOUBLE_HE.search(text))
+
+
 def sentence_numbers(text: str) -> set[int]:
     lower = text.lower()
     found = {int(d) for d in re.findall(r"\d+", lower)}
@@ -142,6 +177,13 @@ def _names(items: Iterable[object]) -> str:
 
 def _meaning_warnings(original: str, rule: AnyRule) -> list[str]:
     """Polarity and condition: the reversals a grammar check cannot see."""
+    if negates_twice(original):
+        return [
+            "WARNING: your sentence negates twice ('not true that ... not'), so it reads as a "
+            "permission. The proposed rule forbids or holds calls, and Clausewall compiles only "
+            "restrictions, so it may say the opposite of your sentence. Do not sign it unless a "
+            "restriction is what you meant."
+        ]
     if not sentence_restricts(original):
         return [
             "WARNING: your sentence has no word that forbids or restricts (no, not, never, must, "
@@ -169,7 +211,12 @@ def warnings(original: str, rule: AnyRule, all_tiers: Iterable[str]) -> list[str
     with its polarity or its condition (module docstring)."""
     lines = _meaning_warnings(original, rule)
     said, proposed = sentence_tiers(original), rule_tiers(rule, all_tiers)
-    if said and said != proposed:
+    if excluded := excluded_tiers(original) & proposed:
+        lines.append(
+            f"WARNING: your sentence excludes the tier(s) {_names(excluded)}, but the proposed "
+            "rule applies to them. Do not sign it until they match."
+        )
+    elif said and said != proposed:
         lines.append(
             f"WARNING: your sentence names the tier(s) {_names(said)}, but the proposed rule "
             f"applies to {_names(proposed)}. Do not sign it until they match."

@@ -20,9 +20,11 @@ from clausewall.compiler.build import (
     check_bundle,
     compile_preview,
     compile_runbook,
+    definitions_preview,
     evidence_dir,
     remove_signoff,
     sign_clause,
+    sign_definitions,
 )
 from clausewall.compiler.cases import render_results
 from clausewall.compiler.clauses import ClauseError
@@ -129,7 +131,32 @@ def _show(args: argparse.Namespace) -> int:
     return 0
 
 
+def _definitions(args: argparse.Namespace) -> int:
+    """Show, or sign once for the policy set, the shared definitions rules bind by hash."""
+    try:
+        if args.show or args.signer is None:
+            text, problem = definitions_preview(Path.cwd(), args.runbook, args.policies_dir)
+            print(f"Definitions to sign:\n{_indent(text)}")
+            print(f"Sign-off now: {'approved' if problem is None else f'NOT SIGNED ({problem})'}")
+            return 0 if args.show else 1
+        signed_at = utc_text(datetime.now(UTC))
+        text = sign_definitions(
+            Path.cwd(), args.runbook, args.policies_dir, args.signer, signed_at, args.key
+        )
+    except _INPUT_ERRORS as exc:
+        print(f"NOT SIGNED: {exc}")
+        return 1
+    print(f"Signed definitions:\n{_indent(text)}")
+    print(f"Signed by {args.signer} at {signed_at} with Ed25519 (exactly the text above).")
+    return 0
+
+
 def _signoff(args: argparse.Namespace) -> int:
+    if args.definitions:
+        return _definitions(args)
+    if args.clause_id is None:
+        print("NOT SIGNED: name a clause, or --definitions")
+        return 1
     if args.show:
         return _show(args)
     if args.signer is None:
@@ -208,7 +235,12 @@ def add_compiler_commands(commands: "argparse._SubParsersAction[argparse.Argumen
     build.add_argument("--out", type=Path, default=DEFAULT_OUT)
     build.set_defaults(run=_compile)
     sign = commands.add_parser("signoff", help="sign a clause's current back-translation")
-    sign.add_argument("clause_id")
+    sign.add_argument("clause_id", nargs="?")
+    sign.add_argument(
+        "--definitions",
+        action="store_true",
+        help="sign (or with --show, print) the shared definitions, once for the policy set",
+    )
     sign.add_argument("--as", dest="signer", help="engineer id in the inventory")
     sign.add_argument(
         "--remove", action="store_true", help="retire the sign-off of a clause deleted on purpose"

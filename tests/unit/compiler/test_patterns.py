@@ -80,7 +80,7 @@ def test_window_variations(text: str, actions: tuple, tiers: tuple, principal: s
     [
         ("two different engineers", "given within the last 30 minutes", 2, 30, "minutes"),
         ("three different engineers", "within the last 10 minutes", 3, 10, "minutes"),
-        ("4 distinct engineers", "given within the last 1 hour", 4, 1, "hours"),
+        ("3 distinct engineers", "given within the last 1 hour", 3, 1, "hours"),
         ("one engineer", "within the last 90 seconds", 1, 90, "seconds"),
     ],
 )

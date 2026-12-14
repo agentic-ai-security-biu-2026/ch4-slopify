@@ -26,11 +26,18 @@ from pydantic import BaseModel, ValidationError
 from clausewall.canonical import sha256_hex, sha256_json
 from clausewall.catalog import Catalog, Environment, Inventory
 from clausewall.claim_table import CLAIMS_FILE, ClaimTable, ClaimTableError, load_claim_table
-from clausewall.compiler.backtranslate import back_translation_parts, signoff_problem
+from clausewall.compiler.backtranslate import back_translation_parts, runbook_name, signoff_problem
 from clausewall.compiler.ir import AnyRule, Calendar, Signoff, load_rule
 from clausewall.compiler.statement import signed_statement
 
-from .ed25519 import PinnedKeyError, PinnedKeys, pinned_keys, signoff_payload, verify
+from .ed25519 import (
+    PinnedKeyError,
+    PinnedKeys,
+    definitions_payload,
+    pinned_keys,
+    signoff_payload,
+    verify,
+)
 from .model import AuditCheckInputError
 
 Window = tuple[str, datetime, datetime]
@@ -117,14 +124,43 @@ def _signed_problem(
     calendars: Mapping[str, Calendar],
     claims: ClaimTable | None,
     keys: PinnedKeys | None,
+    definitions: object = None,
 ) -> str | None:
     """Today's text must be the signed one, and the signer's pinned key must have signed
-    today's statement (``clausewall.compiler.statement``)."""
+    today's statement (``clausewall.compiler.statement``); a rule that binds the shared
+    definitions needs their sign-off in the manifest (``definitions``) to verify too."""
     problem = signoff_problem(rule, catalog, inventory, calendars, claims)
     if problem is not None:
         return problem
     parts = back_translation_parts(rule, catalog, inventory, calendars, claims)
-    return _signature_problem(rule, signed_statement(rule.clause_id, parts), keys)
+    problem = _signature_problem(rule, signed_statement(rule.clause_id, parts), keys)
+    if problem is None and parts.definitions is not None:
+        return _definitions_problem(definitions, parts.definitions, keys, inventory.engineers)
+    return problem
+
+
+def _definitions_problem(
+    entry: object, digest: str, keys: PinnedKeys | None, engineers: tuple[str, ...]
+) -> str | None:
+    """The checker's own check of the shared definitions' sign-off (CONTRACTS.md section 8):
+    over exactly the sha256 of the definitions regenerated from the pinned ``tools.yaml``."""
+    signoff = entry.get("signoff") if isinstance(entry, dict) else None
+    if not isinstance(signoff, dict):
+        return "the shared definitions it binds are not signed into this bundle"
+    signed_by, signed_at = signoff.get("signed_by"), signoff.get("signed_at")
+    if signoff.get("status") != "approved" or not isinstance(signed_at, str):
+        return "the shared definitions it binds are not approved"
+    if signoff.get("statement_sha256") != digest or signoff.get("text_sha256") != digest:
+        return "the shared definitions signed are not today's"
+    if not isinstance(signed_by, str) or signed_by not in engineers:
+        return f"the definitions were signed by {signed_by!r}, not an inventory engineer"
+    if keys is None:
+        return "no engineer public keys pinned in the manifest to verify the definitions against"
+    payload = definitions_payload(
+        definitions_sha256=digest, status="approved", signed_by=signed_by, signed_at=signed_at
+    )
+    problem = verify(keys, signed_by, payload, signoff.get("signature"))
+    return None if problem is None else f"definitions signature invalid: {problem}"
 
 
 def _signature_problem(rule: AnyRule, statement: str, keys: PinnedKeys | None) -> str | None:
@@ -142,7 +178,7 @@ def _signature_problem(rule: AnyRule, statement: str, keys: PinnedKeys | None) -
         return "stale: the signed statement is not today's"
     payload = signoff_payload(
         clause_id=rule.clause_id,
-        file=rule.source.file,
+        file=runbook_name(rule.source.file),
         line=rule.source.line,
         source_sha256=rule.source.sha256,
         statement_sha256=digest,
@@ -161,6 +197,7 @@ def _bind_fields(
     calendars: Mapping[str, Calendar],
     claims: ClaimTable | None,
     keys: PinnedKeys | None,
+    definitions: object = None,
 ) -> None:
     """Each rule's fields must give back exactly its signed text (module docstring), and its
     Ed25519 sign-off must verify against the pinned key of its signer. A window rule whose
@@ -169,7 +206,9 @@ def _bind_fields(
         if rule.kind == "window" and rule.calendar not in calendars:
             continue
         try:
-            problem = _signed_problem(rule, catalog, inventory, calendars, claims, keys)
+            problem = _signed_problem(
+                rule, catalog, inventory, calendars, claims, keys, definitions
+            )
         except Exception as exc:  # any failure to regenerate is a refusal, never a crash
             problem = f"{type(exc).__name__}: {exc}"
         if problem is not None:
@@ -298,7 +337,7 @@ def load_policy(bundle_dir: Path, evidence_dir: Path) -> Policy:
         windows[rule.clause_id] = calendar.utc_windows()
     keys = _keys(manifest)
     claims = _claims(bundle_dir, manifest, catalog)
-    _bind_fields(rules, catalog, inventory, calendars, claims, keys)
+    _bind_fields(rules, catalog, inventory, calendars, claims, keys, manifest.get("definitions"))
     return Policy(
         bundle_sha256=sha256_json(manifest),
         rules=rules,

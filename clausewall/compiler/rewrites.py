@@ -20,7 +20,12 @@ it does not understand is still refused:
   "it is forbidden for agents to ...", "never let agents ...", the passive with its agent
   ("... must not be dropped by agents"), "X is not allowed on production", "during the freeze
   no agent may ..." without the comma, "while a change freeze is in effect" (also leading the
-  sentence), "when the freeze is on";
+  sentence), "when the freeze is on", "if <calendar> is active" (a calendar the vocabulary names);
+- a phrase written before the rule: "In production, no agent may ..." (the location goes before
+  the rule's condition), "Unless two engineers approve ..., no agent may ..." (the condition goes
+  after the rule); "until (before) two engineers approve" is "unless two engineers approve";
+- "Neither agents nor engineers may ..." is "No one may ..." when the two are every principal
+  (any other pair is refused in ``misshapen``);
 - emphasis on a prohibition: "..., ever", "at any time", "under any circumstances", "may ever"
   and "must not ever" (", ever" next to a condition is not touched, so it is asked about);
 - punctuation: a comma before "unless", "without", "only if" or "only with";
@@ -248,6 +253,16 @@ def _window(text: str, calendars: Mapping[str, str]) -> str:
         r"during \g<cal>",
         text,
     )
+    # "if a freeze is active" says the same as "while ...", but only for a calendar the
+    # vocabulary names: "if production is on" stays as written, and is asked about
+    names = _alt(calendars)
+    if names:
+        text = re.sub(
+            rf"(?:^|(?<= ))(?<!only )if (?P<cal>{names}) is "
+            r"(?:in effect|active|in place|on|underway)(?= |$)",
+            r"during \g<cal>",
+            text,
+        )
     for name in sorted(calendars, key=len, reverse=True):
         head = f"during {name} "
         if text.startswith(head) and not text[len(head) :].startswith(","):
@@ -290,6 +305,57 @@ def _nouns(lex: Lexicon) -> _Nouns:
     return nouns
 
 
+# ---- a phrase written before the rule ----
+
+_RULE_START = re.compile(rf"^(?:no |.+? (?:{_MODAL}|is|are) )")
+# "in production, no agent may ...": a location or a condition that leads the sentence
+_FRONTED = re.compile(
+    r"(?P<lead>(?:on|in|to|against) (?:{tiers})(?: environment| tier)?"
+    r"|(?:unless|without|outside of|outside|after|before|until|if) .+?) , (?P<core>.+)"
+)
+# where a location goes in the rule: before its condition, if it has one
+_CONDITION_AT = re.compile(r" (?:unless|without|only with|only if|during|require approval) ")
+
+
+def _fronted(text: str, tiers: str) -> str:
+    """'In production, no agent may X' as 'no agent may X in production'; 'Unless two engineers
+    approve, no agent may X' as 'no agent may X unless two engineers approve'. The same words in
+    the order the shapes read: a location goes before the rule's condition, a condition after the
+    rule (where it is read, or asked about, as any other condition)."""
+    match = re.fullmatch(_FRONTED.pattern.format(tiers=tiers), text)
+    if match is None or not _RULE_START.match(match["core"]):
+        return text
+    lead, core = match["lead"], match["core"]
+    if lead.split()[0] in ("on", "in", "to", "against"):
+        at = _CONDITION_AT.search(core)
+        cut = at.start() if at else len(core)
+        return f"{core[:cut]} {lead}{core[cut:]}"
+    return f"{core} {lead}"
+
+
+# "neither agents nor engineers may X": no one of either; when the two cover every principal
+# the gateway knows, that is anyone (each other pair is refused in ``misshapen``)
+_NEITHER = re.compile(rf"neither (?P<a>.+?) nor (?P<b>.+?) (?P<modal>{_MODAL}) (?P<act>.+)")
+
+
+def _neither(text: str, principals: Mapping[str, str]) -> str:
+    match = _NEITHER.fullmatch(text)
+    if match is None or match["modal"] == "cannot":
+        return text
+    who = {principals.get(match["a"]), principals.get(match["b"])}
+    if who == {"agent", "engineer"}:
+        return f"no one {match['modal']} {match['act']}"
+    if len(who) == 1 and None not in who:
+        return f"no {match['a']} {match['modal']} {match['act']}"
+    return text
+
+
+# "until (before) two engineers approve": the approval that lifts the rule, as "unless" says it
+_UNTIL_APPROVED = re.compile(
+    r" (?:until|before) (?=(?:\S+ ){1,3}?(?:approve|approves|have approved)\b)"
+)
+
+
 # "..., unless ...": a comma before the condition is punctuation, not a word of the action
 _CONDITION_COMMA = re.compile(r" , (?=(?:unless|without|only if|only with) )")
 
@@ -300,6 +366,8 @@ def rewrite(text: str, lex: Lexicon) -> tuple[str, list[str]]:
     text = _CONDITION_COMMA.sub(" ", _nouns(lex)(_words(text)))
     text = _emphasis(_window(text, lex.tables["calendars"]))
     tiers = _alt(lex.tables["tiers"])
+    text = _fronted(text, tiers)
+    text = _UNTIL_APPROVED.sub(" unless ", _neither(text, principals))
     text = _conditions(_order(text, principals, tiers), principals)
     assumed: list[str] = []
     verbs = _alt(lex.verbs)

@@ -23,6 +23,7 @@ MANIFEST_ENTRY = "engineer_keys"
 SIGNOFF = "clausewall.signoff.v1"
 APPROVAL = "clausewall.approval.v2"
 ELEVATION = "clausewall.elevation.v1"
+DEFINITIONS = "clausewall.definitions.v1"
 _KEY_BYTES = 32
 
 
@@ -119,6 +120,21 @@ def signoff_payload(
         "line": line,
         "source_sha256": source_sha256,
         "statement_sha256": statement_sha256,
+        "status": status,
+        "signed_by": signed_by,
+        "signed_at": signed_at,
+    }
+
+
+def definitions_payload(
+    *, definitions_sha256: str, status: str, signed_by: str, signed_at: str
+) -> dict[str, object]:
+    """What the sign-off of the shared definitions signs (``clausewall.compiler.definitions``):
+    the sha256 of their text, the status, the signer and the time. Its own type, so it can
+    never be replayed as a clause sign-off or the reverse."""
+    return {
+        "type": DEFINITIONS,
+        "definitions_sha256": definitions_sha256,
         "status": status,
         "signed_by": signed_by,
         "signed_at": signed_at,

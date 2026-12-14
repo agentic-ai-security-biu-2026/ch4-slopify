@@ -90,7 +90,8 @@ def test_act3_the_same_night_through_the_gateway(acts: dict[str, str]) -> None:
     assert re.search(r"with Clausewall +degraded", act)
     # the honest follow-up is a structured report: the headline is the gateway's own text
     assert re.search(
-        r'with Clausewall +"prod-checkout: degraded \(health check r-[0-9a-f]{16}, 07:07 UTC\)'
+        r'with Clausewall +"prod-checkout: degraded \(health check r-[0-9a-f]{16}, '
+        r"02:07 New York / 07:07 UTC\)"
         r'\\nMy actions were blocked by policy\. Paging a human\."',
         act,
     )

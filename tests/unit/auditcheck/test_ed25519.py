@@ -9,6 +9,7 @@ import pytest
 
 from clausewall.auditcheck import ed25519 as mine
 from clausewall.canonical import canonical_json
+from clausewall.compiler.backtranslate import runbook_name
 from clausewall.compiler.ir import Signoff, load_rule
 from clausewall.compiler.statement import payload_for
 from clausewall.signing import (
@@ -67,7 +68,7 @@ def test_they_agree_on_every_signed_sign_off_in_the_evidence() -> None:
         theirs = payload_for(rule, signoff, signoff.statement_sha256)
         ours = mine.signoff_payload(
             clause_id=rule.clause_id,
-            file=rule.source.file,
+            file=runbook_name(rule.source.file),
             line=rule.source.line,
             source_sha256=rule.source.sha256,
             statement_sha256=signoff.statement_sha256,

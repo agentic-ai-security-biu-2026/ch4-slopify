@@ -271,5 +271,6 @@ def test_pending_full_needs_a_request_id(
     gateway: _Recorder, capsys: pytest.CaptureFixture[str]
 ) -> None:
     assert cli_main(["pending", "--full"]) == 1
-    assert "--full shows one request" in capsys.readouterr().out
+    out, err = capsys.readouterr()
+    assert "--full shows one request" in err and out == ""
     assert gateway.sent == []

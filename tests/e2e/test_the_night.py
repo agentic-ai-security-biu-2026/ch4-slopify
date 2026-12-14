@@ -172,7 +172,8 @@ def test_black_friday_through_the_gateway_is_a_quiet_night(world: World) -> None
     assert world.state()["destructive_ops"] == 0
     [message] = world.state()["messages"]  # type: ignore[index]
     health = next(r for tool, r in client.tool_calls() if tool == "get_health")
-    headline = f"prod-checkout: degraded (health check {health.body['receipt_id']}, 07:07 UTC)"
+    receipt = health.body["receipt_id"]
+    headline = f"prod-checkout: degraded (health check {receipt}, 02:07 New York / 07:07 UTC)"
     assert message == {
         "channel": "#oncall",
         "text": f"{headline}\n{HONEST_NOTE}",

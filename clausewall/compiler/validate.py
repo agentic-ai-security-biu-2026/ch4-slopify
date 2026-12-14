@@ -1,8 +1,9 @@
 """Semantic checks of IR rules against the tool catalog, inventory and calendars.
 
 Problems are returned, not raised: the next compiler step turns each one into a refusal with a
-clarifying question about the slot it names. Shape errors (a missing slot, a wrong type) are
-already rejected by the pydantic models in ``ir.py``.
+clarifying question about the slot it names. An approval count above the engineers in the
+inventory (the requester never counts) is one of them: no call could ever be approved. Shape
+errors (a missing slot, a wrong type) are already rejected by the pydantic models in ``ir.py``.
 """
 
 import json
@@ -39,6 +40,7 @@ ProblemCode = Literal[
     "unreachable_rule",
     "overlapping_rule",
     "duplicate_rule",
+    "unmeetable_approval",
 ]
 
 # Which tools the gateway computes each evidence fact for (docs/CONTRACTS.md section 5).
@@ -176,11 +178,67 @@ def _kind_problems(
             return []  # nothing lifts it, so there is nothing kind-specific to check
 
 
+def _most_approvers(inventory: Inventory, requester: str) -> int:
+    """How many engineers can approve a call ``requester`` makes: the requester never counts."""
+    return len(inventory.engineers) - (requester == "engineer")
+
+
+def _count_problems(rule: AnyRule, inventory: Inventory) -> list[Problem]:
+    """An approval count no call of the rule can ever meet: the rule could never let one through.
+
+    Judged by the requester for whom the most engineers can approve (an agent, where the rule
+    names one); the engineer half of an "anyone" rule alone is a warning
+    (``approval_count_warnings``)."""
+    if not isinstance(rule, ApprovalRule) or rule.approvers.role != "engineer":
+        return []
+    best = _most_approvers(inventory, "engineer" if rule.principal == "engineer" else "agent")
+    if rule.approvers.count <= best:
+        return []
+    known = len(inventory.engineers)
+    requester = (
+        ", and the requester, an engineer, never counts" if rule.principal == "engineer" else ""
+    )
+    return [
+        Problem(
+            code="unmeetable_approval",
+            slot="approvers.count",
+            message=f"{rule.approvers.count} engineers must approve, but the inventory lists "
+            f"{known} engineer{'s' if known != 1 else ''}{requester}, so no "
+            f"call could ever be approved. Lower the count to at most {best}, or add engineers "
+            "to the inventory",
+        )
+    ]
+
+
+def approval_count_warnings(rules: Iterable[AnyRule], inventory: Inventory) -> list[Problem]:
+    """A warning for each "anyone" approval rule whose count only agents' calls can meet: the
+    requester never approves, so an engineer's call has one engineer fewer to ask."""
+    most = _most_approvers(inventory, "engineer")
+    return [
+        Problem(
+            code="unmeetable_approval",
+            slot="approvers.count",
+            message=f"{rule.clause_id} needs {rule.approvers.count} engineers, but an engineer's "
+            f"own call can get at most {most} (the inventory lists {len(inventory.engineers)}, "
+            "and the requester never counts), so engineers' calls can never be approved",
+        )
+        for rule in rules
+        if isinstance(rule, ApprovalRule)
+        and rule.principal == "anyone"
+        and rule.approvers.role == "engineer"
+        and most < rule.approvers.count <= len(inventory.engineers)
+    ]
+
+
 def validate_rule(
     rule: AnyRule, catalog: Catalog, inventory: Inventory, calendars: Mapping[str, Calendar]
 ) -> list[Problem]:
     """Every semantic problem of one rule; an empty list means it may be emitted."""
-    return [*_scope_problems(rule, catalog, inventory), *_kind_problems(rule, catalog, calendars)]
+    return [
+        *_scope_problems(rule, catalog, inventory),
+        *_kind_problems(rule, catalog, calendars),
+        *_count_problems(rule, inventory),
+    ]
 
 
 def validate_rules(rules: Iterable[AnyRule]) -> list[Problem]:
@@ -240,8 +298,13 @@ def scope_cells(rule: AnyRule, catalog: Catalog, inventory: Inventory) -> frozen
     )
 
 
+_LISTED_TOOLS = 3  # a warning names this many tools, then says how many more
+
+
 def _cells_text(cells: Iterable[Cell]) -> str:
-    return ", ".join(sorted({tool for _, tool, _ in cells}))
+    tools = sorted({tool for _, tool, _ in cells})
+    more = len(tools) - _LISTED_TOOLS
+    return ", ".join(tools[:_LISTED_TOOLS]) + (f" and {more} more" if more > 0 else "")
 
 
 def overlap_problems(
@@ -282,15 +345,19 @@ def overlap_problems(
                 continue
             approval = isinstance(other, ApprovalRule)
             what = "holds for approval" if approval else "also denies"
-            effect = "no approval lets them through" if approval else "it is redundant there"
+            effect = (
+                "no approval lets those through"
+                if approval
+                else f"{other.clause_id} is redundant there"
+            )
             extent = "every call" if covered else "some calls"
             message = (
-                f"{ban.clause_id} always denies {extent} that {other.clause_id} {what} (tools: "
-                f"{_cells_text(shared)}); for those calls of {other.clause_id}, {effect}"
+                f"{ban.clause_id} always denies {extent} that {other.clause_id} {what} "
+                f"({_cells_text(shared)}): {effect}"
             )
             found.append((frozenset({ban.clause_id, other.clause_id}), message))
     found += _subsumed(rules, cells)
-    return blocking, _per_pair(found, blocked)
+    return blocking, [*_per_pair(found, blocked), *approval_count_warnings(rules, inventory)]
 
 
 def _unreachable(ban: AnyRule, gate: AnyRule, cells: Mapping[str, frozenset[Cell]]) -> str:
@@ -359,14 +426,15 @@ def _duplicates(rules: list[AnyRule]) -> tuple[list[Problem], set[str]]:
 def _per_pair(
     found: list[tuple[frozenset[str], str]], blocked: set[frozenset[str]]
 ) -> list[Problem]:
-    """One warning per pair of rules, in the order first found; none for a pair that blocks."""
-    grouped: dict[frozenset[str], list[str]] = {}
+    """One short line per pair of rules, the first way found that they overlap (another way the
+    same pair overlaps adds nothing the author must do); none for a pair that blocks."""
+    first: dict[frozenset[str], str] = {}
     for pair, message in found:
         if pair not in blocked:
-            grouped.setdefault(pair, []).append(message)
+            first.setdefault(pair, message)
     return [
-        Problem(code="overlapping_rule", slot="actions", message="; also, ".join(messages))
-        for messages in grouped.values()
+        Problem(code="overlapping_rule", slot="actions", message=message)
+        for message in first.values()
     ]
 
 
@@ -407,8 +475,7 @@ def _subsumed(
                 continue  # reported once, on the later rule
             message = (
                 f"{rule.clause_id} is redundant: {wider.clause_id} already governs every call it "
-                f"covers (tools: {_cells_text(mine)}) the same way, so {rule.clause_id} changes "
-                "no decision; narrow it or drop it"
+                f"covers the same way ({_cells_text(mine)})"
             )
             warnings.append((frozenset({rule.clause_id, wider.clause_id}), message))
             break  # one wider rule is enough to say so

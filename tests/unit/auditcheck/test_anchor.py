@@ -154,3 +154,16 @@ def test_cli_check_uses_the_anchor_file_beside_the_log(
     out = capsys.readouterr().out
     assert "tail was removed" in out and f"anchors: {_anchor(ran)}" in out
     assert main([*args, "--no-anchor"]) == 0
+
+
+def test_cli_check_refuses_a_cut_log_whose_anchor_file_was_deleted(
+    ran: History, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Council round 7: with the anchor file deleted too, check said OK and printed a note."""
+    monkeypatch.setenv("CLAUSEWALL_RECEIPT_KEY", KEY)
+    args = ["audit", "check", str(ran.path), "--bundle", str(BUNDLE)]
+    _truncate(ran, 2)
+    _anchor(ran).unlink()
+    assert main(args) == 1
+    assert "FAILED: no anchor file for this non-empty log" in capsys.readouterr().out
+    assert main([*args, "--no-anchor"]) == 0

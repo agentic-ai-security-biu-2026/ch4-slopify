@@ -6,10 +6,21 @@ bullet, or a blank line followed by a line that is not indented under it. As in 
 indented under the bullet (at least as far as its text) after a blank line is a further paragraph
 of the same item: it is joined to the sentence, which must then parse or is refused, so "No agent
 may deploy.\n\n  Unless two engineers approved ..." is never read as the first sentence alone.
-Headings, prose, one-line HTML comments (never rendered) and fenced code blocks are ignored,
-except a prose line that reads as a rule
-(it has "may", "must", "never", "unless", "forbidden", ... ): a person reads it as one, so
-skipping it would be a silent drop, and it is refused (make it a bullet or reword it).
+Headings, prose, HTML comments (never rendered) and fenced code blocks are ignored, except
+where ignoring them would make the compiled rules differ from what a reviewer sees rendered
+(``markdown_blocks.py`` holds the CommonMark rules used):
+- a prose line or heading that reads as a rule ("may", "must", "never", "unless", "forbidden",
+  "exempt", ...), or that names a tier ("staging", "prod" ...), an operation ("delete",
+  "deploying" ...) or the id of a clause given above it ("R1 also covers ..."), a table row
+  included: a person reads it as part of a rule, so it is refused, never skipped. ``#word``
+  without a space is text, not a heading (so under a bullet it is part of the sentence);
+- a code fence (``` or ~~~) is closed only by the same character at least as long; a fence never
+  closed, or a fence inside a clause, is refused, and a bullet inside a fence is never a rule;
+- an HTML comment or tag, or strikethrough (``~~``), inside a clause is refused, as is a rule
+  bullet inside a multi-line comment, a comment never closed, text after ``-->`` on its line,
+  and text right after a one-line comment that ends a clause (it is not part of the rule when
+  rendered). A one-line comment on its own line after a clause is skipped
+  (``clausewall suggest`` keeps the original sentence in one).
 
 Errors, not guesses (``ClauseError``, with ``file:line``):
 - a top-level list item without a bold id and an em dash (``—``) separator;
@@ -36,6 +47,18 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from clausewall.canonical import sha256_hex
+from clausewall.compiler.markdown_blocks import (
+    Fence,
+    fence_closes,
+    fence_open,
+    is_comment_line,
+    is_fence_like,
+    is_heading,
+    markup,
+    names_rule_subject,
+    opens_comment_block,
+    opens_inline_comment,
+)
 
 RESERVED_IDS = frozenset({"baseline"})  # the @clause value of baseline permits
 
@@ -52,11 +75,11 @@ _LIST_STEM = re.compile(
     re.IGNORECASE,
 )
 _CONDITION = re.compile(r"\b(?:unless|without|only|except|if|but)\b", re.IGNORECASE)
-_COMMENT = re.compile(r"\s*<!--(?:(?!-->).)*-->\s*")
 # a prose line a person reads as a rule: a modal, a negation of permission, or a condition
 _RULE_WORDS = re.compile(
     r"\b(?:may|must|mustn['\u2019]?t|shall|never|cannot|can['\u2019]?t|unless|except|forbidden"
-    r"|prohibited|banned|not allowed|not permitted|only if|requires? approval)\b",
+    r"|prohibited|banned|not allowed|not permitted|only if|requires? approval"
+    r"|exempt(?:s|ed|ion|ions)?)\b",
     re.IGNORECASE,
 )
 
@@ -111,107 +134,250 @@ def _list_clauses(
     return out
 
 
-def _prose(file: str, number: int, raw: str, after_clause: bool) -> None:
-    """A prose line outside any bullet: ignored, unless a person would read it as a rule."""
-    word = _RULE_WORDS.search(raw)
-    if word is None:
-        return
-    where = (
-        "text after a clause, after a blank line and not indented under its bullet"
-        if after_clause
-        else "outside any bullet"
-    )
-    raise ClauseError(
-        f"{file}:{number}: this line reads as a rule ('{word.group()}') but is {where}, so it "
-        "would be ignored. "
-        "Make it a bullet ('- **<id>** — <sentence>'), indent it under the bullet it belongs to "
-        "(at least as far as the bullet's text), or reword it so it states no rule."
-    )
+def _ids(clause_id: str) -> set[str]:
+    """``clause_id`` and, for a clause split from a list (``P9-1``), its parent's id."""
+    return {clause_id, clause_id.rsplit("-", 1)[0]} if "-" in clause_id else {clause_id}
+
+
+class _Splitter:
+    """One pass over the lines; every structure it cannot map 1:1 to a clause is an error."""
+
+    def __init__(self, file: str) -> None:
+        self.file = file
+        self.clauses: list[Clause] = []
+        self.ids: set[str] = set()  # clause ids given so far (prose naming one is refused)
+        self.open_item: tuple[int, str, list[str]] | None = None  # (line, body, continuation)
+        self.subs: list[tuple[int, list[str]]] = []  # the open item's sub-bullets
+        self.sub_indent = 0
+        self.content = 0  # the column where the open item's text starts (CommonMark)
+        self.blank = False  # a blank line since the open item's last line
+        self.closed = False  # a clause was just closed by a blank line, only blanks since
+        self.fence: Fence | None = None  # an open fenced code block
+        self.comment = 0  # line of an open multi-line HTML comment (0: none)
+        self.after_comment = ""  # id of the clause a one-line comment just ended
+
+    def error(self, number: int, message: str) -> ClauseError:
+        return ClauseError(f"{self.file}:{number}: {message}")
+
+    def open_id(self) -> str:
+        head = _HEAD.match(self.open_item[1]) if self.open_item else None
+        return head["id"] if head else "?"
+
+    def close(self) -> None:
+        if self.open_item is not None and self.subs:
+            new = _list_clauses(self.file, _list_stem(self.file, *self.open_item), self.subs)
+            self.subs.clear()
+        elif self.open_item is not None:
+            new = [_make(self.file, *self.open_item)]
+        else:
+            new = []
+        self.clauses.extend(new)
+        for clause in new:
+            self.ids |= _ids(clause.id)
+        self.open_item, self.blank = None, False
+
+    def inside(self, indent: int) -> bool:
+        """A line at ``indent`` would belong to the open clause (CommonMark containment)."""
+        return self.open_item is not None and indent >= self.content
+
+    def line(self, number: int, raw: str) -> None:
+        if self.fence is not None:
+            if fence_closes(self.fence, raw):
+                self.fence = None
+            return  # a line inside a fence is code, never a rule
+        if self.comment:
+            self.in_comment(number, raw)
+            return
+        indent = len(raw) - len(raw.lstrip())
+        if is_fence_like(raw) and self.fence_line(number, raw, indent):
+            return
+        if self.comment_line(number, raw, indent):
+            return
+        after, self.after_comment = self.after_comment, ""
+        if _STRAY_HEAD.search(raw) and not _ITEM.match(raw):
+            # "• **P1** — ...", an indented "    - **P1** — ..." or a heading: it reads as a rule
+            # to a person but is not a top-level bullet, so it would be skipped without a word.
+            raise self.error(number, "clause-like '**<id>** —' outside a top-level bullet")
+        if item := _ITEM.match(raw):
+            self.close()
+            self.no_markup(number, item["body"], "this clause")
+            self.open_item, self.content = (number, item["body"], []), item.start("body")
+            self.closed = False
+            return
+        if not raw.strip():
+            self.blank = self.blank or self.open_item is not None
+            return
+        if is_heading(raw):
+            self.heading(number, raw, indent)
+            return
+        if self.open_item is not None and self.blank and indent < self.content:
+            # after a blank line, a line not indented under the bullet ends it (CommonMark)
+            self.close()
+            self.closed = True
+        if self.open_item is None:
+            self.prose(number, raw, after)
+            return
+        self.no_markup(number, raw, f"clause {self.open_id()}")
+        self.continuation(number, raw, indent)
+
+    def fence_line(self, number: int, raw: str, indent: int) -> bool:
+        """Handle a line that looks like a code fence; ``False`` if it is plain text."""
+        if self.open_item is not None and (indent >= self.content or indent > 3):
+            raise self.error(
+                number,
+                f"a code fence inside clause {self.open_id()}: a rule cannot hold a code block; "
+                "end the clause (a blank line, then the fence unindented) or remove the fence",
+            )
+        fence = fence_open(raw, number)
+        if fence is None:
+            return False  # indented four or more outside a bullet: text, not a fence
+        self.close()
+        self.fence, self.closed = fence, False
+        return True
+
+    def comment_line(self, number: int, raw: str, indent: int) -> bool:
+        """Handle an HTML comment line or the start of a comment block; else ``False``."""
+        whole = is_comment_line(raw)
+        if not whole and not opens_comment_block(raw):
+            return False
+        if self.inside(indent) or (not whole and self.open_item is not None and not self.blank):
+            raise self.error(
+                number,
+                f"an HTML comment inside clause {self.open_id()}: it is not rendered, so the "
+                "reviewer would not see the text it hides or splits; remove it, or put it on "
+                "its own line after the clause",
+            )
+        if whole:
+            self.after_comment = self.open_id() if self.open_item is not None else ""
+            self.close()
+            return True  # a one-line comment is never rendered, so never read as a rule
+        self.close()
+        self.comment, self.closed = number, False
+        self.in_comment(number, raw.split("<!--", 1)[1])
+        return True
+
+    def in_comment(self, number: int, raw: str) -> None:
+        text, end, rest = raw.partition("-->")
+        if _STRAY_HEAD.search(text):
+            raise self.error(
+                number,
+                f"a rule inside an HTML comment (opened at line {self.comment}): it is not "
+                "rendered, so a reviewer cannot see it; delete it or take it out of the comment",
+            )
+        if not end:
+            return
+        if rest.strip():
+            raise self.error(
+                number,
+                "text after '-->' on the line that ends an HTML comment; move it to a line"
+                " of its own",
+            )
+        self.comment = 0
+
+    def heading(self, number: int, raw: str, indent: int) -> None:
+        if self.inside(indent):
+            raise self.error(number, f"a heading inside clause {self.open_id()}")
+        self.close()
+        self.closed = False
+        _check_prose(self.file, number, raw, "a heading", self.ids)
+
+    def prose(self, number: int, raw: str, after_comment: str) -> None:
+        if after_comment:
+            raise self.error(
+                number,
+                f"text right after the HTML comment that ends clause {after_comment}: it is not "
+                "part of the rule when rendered; put it in the rule's sentence or after a blank "
+                "line",
+            )
+        if opens_inline_comment(raw):
+            raise self.error(
+                number,
+                "an HTML comment that starts inside a line and runs past it; close it "
+                "on the same line or put '<!--' at the start of a line",
+            )
+        where = (
+            "text after a clause, after a blank line and not indented under its bullet"
+            if self.closed
+            else "outside any bullet"
+        )
+        _check_prose(self.file, number, raw, where, self.ids)
+        self.closed = False
+
+    def no_markup(self, number: int, raw: str, where: str) -> None:
+        if (name := markup(raw)) is not None:
+            raise self.error(
+                number,
+                f"{name} in {where}: rendered, it does not read as its text does, so it cannot "
+                "be compiled as written; remove it",
+            )
+
+    def continuation(self, number: int, raw: str, indent: int) -> None:
+        assert self.open_item is not None
+        if self.blank and self.subs and _SUB_ITEM.match(raw) is None:
+            raise self.error(
+                number,
+                "text after a blank line under a list; fold it into the clause or make it a clause",
+            )
+        self.blank = False
+        sub = _SUB_ITEM.match(raw)
+        if sub is not None and (not self.subs or indent == self.sub_indent):
+            if not self.subs:
+                _list_stem(self.file, *self.open_item)  # only a bare prohibition takes a list
+                self.sub_indent = indent
+            self.subs.append((number, [sub["body"]]))
+        elif _NESTED_ITEM.match(raw):
+            raise self.error(number, "nested list item; fold it into the clause")
+        elif self.subs and indent > self.sub_indent:
+            self.subs[-1][1].append(raw)  # a sub-bullet wrapped over several lines
+        elif self.subs:
+            raise self.error(number, "text after a list; make it a clause")
+        else:
+            self.open_item[2].append(raw)
+
+    def finish(self) -> tuple[Clause, ...]:
+        if self.fence is not None:
+            raise self.error(
+                self.fence.line,
+                "a code fence that is never closed: everything after it renders as code; close it",
+            )
+        if self.comment:
+            raise self.error(
+                self.comment,
+                "an HTML comment that is never closed: everything after it is "
+                "hidden; close it with '-->'",
+            )
+        self.close()
+        seen: set[str] = set()
+        for clause in self.clauses:
+            if clause.id in seen or clause.id in RESERVED_IDS:
+                raise self.error(clause.line, f"duplicate or reserved id {clause.id!r}")
+            seen.add(clause.id)
+        return tuple(self.clauses)
+
+
+def _check_prose(file: str, number: int, raw: str, where: str, ids: set[str]) -> None:
+    """Text outside any rule: ignored, unless a person would read it as (part of) a rule."""
+    if (word := _RULE_WORDS.search(raw)) is not None:
+        raise ClauseError(
+            f"{file}:{number}: this line reads as a rule ('{word.group()}') but is {where}, so "
+            "it would be ignored. "
+            "Make it a bullet ('- **<id>** — <sentence>'), indent it under the bullet it belongs "
+            "to (at least as far as the bullet's text), or reword it so it states no rule."
+        )
+    if (subject := names_rule_subject(raw, ids)) is not None:
+        raise ClauseError(
+            f"{file}:{number}: text outside a rule that names '{subject}' ({where}): a reader "
+            "may take it as part of a rule, but it would be ignored. Put it in the rule (or a "
+            "new bullet), or reword it so it names no tier, operation or clause id."
+        )
 
 
 def split_clauses(markdown: str, file: str) -> tuple[Clause, ...]:
     """Return the clauses of ``markdown`` in order; ``file`` is recorded as provenance."""
-    clauses: list[Clause] = []
-    open_item: tuple[int, str, list[str]] | None = None  # (line, body, continuation lines)
-    subs: list[tuple[int, list[str]]] = []  # the open item's sub-bullets: (line, text lines)
-    sub_indent = 0
-    content = 0  # the column where the open item's text starts (CommonMark's content indent)
-    blank = False  # a blank line since the open item's last line
-    closed = False  # a clause was just closed by a blank line, and only blank lines since
-    in_fence = False
-
-    def close() -> None:
-        nonlocal open_item, blank
-        if open_item is not None and subs:
-            clauses.extend(_list_clauses(file, _list_stem(file, *open_item), subs))
-            subs.clear()
-        elif open_item is not None:
-            clauses.append(_make(file, *open_item))
-        open_item, blank = None, False
-
+    splitter = _Splitter(file)
     for number, raw in enumerate(markdown.splitlines(), start=1):
-        indent = len(raw) - len(raw.lstrip())
-        if raw.lstrip().startswith("```"):
-            close()
-            in_fence, closed = not in_fence, False
-            continue
-        if in_fence:
-            continue
-        if _STRAY_HEAD.search(raw) and not _ITEM.match(raw):
-            # "• **P1** — ...", an indented "    - **P1** — ..." or a heading: it reads as a rule
-            # to a person but is not a top-level bullet, so it would be skipped without a word.
-            raise ClauseError(
-                f"{file}:{number}: clause-like '**<id>** —' outside a top-level bullet"
-            )
-        if item := _ITEM.match(raw):
-            close()
-            open_item, content, closed = (number, item["body"], []), item.start("body"), False
-            continue
-        if not raw.strip():
-            blank = blank or open_item is not None
-            continue
-        if _COMMENT.fullmatch(raw):
-            continue  # a one-line HTML comment is never rendered, so never read as a rule
-        if raw.startswith("#"):
-            close()
-            closed = False
-            continue
-        if open_item is not None and blank and indent < content:
-            # after a blank line, a line not indented under the bullet ends it (CommonMark)
-            close()
-            closed = True
-        if open_item is None:
-            _prose(file, number, raw, closed)
-            closed = False
-            continue
-        if blank and subs and _SUB_ITEM.match(raw) is None:
-            raise ClauseError(
-                f"{file}:{number}: text after a blank line under a list; fold it into the "
-                "clause or make it a clause"
-            )
-        blank = False
-        sub = _SUB_ITEM.match(raw)
-        if sub is not None and (not subs or indent == sub_indent):
-            if not subs:
-                _list_stem(file, *open_item)  # only a bare prohibition takes a list
-                sub_indent = indent
-            subs.append((number, [sub["body"]]))
-        elif _NESTED_ITEM.match(raw):
-            raise ClauseError(f"{file}:{number}: nested list item; fold it into the clause")
-        elif subs and indent > sub_indent:
-            subs[-1][1].append(raw)  # a sub-bullet wrapped over several lines
-        elif subs:
-            raise ClauseError(f"{file}:{number}: text after a list; make it a clause")
-        else:
-            open_item[2].append(raw)
-    close()
-
-    seen: set[str] = set()
-    for clause in clauses:
-        if clause.id in seen or clause.id in RESERVED_IDS:
-            raise ClauseError(f"{file}:{clause.line}: duplicate or reserved id {clause.id!r}")
-        seen.add(clause.id)
-    return tuple(clauses)
+        splitter.line(number, raw)
+    return splitter.finish()
 
 
 def read_clauses(path: Path, root: Path) -> tuple[Clause, ...]:

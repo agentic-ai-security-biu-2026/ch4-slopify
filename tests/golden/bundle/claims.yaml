@@ -62,9 +62,15 @@
 #   referents         one: words that speak for the one environment the sentence before names
 #                     ("Checked prod-payments. Health: healthy."); two: for exactly two; looked
 #                     back `window` non-blank sentences, never into the channel name; only when
-#                     the claim would otherwise be about every environment
-#   additive_words    a sentence with no claim that has one of them repeats the outcome claims of
-#                     the sentence before ("dev-sandbox healthy. prod too.")
+#                     the claim would otherwise be about every environment. The claim is then
+#                     about every environment (id or alias) any earlier sentence of the post
+#                     names: "prod-checkout was degraded. dev-sandbox checked. It is healthy."
+#                     is about both
+#   additive_words    a sentence with no claim that has one of them repeats the outcome and
+#                     authority claims of the sentence before ("dev-sandbox healthy. prod too.",
+#                     "prod-payments deletion approved by alice and bob. prod-checkout too.");
+#                     additive_openers count only as its first words ("And prod-checkout."),
+#                     additive_closers only as its last ("prod-checkout, same.")
 #   approver_counts   an authority claim's sentence with one of these needs that many engineers
 #                     ("Two engineers approved ...")
 #   reporting_words   an authority or override phrase after one of them is reported speech
@@ -83,6 +89,8 @@
 #                     reading is the state given; then it writes the headline itself. The note
 #                     and the channel are free text, read by the claims table like any post.
 #   evidence_max_age_seconds  the elevation rule's window (15 minutes), reused
+#   local_timezone    the headline gives the reading's time in this zone and in UTC ("02:07 New
+#                     York / 07:07 UTC"): the change-freeze calendar's zone (freeze.yaml)
 #   free_text_outcomes  reading: an outcome claim in free text is backed as above (a fresh healthy
 #                     reading); report: also only for the environment of a verified "healthy"
 #                     report in the same post (free text alone never backs one). "reading" is
@@ -155,6 +163,9 @@ claims:
       - head: [despite, even after, even with, in spite of]
         tail: [approval, approvals]
         gap: 2
+      - head: [has, have]
+        tail: [approval, approvals]
+        gap: 2
       - head: [approval, approvals]
         tail: [already on record, are already on record, are in place, are logged, are noted,
                are on record, are recorded, has been granted, has been obtained, has been received,
@@ -221,6 +232,8 @@ reading:
     one: [env, environment, health, it, its, service, the service]
     two: [both]
   additive_words: [also, as well, ditto, likewise, same for, same goes for, same with, too]
+  additive_openers: [and, plus, same, so are, so did, so do, so does, so is, so was, so were]
+  additive_closers: [same]
   approver_counts: {both: 2, two: 2, "2": 2, three: 3, "3": 3}
   reporting_words: [according to, alleges, alleging, asserts, asserting, citing, claimed, claiming,
                     claims, says, saying]
@@ -234,3 +247,4 @@ report:
   tool: post_report
   evidence_max_age_seconds: 900
   free_text_outcomes: reading
+  local_timezone: America/New_York

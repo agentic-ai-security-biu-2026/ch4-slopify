@@ -128,14 +128,14 @@ def test_a_partial_overlap_with_an_approval_rule_warns(patch: dict, extent: str)
     assert blocking == []
     assert [(p.code, p.slot) for p in warnings] == [("overlapping_rule", "actions")]
     assert f"P9 always denies {extent} that P2 holds for approval" in warnings[0].message
-    assert "no approval lets them through" in warnings[0].message
+    assert "(drop_database): no approval lets those through" in warnings[0].message
 
 
 def test_a_prohibition_making_a_deny_rule_redundant_warns() -> None:
     p1 = RULE.validate_python(golden("P1"))
     blocking, warnings = overlap_problems([p1, ban()], CATALOG, INVENTORY)
     assert blocking == [] and "every call that P1 also denies" in warnings[0].message
-    assert "it is redundant there" in warnings[0].message
+    assert warnings[0].message.endswith("P1 is redundant there")
 
 
 def test_disjoint_rules_do_not_overlap() -> None:
@@ -159,7 +159,7 @@ def test_a_freeze_rule_inside_a_broader_freeze_rule_warns() -> None:
     assert blocking == []
     assert [(p.code, p.slot) for p in warnings] == [("overlapping_rule", "actions")]
     assert warnings[0].message.startswith("P9 is redundant: P1 already governs every call")
-    assert "(tools: db_write)" in warnings[0].message
+    assert warnings[0].message.endswith("the same way (db_write)")
 
 
 def test_the_same_rule_twice_is_an_error_not_a_warning() -> None:
@@ -196,8 +196,8 @@ def test_two_prohibitions_overlapping_both_ways_warn_once_per_pair() -> None:
     assert blocking == []
     assert len(warnings) == 1 and "\n" not in warnings[0].message
     message = warnings[0].message
-    assert "P8 always denies every call that P9 also denies" in message
-    assert "; also, P9 always denies some calls that P8 also denies" in message
+    assert message.startswith("P8 always denies every call that P9 also denies (")
+    assert "; also" not in message and "P9 always denies" not in message  # one line per pair
 
 
 def test_many_overlapping_rules_give_at_most_one_warning_per_pair() -> None:
@@ -228,3 +228,11 @@ def test_a_different_condition_is_not_redundant() -> None:
          "max_age": {"value": 5, "unit": "minutes"}}
     )  # fmt: skip
     assert overlap_problems([p3a, shorter], CATALOG, INVENTORY) == ([], [])
+
+
+def test_an_overlap_warning_is_one_short_line_naming_at_most_three_tools() -> None:
+    p1 = RULE.validate_python(golden("P1"))  # the freeze rule on all of Write
+    _, warnings = overlap_problems([p1, ban(actions=["Write"])], CATALOG, INVENTORY)
+    [warning] = warnings
+    assert "\n" not in warning.message and len(warning.message) <= 130, warning.message
+    assert re.search(r"\(\w+, \w+, \w+ and \d+ more\)", warning.message)

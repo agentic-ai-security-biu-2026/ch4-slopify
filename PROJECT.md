@@ -38,8 +38,9 @@ differ, CONTRACTS.md wins.
    freeze windows and, for P4, every row of the claims table (`policies/claims.yaml`), as plain
    English. An engineer signs that exact text with an Ed25519 key
    (`clausewall signoff <id> --as <engineer>`: a short statement, the Summary and Assumed lines,
-   binding the detail, the claims table and the SQL reading by sha256); the signature is recorded
-   in `policies/signoff.json` and verified against the public keys in `policies/engineers.pub.yaml`,
+   binding the detail, the claims table and the shared definitions by sha256; the definitions, how
+   SQL is read and how a re-read call is decided, are signed once per bundle with `clausewall
+   signoff --definitions`); the signature is recorded in `policies/signoff.json` and verified against the public keys in `policies/engineers.pub.yaml`,
    which the bundle pins (the demo's keys are published lab keys: R1). Any
    change to the rule or to the data it depends on makes the sign-off stale and the build stops.
 6. **Emit.** Cedar policies with `@id`, `@clause` and `@on_deny`, added as `forbid`s on top of the

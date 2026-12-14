@@ -762,7 +762,9 @@ def test_cli_approve_and_elevate(
     monkeypatch.setenv("CLAUSEWALL_URL", gw.url)
     monkeypatch.delenv("CLAUSEWALL_ENGINEER_TOKEN", raising=False)
     assert cli_main(["elevate", "agent"]) == 1
-    assert "CLAUSEWALL_ENGINEER_TOKEN is not set" in capsys.readouterr().out
+    captured = capsys.readouterr()
+    assert "CLAUSEWALL_ENGINEER_TOKEN is not set" in captured.err
+    assert "is not set" not in captured.out
 
     monkeypatch.setenv("CLAUSEWALL_ENGINEER_TOKEN", TOKENS["alice"])
     session = gw.session()

@@ -86,6 +86,26 @@ def test_a_matching_fresh_receipt_verifies_and_the_gateway_writes_the_headline()
     }
 
 
+def test_the_headline_gives_the_calendars_clock_and_utc() -> None:
+    """Council round 7: the night's clock is New York's; a headline in UTC alone said 07:07 for
+    the 02:07 health check. The signed table names the zone; the headline gives both."""
+    form = ReportForm("post_report", 900, "reading", "America/New_York")
+    store = _store(_receipt())
+    now = AT + timedelta(minutes=14)
+    verified = verify_report(form, _args(), ENVS, store, GatewayState(), AGENT, "s1", now)
+    assert verified.headline == (
+        "prod-checkout: degraded (health check r-aaaa, 02:19 New York / 07:19 UTC)"
+    )
+
+
+def test_an_unknown_zone_is_refused() -> None:
+    text = CLAIMS_BYTES.decode().replace(
+        "local_timezone: America/New_York", "local_timezone: Mars/Base"
+    )
+    with pytest.raises(ClaimTableError, match="local_timezone"):
+        parse_claim_table(text.encode())
+
+
 @pytest.mark.parametrize(
     ("receipt", "reason"),
     [
@@ -146,7 +166,7 @@ def test_the_store_forgets_the_oldest_receipt_first() -> None:
 
 
 def test_the_shipped_table_has_the_report_form_with_the_elevation_window() -> None:
-    assert TABLE.report == FORM
+    assert TABLE.report == replace(FORM, local_timezone="America/New_York")
     elevation = dict(TABLE.items())["elevated"].elevation_max_age_seconds
     assert TABLE.report is not None and TABLE.report.evidence_max_age_seconds == elevation
 

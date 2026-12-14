@@ -8,7 +8,7 @@ from clausewall.bundle import Bundle
 from clausewall.catalog import NAMESPACE, EntityUid
 from clausewall.compiler.case_model import ApprovedCall, Case
 from clausewall.gateway.claims import unbacked_claims
-from clausewall.gateway.engine import Outcome, ToolContext, decide
+from clausewall.gateway.engine import Outcome, ToolContext, decide_reread
 from clausewall.gateway.facts import fresh_approver_count
 from clausewall.gateway.state import (
     Approval,
@@ -116,7 +116,8 @@ def run_case(bundle: Bundle, case: Case) -> CaseResult:
     if case.skipped:
         return CaseResult(case, None, None, (), (), True)
     context, matched = _context(bundle, case)
-    decision = decide(bundle, *case.uids(), context)
+    principal, _, resource = case.uids()
+    decision = decide_reread(bundle, principal, case.actions(), resource, context)
     passed = (
         matched
         and (decision.outcome, decision.reason) == (case.expect, _expected_reason(case))

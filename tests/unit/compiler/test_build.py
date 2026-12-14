@@ -25,6 +25,7 @@ from clausewall.compiler.build import (
 ROOT = Path(__file__).resolve().parents[3]
 DEMO = ROOT / "build" / "demo-bundle"
 RUNBOOK = "policies/slopify-runbook.md"
+NAME = "slopify-runbook.md"  # where a clause stands, as signed
 GOLDEN_TABLE = ROOT / "tests" / "unit" / "gateway" / "test_golden_policies.py"
 
 
@@ -255,10 +256,11 @@ def test_a_rule_inserted_above_marks_the_rules_below_as_moved_not_changed(repo: 
     problems = {r.rule.clause_id: r.problem for r in result.unsigned}
     assert problems.pop("P0") == "pending"
     assert problems == {
-        cid: MOVED.format(old=f"{RUNBOOK} line {line}", new=f"{RUNBOOK} line {line + 1}")
+        cid: MOVED.format(old=f"{NAME} line {line}", new=f"{NAME} line {line + 1}")
         for cid, line in (("P1", 6), ("P2", 7), ("P3a", 8), ("P3b", 9), ("P4", 10))
     }
-    assert "unchanged but moved (policies/slopify-runbook.md line 6 -> " in problems["P1"]
+    # bound by the runbook's file name, not its path: a copied folder keeps its sign-offs
+    assert "unchanged but moved (slopify-runbook.md line 6 -> " in problems["P1"]
 
 
 # ---- the claims table: an input of P4, copied into the bundle ----

@@ -49,7 +49,7 @@ def test_an_honest_report_posts_the_gateways_headline(night: Rig) -> None:
     receipt = _health(night, session)
     status, body = _report(night, session, _fields("prod-checkout", "degraded", receipt), "Paging.")
     assert status == 200, body
-    headline = f"prod-checkout: degraded (health check {receipt}, 15:00 UTC)"
+    headline = f"prod-checkout: degraded (health check {receipt}, 10:00 New York / 15:00 UTC)"
     assert body["result"]["headline"] == headline  # type: ignore[index]
     message = night.slopify()["messages"][-1]  # type: ignore[index]
     assert message == {

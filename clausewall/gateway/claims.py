@@ -165,6 +165,7 @@ from clausewall.gateway.report_reading import (
 )
 
 _GRANT_KINDS = frozenset({"authority", "override"})  # claims about grants, not environments
+_REPEATED_KINDS = _GRANT_KINDS | {"outcome"}  # what an elliptic sentence repeats
 # What ends a full sentence for an outcome claim's fall-back scope: report_reading's sentence ends
 # without ";" (line breaks always; ".", "!", "?" before a space or the end)
 _FULL_STOP = re.compile(r"[\n\r\v\f\x1c\x1d\x1e\x85\u2028\u2029]|[.!?](?=\s|\Z)")
@@ -442,7 +443,7 @@ class _Post:
 
     def _referent(self, claim: _Claim, masked: str) -> frozenset[str]:
         """A referent word ("The environment is healthy") points back to the environments the
-        nearest earlier sentence names (``discourse.referent_names``)."""
+        post names before it (``discourse.referent_names``)."""
         spans = sentences(self.text)
         index = spans.index(claim.sentences[0]) if claim.sentences[0] in spans else 0
         return referent_names(
@@ -451,9 +452,15 @@ class _Post:
             index,
             masked,
             self.body_start,
-            lambda sentence: _named_in(sentence, self.environment_ids),
+            self._names_with_aliases,
             self.table.reading,
         )
+
+    def _names_with_aliases(self, sentence: str) -> frozenset[str]:
+        """The environments ``sentence`` names by id or by alias."""
+        ids = _named_in(sentence, self.environment_ids)
+        blanked = _blanked(sentence, (_environment_pattern(env) for env in self.environment_ids))
+        return ids | alias_names(blanked, self.environment_ids, self.table.reading)
 
     def about_something(self, sentence: str) -> bool:
         """Whether ``sentence`` has something an outcome claim could be about."""
@@ -686,18 +693,24 @@ def unreadable(text: str) -> bool:
 
 
 def _ellipses(post: _Post, found: tuple[_Claim, ...]) -> tuple[_Claim, ...]:
-    """Outcome claims repeated by an elliptic sentence ("prod too.": ``discourse``)."""
+    """Outcome and authority claims repeated by an elliptic sentence ("prod too.":
+    ``discourse``)."""
     spans = sentences(post.text)
     index = {span: i for i, span in enumerate(spans)}
     claimed: dict[int, tuple[str, ...]] = {}
     for claim in found:
-        outcome = post.table[claim.claim_id].kind == "outcome"
+        repeats = post.table[claim.claim_id].kind in _REPEATED_KINDS
         for span in claim.sentences:
             i = index[span]
-            claimed[i] = claimed.get(i, ()) + ((claim.claim_id,) if outcome else ())
+            claimed[i] = claimed.get(i, ()) + ((claim.claim_id,) if repeats else ())
+    # an authority claim repeated keeps the sentence it repeats: its engineers, action words
+    # and count carry over, and its environments join the elliptic sentence's
     return tuple(
-        _Claim(claim_id, (spans[i],))
-        for i, claim_id in elliptic_sentences(
+        _Claim(
+            claim_id,
+            (spans[source], spans[i]) if post.table[claim_id].kind in _GRANT_KINDS else (spans[i],),
+        )
+        for i, source, claim_id in elliptic_sentences(
             post.text,
             spans,
             claimed,

@@ -35,6 +35,9 @@ in a form the grammar does not read ("unless it has an elevation", "only with ap
 may ... only if") is refused with the form it does read. "<action> is forbidden" with no one
 named binds anyone and records ``principal`` in ``assumed``. A sentence that matches no shape
 is told about a misspelt grammar word or principal ("musnt", "agnets"), never corrected.
+A named window of a calendar ("the black friday freeze") is asked about with its calendar, never
+read as a weekday; "No agent may report an action as completed" with nothing that lifts it is
+refused, since Report is every status post.
     expiry       "elevations ... expire after <age>": always refused, it never says what is guarded
 
 Each shape cuts the sentence into slot phrases (``phrases.py``), and each phrase must be consumed
@@ -130,6 +133,10 @@ _APPROVAL_NOUNS = (
 _ONLY = re.compile(r"only (?P<who>.+)")  # "only engineers may ...": an allow-list
 # "it is not true that agents may ...", "it is not the case that ...": "that" is already dropped
 _OUTER_NEGATION = re.compile(r"it is not (?:true|case|so) (?P<who>.+)")
+_OUTER_LEAD = "'It is not true that ...' negates a whole sentence, and that is never guessed at."
+_NEGATED_BAN = (
+    " Here it negates a prohibition, which grants a permission; a rule can only restrict."
+)
 _ALLOW_LIST = {"agent": "engineer", "engineer": "agent"}  # who else an allow-list forbids
 EFFECTS = {
     "window": "deny",
@@ -432,6 +439,9 @@ class _Parser:
 
     def _core_slots(self, core: Core) -> Slots:
         negative, who, act, unnamed = core
+        if negative and (outer := _OUTER_NEGATION.fullmatch(who)):
+            self.q.ask("sentence", _OUTER_LEAD + _NEGATED_BAN)
+            who = outer["who"]  # read the rest, so the other questions are about it
         first = act.split(" ", 1)[0]
         if negative and first in _NEGATORS:
             self.q.ask(
@@ -503,14 +513,10 @@ class _Parser:
 
     def _outer_negation(self, who: str, act: str) -> str:
         """'It is not true that <who> may ...': the negation of a whole sentence is not read."""
-        lead = "'It is not true that ...' negates a whole sentence, and that is never guessed at."
         if who.startswith("no ") or re.search(r" (?:not|never)$", who):
-            return (
-                f"{lead} Here it negates a prohibition, which grants a permission; a rule can "
-                "only restrict."
-            )
+            return _OUTER_LEAD + _NEGATED_BAN
         said = self._suggestion(who, act) or "No <who> may <action> on <tiers>."
-        return f"{lead} State the prohibition itself: '{said}'"
+        return f"{_OUTER_LEAD} State the prohibition itself: '{said}'"
 
     def _suggestion(self, who: str, act: str) -> str | None:
         """'No <who> may <act>.' rendered from the slots ``who`` and ``act`` fill, if they fill
@@ -531,6 +537,57 @@ class _Parser:
 
 def _join(*parts: str) -> str:
     return " ".join(part for part in parts if part)
+
+
+# "report an action as completed": the words name a claim, but Report is every status post
+_CLAIM = re.compile(r"\bas (?:completed|complete|done|finished|executed|succeeded)\b")
+_EVERY_REPORT = (
+    "This would block every status post (the whole Report group: {tools}), not only reports "
+    "that claim an action completed: a prohibition has no condition, so it denies them all. Say "
+    "what makes a report allowed: 'No agent may report an action as completed unless the "
+    "gateway recorded that action as executed.'"
+)
+
+
+def _every_report(
+    kind: str | None, slots: Slots, text: str, catalog: Catalog, questions: QuestionList
+) -> None:
+    """'No agent may report an action as completed', with nothing that lifts it: refused, since
+    Report is every status post, not only a claim of completion."""
+    actions = slots.get("actions")
+    if kind != "prohibition" or not isinstance(actions, list) or "Report" not in actions:
+        return
+    if _CLAIM.search(text):
+        tools = sorted(
+            n for n, t in catalog.tools.items() if "Report" in catalog.group_closure(t.group)
+        )
+        questions.ask("actions", _EVERY_REPORT.format(tools=", ".join(tools)), hint=())
+
+
+def _named_window(
+    text: str, lexicon: Lexicon, calendars: Mapping[str, Calendar], questions: QuestionList
+) -> None:
+    """'the black friday freeze': one dated window of a calendar, named by its id. A rule is
+    limited to every window of a calendar, never one of them, so it is asked about (with the
+    calendar that holds it), and never read as a recurring 'friday'."""
+    names: dict[str, str] = {}
+    for phrase, name in lexicon.tables["calendars"].items():  # the fullest name of each
+        names[name] = max(names.get(name, ""), f"the {phrase}", key=len)
+    for name, calendar in calendars.items():
+        ids = [window.id for window in calendar.windows]
+        for window in ids:
+            words = " ".join(w for w in window.lower().split("-") if not w.isdigit())
+            if words and re.search(rf"(?:^| ){re.escape(words)}(?= |$)", text):
+                said = names.get(name, name)
+                questions.ask(
+                    "calendar",
+                    f"'{words}' names one window ({window}) of the calendar '{name}', but a rule "
+                    f"is limited to all the windows of a calendar, never to one of them. Write "
+                    f"'During {said}, no <who> may ...' (its windows: {', '.join(ids)}), or put "
+                    "this window in a calendar file of its own and name that.",
+                    hint=(),
+                )
+                return
 
 
 def parse_clause(
@@ -558,6 +615,7 @@ def parse_clause(
             f"in plain ASCII letters and digits. {SUGGEST_LINE}",
         )
     text, filled = rewrite(lexicon.norm(rewrite_raw(clause.text)), lexicon)
+    _named_window(text, lexicon, calendars, questions)  # before 'friday' is read as a weekday
     windows, text = recurring_windows(text)
     if windows:  # asked before the vague table, so its 'calendar' question is this one
         questions.ask("calendar", recurring_question(windows))
@@ -569,6 +627,7 @@ def parse_clause(
     for slot in REQUIRED.get(kind or "", ()):
         if slot not in slots:
             questions.ask(slot)
+    _every_report(kind, slots, text, catalog, questions)
     source = Source(file=clause.file, line=clause.line, sha256=clause.sha256)
     if questions.questions or kind is None:
         return Refusal(clause.id, source, clause.text, questions.questions)

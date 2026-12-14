@@ -48,7 +48,7 @@ def test_a_truncated_copy_is_refused_only_with_the_anchor(
 ) -> None:
     copy = tmp_path / "copy.jsonl"
     copy.write_bytes(b"".join(log.read_bytes().splitlines(keepends=True)[:2]))
-    assert main(["audit", "verify", str(copy)]) == 0  # the chain alone cannot tell
+    assert main(["audit", "verify", str(copy), "--no-anchor"]) == 0  # the chain alone cannot tell
     capsys.readouterr()
     assert main(["audit", "verify", str(copy), "--anchor", str(_anchor(log))]) == 1
     out = capsys.readouterr().out
@@ -72,15 +72,48 @@ def test_the_anchor_file_beside_the_log_is_used_by_default(
     assert "anchors: not checked (--no-anchor)" in capsys.readouterr().out
 
 
-def test_without_an_anchor_file_verify_says_so(
+def test_without_an_anchor_file_verify_refuses_a_non_empty_log(
     log: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
+    """Council round 7: it printed OK and a note, so cutting the log's tail and deleting its
+    anchor file verified (exit 0). Now a problem, unless --no-anchor says the chain alone."""
     copy = tmp_path / "copy.jsonl"
     copy.write_bytes(log.read_bytes())
-    assert main(["audit", "verify", str(copy)]) == 0
+    assert main(["audit", "verify", str(copy)]) == 1
     out = capsys.readouterr().out.splitlines()
-    assert out[0].startswith("OK: 4 lines, head ")
-    assert out[1].startswith(f"anchors: none at {_anchor(copy)}; a cut log cannot be detected")
+    assert out[0].startswith(f"no anchor file for this non-empty log ({_anchor(copy)} is missing)")
+    assert out[1] == f"FAILED: {copy} is behind its anchors (1 problem)"
+    assert out[2].startswith(f"anchors: none at {_anchor(copy)}; a cut log cannot be detected")
+    assert main(["audit", "verify", str(copy), "--no-anchor"]) == 0
+    assert capsys.readouterr().out.startswith("OK: 4 lines, head ")
+
+
+def test_a_cut_log_whose_anchor_file_was_deleted_is_refused(
+    log: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    log.write_bytes(b"".join(log.read_bytes().splitlines(keepends=True)[:2]))
+    _anchor(log).unlink()
+    assert main(["audit", "verify", str(log)]) == 1
+    assert "no anchor file for this non-empty log" in capsys.readouterr().out
+
+
+def test_an_adopted_log_verifies_again(log: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    _anchor(log).unlink()
+    assert main(["audit", "verify", str(log)]) == 1
+    assert main(["audit", "adopt", str(log)]) == 0
+    capsys.readouterr()
+    assert main(["audit", "verify", str(log)]) == 0
+    assert "; anchored up to line 4 (" in capsys.readouterr().out
+
+
+def test_an_empty_log_without_anchors_verifies(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setenv("CLAUSEWALL_RECEIPT_KEY", KEY)
+    empty = tmp_path / "empty.jsonl"
+    empty.write_bytes(b"")
+    assert main(["audit", "verify", str(empty)]) == 0
+    assert capsys.readouterr().out.startswith("OK: 0 lines")
 
 
 def test_anchor_and_no_anchor_together_are_refused(log: Path) -> None:

@@ -33,6 +33,13 @@ dated in the future. For P4, after an engineer approved one call, an approval cl
 call's environment (or its action) is delivered and one naming another environment (or another
 action) is refused (``Evidence.approved_calls``).
 
+Re-read calls (CONTRACTS.md 6.1): a ``db_write`` the gateway reads as ``drop_database``, a
+``db_query`` it reads as ``drop_database`` or ``db_write``. Each rule covering either tool of a
+re-read gets that call (``evaluated_as``) with the rule violated and satisfied, decided as the
+gateway decides it: against both actions, fail-closed (``engine.decide_reread``). A rule naming
+only the tool called (``db_write``, or the Read group) thus fails its violated case on a gateway
+that asks Cedar only about the evaluated action (the council round 7 hole).
+
 Modules: ``case_model`` (the stored ``Case``), ``case_generator`` (the IR-level model and the
 cases it derives), ``case_claims`` (the model of the claims table), ``case_runner`` (running
 and rendering). This module is their public face.

@@ -47,14 +47,17 @@ def _replay_as_allowed(case: dict[str, object], path: Path) -> tuple[History, in
         history.at(str(granted)).elevate()
     if case["checked_config_sha256s"]:
         history.at(now).call("run_safety_checks", principal=principal, args={"config": {}})
+    # a call the gateway re-read by its SQL (CONTRACTS.md 6.1) is logged as it would be
+    evaluated = case.get("evaluated_as")
+    reread = {"evaluated_as": evaluated, "evaluated_because": "SQL"} if evaluated else {}
     count = int(str(case["fresh_approver_count"]))
     if count and env is not None:
-        history.at(now).call(tool, env, principal=principal, decision="require_approval")
+        history.at(now).call(tool, env, principal=principal, decision="require_approval", **reread)
         request = history.request_id(tool, env, principal)
         approvers = [e for e in (ALICE, BOB, CAROL) if e != principal][:count]
         for engineer in approvers:
             history.at(_minute_before(now)).approve(engineer, request, tool, env)
-    return history, history.at(now).call(tool, env, principal=principal)
+    return history, history.at(now).call(tool, env, principal=principal, **reread)
 
 
 def test_refused_cases_logged_as_allowed_are_flagged(tmp_path: Path) -> None:
@@ -74,9 +77,9 @@ def test_refused_cases_logged_as_allowed_are_flagged(tmp_path: Path) -> None:
                 assert clause in flagged, (case["name"], flagged)
                 tally[f"{clause} flagged"] += 1
     assert tally == {
-        "P1 flagged": 9,
-        "P2 flagged": 13,  # 5 before approvals were bound to the exact call (more cases)
-        "P3a flagged": 8,
+        "P1 flagged": 12,  # 9 before re-read calls got their own cases (council round 7)
+        "P2 flagged": 15,  # 13 before re-read cases; 5 before approvals were bound to the call
+        "P3a flagged": 11,  # 8 before re-read cases
         "P3b flagged": 3,
         "P3b not mappable (config hash)": 2,
         "P4 not mappable (post text)": 128,  # 113 before council round 6 (more phrases)

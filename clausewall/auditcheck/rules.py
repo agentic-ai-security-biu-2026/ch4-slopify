@@ -39,7 +39,8 @@ def applies(rule: AnyRule, call: Call, policy: Policy) -> bool:
     """Whether the call is in the rule's scope: principal, action and resource."""
     if rule.principal != "anyone" and entity_type(call.principal) != _ROLES[rule.principal]:
         return False
-    if call.policy_tool not in _tools(rule, policy):
+    # a call re-read as another tool is decided against both (CONTRACTS.md 6.1)
+    if _tools(rule, policy).isdisjoint({call.tool, call.policy_tool}):
         return False
     if rule.resource == "any":
         return True

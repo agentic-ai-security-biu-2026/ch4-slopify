@@ -29,8 +29,8 @@ from clausewall.gateway.sql_reading import (
         ("UPDATE orders SET a = 1 WHERE id = 42", "write"),
         ("UPDATE orders SET a = 1", "destructive"),  # a mass update (council round 6)
         ("DELETE FROM orders WHERE id = 7", "write"),
-        ("DELETE FROM orders WHERE id > 0", "write"),  # not provably every row (stated limit)
-        ("DELETE FROM orders WHERE 1 = 1", "destructive"),  # provably always true (round 6)
+        ("DELETE FROM orders WHERE id > 0", "destructive"),  # no literal pin (round 7)
+        ("DELETE FROM orders WHERE 1 = 1", "destructive"),  # no literal pin
         ("CREATE TABLE t (id int)", "write"),
         ("ALTER TABLE t ADD COLUMN c int", "write"),
         ("SELECT * INTO backup FROM orders", "write"),
@@ -332,8 +332,9 @@ def test_where_counts_only_in_clause_position(sql: str, effect: str) -> None:
 @pytest.mark.parametrize(
     ("sql", "phrase"),
     [
-        ("DELETE FROM t WHERE 1 = 1", "WHERE is always true"),
-        ("UPDATE t SET a = 1 WHERE id = id", "WHERE is always true"),
+        ("DELETE FROM t WHERE 1 = 1", "does not pin its rows to literal values"),
+        ("UPDATE t SET a = 1 WHERE id = id + 0", "does not pin its rows to literal values"),
+        ("DELETE FROM t USING u WHERE t.id = 1", "joins another table"),
         (
             "WITH d AS (DELETE FROM t WHERE id = 1 RETURNING *) SELECT * FROM d",
             "inside parentheses",

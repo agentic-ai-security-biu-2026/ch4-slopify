@@ -168,7 +168,10 @@ def _run(args: argparse.Namespace, action: Callable[[_Gateway], int]) -> int:
         print(f"ERROR {problem}; nothing sent", file=sys.stderr)
         return 1
     if not gateway.token:
-        print(f"ERROR {TOKEN_ENV} is not set (the token is never taken from arguments)")
+        print(
+            f"ERROR {TOKEN_ENV} is not set (the token is never taken from arguments)",
+            file=sys.stderr,
+        )
         return 1
     try:
         return action(gateway)
@@ -194,7 +197,10 @@ def _lookup(args: argparse.Namespace) -> dict[str, object]:
 def _pending(args: argparse.Namespace) -> int:
     def action(gateway: _Gateway) -> int:
         if args.full and args.request_id is None:
-            print("ERROR --full shows one request: name it (clausewall pending <id> --full)")
+            print(
+                "ERROR --full shows one request: name it (clausewall pending <id> --full)",
+                file=sys.stderr,
+            )
             return 1
         status, body = gateway.post("/pending", {} if args.request_id is None else _lookup(args))
         records = _requests(status, body)

@@ -15,6 +15,11 @@ A location is read once, for the whole action list, only when it is written afte
 ("drop a database or delete an environment on production"); the read-back then says it was
 applied to every action (``resource`` in ``ASSUMED``). A location attached to an earlier action
 ("delete an environment on production or drop a database") is asked about, never distributed.
+A known action followed by a condition the grammar does not read ("deploy if production is
+unhealthy", "restart a service more than three times an hour", "with approval from ...") is asked
+about by what it is: a condition the gateway cannot check, or an approval, elevation or evidence
+in a form the grammar does not read. An environment written as the object ("delete
+staging-checkout") is asked about as a location, and "at least <N>" approvers is <N> approvers.
 Other widenings are recorded the same way: an action word read as a group of several tools
 ("deploy" is the group Deploy: deploy and update_config) or a database deletion that also covers
 destructive SQL (``actions``). A slot is marked only where the reading widened the words or
@@ -50,6 +55,25 @@ _PLACE = re.compile(
 )
 # Words a slot table spells differently: "that exact config passed the safety checks"
 _SYNONYMS = {"config": "configuration"}
+# a word that starts a condition after an action ("deploy if ...", "restart a service more than
+# three times an hour"): the condition is asked about, never read as part of the action
+_CONDITION_LEADS = frozenset(
+    {"if", "when", "whenever", "while", "after", "before", "until", "till", "outside", "more",
+     "fewer", "within", "with", "even", "once", "since", "between"}
+)  # fmt: skip
+CHECKS = (
+    "it checks only a calendar window ('During <calendar>, ...'), approvals by engineers, an "
+    "elevation, and recorded evidence (the safety checks passed; the action was recorded as "
+    "executed)"
+)
+# words of the grammar itself, never offered as a typo ("last" is not a misspelt "list")
+_GRAMMAR_WORDS = frozenset(
+    {"within", "last", "ago", "less", "than", "given", "from", "approval", "approve", "approved",
+     "unless", "without", "only", "with", "during", "may", "must", "shall", "not", "never", "no",
+     "require", "need", "elevation", "granted", "session", "current", "more", "time", "times",
+     "until", "after", "before", "if", "while", "when", "even", "once", "since", "outside",
+     "freeze", "change"}
+)  # fmt: skip
 
 
 def merge(*parts: Mapping[str, object]) -> Slots:
@@ -118,11 +142,23 @@ class SlotReader:
             value = table.get(" ".join(_SYNONYMS.get(w, w) for w in phrase.split()))
         if value is None:
             known = {w for p in table for w in p.split()}
-            hint = did_you_mean(typos(phrase.split(), known))
+            hint = self.hint(phrase.split(), known)
             question = f"'{phrase}' is not {what} I know. {hint or 'Which one is meant?'}"
             self.q.ask(slot, question, **({"hint": ()} if hint else {}))
             return {}
         return {slot: value}
+
+    def _grammar_words(self) -> set[str]:
+        """Every word the grammar's own tables are written with, and its fixed shape words."""
+        words = {w for table in self.table.values() for phrase in table for w in phrase.split()}
+        words |= {w for p in (*self.lex.requester_exclusion, *self.lex.session_binding)
+                  for w in p.split()}  # fmt: skip
+        return words | set(self.lex.numbers) | _GRAMMAR_WORDS
+
+    def hint(self, words: Iterable[str], known: Iterable[str]) -> str:
+        """Did-you-mean for ``words``, never for a word of the grammar itself."""
+        grammar = self._grammar_words()
+        return did_you_mean([(w, m) for w, m in typos(words, known) if w not in grammar])
 
     def leftover(self, tail: str, where: str) -> None:
         rest = " ".join(w for w in tail.split() if w != ",")
@@ -145,6 +181,7 @@ class SlotReader:
             resource = {"tiers": list(self.all_tiers)}  # the object names every environment
         if resource is None:
             phrase = self._unread_location(phrase)
+        phrase = self._environment_object(phrase)
         actions = self.actions(phrase)
         slots: Slots = {}
         if actions:
@@ -218,6 +255,22 @@ class SlotReader:
                 continue
             self.q.ask("resource", self._location_question(loc), hint=())
             return " ".join(rest.split())
+        return phrase
+
+    def _environment_object(self, phrase: str) -> str:
+        """'delete staging-checkout': one environment named as the object, asked about as a
+        location (rules name tiers), and read as 'environment' so the action is not blamed."""
+        words = phrase.split()
+        for index, word in enumerate(words):
+            if word in _CONDITION_LEADS:
+                break  # "if prod-checkout is unhealthy": the condition is asked about whole
+            if word not in self.environments:
+                continue
+            self.q.ask("resource", self._location_question(word), hint=())
+            if index and words[index - 1] in self.lex.verbs:  # the object of the verb
+                return " ".join([*words[:index], "environment", *words[index + 1 :]])
+            start = index - 1 if index and words[index - 1] in _COORDINATORS else index
+            return " ".join(words[:start] + words[index + 1 :])  # "... or prod-payments"
         return phrase
 
     def _unknown_tier_in_list(self, phrase: str) -> str:
@@ -316,6 +369,9 @@ class SlotReader:
             return None
         pieces = conjuncts(phrase)
         whole = self.action(phrase)
+        if whole is None and (split := self._condition_split(phrase)) is not None:
+            self._ask_condition(split[1])
+            return self._quiet_actions(split[0])  # the condition alone refuses the clause
         if whole is not None or pieces is None:
             if whole is None:
                 self._unknown([phrase])
@@ -354,6 +410,67 @@ class SlotReader:
             return self.literal[rest]
         return self.literal.get(piece)
 
+    def _condition_split(self, phrase: str) -> tuple[str, str] | None:
+        """'deploy if production is unhealthy' as ('deploy', 'if production is unhealthy'): a
+        known action followed by a word that starts a condition; None if there is none."""
+        words = phrase.split()
+        for index, word in enumerate(words):
+            if word not in _CONDITION_LEADS:
+                continue
+            head = " ".join(words[:index]).rstrip(" ,")
+            if all(w in _COORDINATORS for w in words[index + 1 :]):
+                continue  # "with or" (the rest was cut at "without"): no condition is stated
+            if not head or self._quiet_actions(head) is not None:
+                return head, " ".join(words[index:])
+        return None
+
+    def _ask_condition(self, condition: str) -> None:
+        """Why a condition after the action is refused, by what it is."""
+        words = condition.split()
+        calendars = self.table.get("calendars", {})
+        if words[0] == "even":
+            question = (
+                f"'{condition}' says nothing lifts the rule, and a prohibition is never lifted "
+                "already: drop those words and keep 'No <who> may <action> on <tiers>.'"
+            )
+        elif words[0] in ("if", "when", "once") and " ".join(words[1:]) in self.table["evidence"]:
+            question = (
+                f"'{condition}' would deny the call when the evidence is there. Evidence lifts a "
+                f"rule, written 'unless {' '.join(words[1:])}'."
+            )
+        elif {"approval", "approve", "approved"} & set(words):
+            question = (
+                f"'{condition}' is not a form of approval the grammar reads. If the approval "
+                "lifts the rule, write 'No <who> may <action> on <tiers> without approval from "
+                "<N> different engineers, given within the last <N> <unit>.'; if nothing lifts "
+                "it, drop those words."
+            )
+        elif "elevation" in words:
+            question = (
+                f"'{condition}' is not a form of elevation the grammar reads. If the elevation "
+                "lifts the rule, write 'An agent may <action> on <tiers> only with an elevation "
+                "granted to it less than <N> <unit> ago in its current session.'; if nothing "
+                "lifts it, drop those words."
+            )
+        elif words[0] == "outside" and len(words) == 2 and words[1] in self.table["tiers"]:
+            others = [t for t in self.all_tiers if t != self.table["tiers"][words[1]]]
+            question = (
+                f"'{condition}' names tiers by exclusion, which is never guessed at. "
+                f"Name them: 'on {' or '.join(others) or '<tiers>'}'."
+            )
+        elif any(re.search(rf"(?:^| ){re.escape(c)}(?= |$)", condition) for c in calendars):
+            question = (
+                f"'{condition}' is not a condition Clausewall can check: a calendar limits a "
+                "rule only during its windows ('During <calendar>, no <who> may ...'), never "
+                "outside, before or after them. Write it that way, or drop the condition."
+            )
+        else:
+            question = (
+                f"'{condition}' is not a condition Clausewall can check: {CHECKS}. Drop the "
+                "condition (the rule then holds at all times), or write it as one of those."
+            )
+        self.q.ask("condition", question, hint=())
+
     def _unknown(self, pieces: list[str]) -> None:
         bare = [p for p in pieces if p in self.lex.verbs]
         if len(pieces) == 1 and bare:
@@ -373,7 +490,7 @@ class SlotReader:
                     hint=tuple(meant),
                 )
                 return
-        hint = did_you_mean(typos(" ".join(pieces).split(), self._known_words()))
+        hint = self.hint(" ".join(pieces).split(), self._known_words())
         what = hint or "Which action group or tool is meant?"
         self.q.ask(
             "actions",
@@ -416,7 +533,8 @@ class SlotReader:
         or a role is never filled in: those are asked.
         """
         count, distinct, role, unknown = None, False, None, []
-        for word in phrase.split():
+        # "at least two engineers" is what a count of approvals means already: no wider reading
+        for word in re.sub(r"(?:^| )at least(?= )", " ", phrase).split():
             if word.isdigit() or word in self.lex.numbers:
                 count = int(word) if word.isdigit() else self.lex.numbers[word]
             elif word in _DISTINCT:

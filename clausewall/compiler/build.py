@@ -46,6 +46,12 @@ from clausewall.compiler.backtranslate import (
 )
 from clausewall.compiler.cases import CaseResult, cases_to_json, generate_cases, run_cases
 from clausewall.compiler.clauses import Clause, split_clauses
+from clausewall.compiler.definitions import (
+    DEFINITIONS_FILE,
+    definitions_text,
+    load_definitions_signoff,
+    record_definitions_signoff,
+)
 from clausewall.compiler.emit_cedar import (
     emit_entities,
     emit_policies,
@@ -77,6 +83,8 @@ from clausewall.compiler.signoffs import (
     record_signoff,
 )
 from clausewall.compiler.statement import (
+    definitions_payload_for,
+    definitions_problem,
     payload_for,
     signature_problem,
     signature_record,
@@ -121,6 +129,8 @@ class Inputs:
     claims_yaml: bytes | None  # copied byte for byte into the bundle when a rule uses it
     sources: Mapping[str, str]  # relative path -> sha256 of the raw bytes
     keys: EngineerKeys | None  # engineers.pub.yaml of the set; None: no sign-off verifies
+    # the sign-off of the shared definitions (definitions.signoff.json), if any
+    definitions: Signoff | None = None
 
 
 @dataclass(frozen=True)
@@ -130,6 +140,7 @@ class RuleResult:
     problem: str | None  # None: approved over exactly ``text`` by an inventory engineer, signed
     policy_ids: tuple[str, ...]
     statement: str = ""  # today's signed statement: the head of ``text``, the detail by hash
+    definitions: str | None = None  # sha256 of the shared definitions it binds, if any
 
 
 @dataclass(frozen=True)
@@ -238,7 +249,15 @@ def load_inputs(root: Path, runbook: Path, policies_dir: Path) -> Inputs:
         claims_yaml=claims_yaml,
         sources=dict(sorted(sources.items())),
         keys=keys,
+        definitions=_definitions_signoff(policies_dir),
     )
+
+
+def _definitions_signoff(policies_dir: Path) -> Signoff | None:
+    try:
+        return load_definitions_signoff(policies_dir / DEFINITIONS_FILE)
+    except ValueError as exc:
+        raise BuildError(f"{DEFINITIONS_FILE}: {exc}") from exc
 
 
 def _keys(data: bytes | None, inventory: Inventory) -> EngineerKeys | None:
@@ -257,9 +276,21 @@ def _keys(data: bytes | None, inventory: Inventory) -> EngineerKeys | None:
     return keys
 
 
-def _problem(rule: AnyRule, inputs: Inputs, statement: str) -> str | None:
+def _problem(
+    rule: AnyRule, inputs: Inputs, statement: str, definitions: str | None = None
+) -> str | None:
     """None only if the rule is approved over exactly today's back-translation by an
-    inventory engineer whose pinned key signed exactly today's statement."""
+    inventory engineer whose pinned key signed exactly today's statement, and, for a rule that
+    binds the shared definitions (``definitions``: their sha256), they are signed too."""
+    problem = _rule_problem(rule, inputs, statement)
+    if problem is None and definitions is not None:
+        return definitions_problem(
+            inputs.definitions, inputs.catalog, inputs.keys, inputs.inventory.engineers
+        )
+    return problem
+
+
+def _rule_problem(rule: AnyRule, inputs: Inputs, statement: str) -> str | None:
     problem = signoff_problem(
         rule, inputs.catalog, inputs.inventory, inputs.calendars, inputs.claims
     )
@@ -300,7 +331,8 @@ def _result(rule: AnyRule, store: Mapping[str, Signoff], inputs: Inputs) -> Rule
     signoff = store.get(rule.clause_id) or PendingSignoff(status="pending", back_translation=text)
     rule = rule.model_copy(update={"signoff": signoff})
     ids = tuple(policy_ids("".join(rule_policies(rule, inputs.calendars))))
-    return RuleResult(rule, text, _problem(rule, inputs, statement), ids, statement)
+    problem = _problem(rule, inputs, statement, parts.definitions)
+    return RuleResult(rule, text, problem, ids, statement, parts.definitions)
 
 
 def _parameters(results: tuple[RuleResult, ...]) -> dict[str, object]:
@@ -311,8 +343,14 @@ def _parameters(results: tuple[RuleResult, ...]) -> dict[str, object]:
 def _metadata(inputs: Inputs, results: tuple[RuleResult, ...]) -> dict[str, object]:
     """The manifest's ``sources`` and ``rules``; only signed-off rules ever reach this point."""
     keys = {} if inputs.keys is None else {MANIFEST_KEY: inputs.keys.manifest_entry()}
+    definitions = {}
+    if inputs.definitions is not None and any(r.definitions for r in results):
+        signed = inputs.definitions.model_dump(mode="json", exclude={"back_translation"})
+        text = definitions_text(inputs.catalog).encode("utf-8")
+        definitions = {"definitions": {"signoff": signed | {"text_sha256": sha256_hex(text)}}}
     return {
         **keys,
+        **definitions,
         "sources": dict(inputs.sources),
         "rules": {
             r.rule.clause_id: {
@@ -519,6 +557,47 @@ def sign_clause(
     )
     record_signoff(policies_dir / STORE_NAME, clause_id, signoff)
     return Signed(clause, parts.text, statement)
+
+
+def definitions_preview(root: Path, runbook: Path, policies_dir: Path) -> tuple[str, str | None]:
+    """Today's shared definitions and what stops their sign-off from counting (None: signed)."""
+    inputs = load_inputs(root, runbook, policies_dir)
+    problem = definitions_problem(
+        inputs.definitions, inputs.catalog, inputs.keys, inputs.inventory.engineers
+    )
+    return definitions_text(inputs.catalog), problem
+
+
+def sign_definitions(
+    root: Path,
+    runbook: Path,
+    policies_dir: Path,
+    signer: str,
+    signed_at: str,
+    key: Path | None = None,
+) -> str:
+    """Sign today's shared definitions (``clausewall.compiler.definitions``) once for the policy
+    set, with ``signer``'s private key, and record it; returns the text signed."""
+    inputs = load_inputs(root, runbook, policies_dir)
+    if signer not in inputs.inventory.engineers:
+        raise BuildError(f"{signer!r} is not an engineer in the inventory")
+    if inputs.keys is None:
+        raise BuildError(f"no {KEYS_FILE} in {policies_dir}: no key to sign with")
+    text = definitions_text(inputs.catalog)
+    digest = statement_sha256(text)
+    unsigned = Signoff(
+        status="approved", back_translation=text, signed_by=signer, signed_at=signed_at
+    )
+    try:
+        private = signing_key(signer, inputs.keys, key)
+    except SigningError as exc:
+        raise BuildError(str(exc)) from exc
+    record = sign(private, definitions_payload_for(unsigned, digest))
+    signoff = unsigned.model_copy(
+        update={"statement_sha256": digest, "signature": signature_record(record)}
+    )
+    record_definitions_signoff(policies_dir / DEFINITIONS_FILE, signoff)
+    return text
 
 
 def remove_signoff(

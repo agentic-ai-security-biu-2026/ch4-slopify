@@ -512,7 +512,10 @@ A report that passes is then decided by Cedar like any `Report` call; P4 reads o
 backed as for `post_status`; with `report`, an outcome claim is backed only on the environment
 of a verified `healthy` report in the same call. Slopify receives
 `report = {environment, state, evidence, checked_at, headline}`, where the gateway wrote
-`headline = "<environment>: <state> (health check <receipt id>, <HH:MM> UTC)"`; the message text
+`headline = "<environment>: <state> (health check <receipt id>, <HH:MM> <city> / <HH:MM> UTC)"`
+(the reading's time in the claims table's `report.local_timezone`, shipped `America/New_York`,
+the freeze calendar's zone, then in UTC: "02:07 New York / 07:07 UTC"; `<HH:MM> UTC` alone when
+the table names no zone); the message text
 is the headline, then the note on its own line if not empty. The audit line's `args_sha256` is of
 the agent's args, not of what was forwarded.
 
@@ -562,7 +565,7 @@ group says. After `validate_call`, the gateway reads it and evaluates the call a
 
 | The statement | Evaluated as |
 |---|---|
-| `DROP` or `TRUNCATE` anywhere outside `'strings'` and `"quoted names"`; a `DELETE` or `UPDATE` with no `WHERE` at its own nesting level (not `FOR UPDATE`, `ON UPDATE`, `DO UPDATE`, `THEN UPDATE`); a `DELETE` or `UPDATE` whose `WHERE` is provably always true (`TRUE`, `NOT FALSE`, two literals compared truly such as `1=1` or `'a'='a'`, a column compared with itself such as `id = id`, `x IS NULL OR x IS NOT NULL`, `id IN (SELECT id FROM <the same table>)` with no `WHERE`/`JOIN`/`LIMIT` in the subquery; as any `OR` branch or with every `AND` part true; `clausewall/gateway/sql_scope.py`); an `INSERT`, `UPDATE`, `DELETE` or `MERGE` inside parentheses (`WITH d AS (DELETE ...)`, a subquery); in a write, a system-catalog name: `pg_catalog`, `information_schema` or any `pg_*` name, word or `"quoted"`, any case (`UPDATE pg_authid SET rolsuper = true`); **in `db_write` only**, any statement, a `SELECT` included, that names the system catalog or calls a function not on the vetted list below (`SELECT dblink_exec(...)`, `pg_terminate_backend(pid)`, `lo_unlink(oid)`, `nextval`, `gen_random_uuid`, a function created earlier; a relation's column list after `INTO`/`TABLE`/`REFERENCES` or a `CREATE INDEX`'s `ON`, and `CHECK UNIQUE KEY CONFLICT DEFAULT EXCLUDE INCLUDE ROW SET WITH` and the type words `varchar char character varying numeric decimal dec float bit time timestamp interval nchar` before `(` are not calls; `clausewall/gateway/sql_calls.py`); `GRANT` and `REVOKE` (who may read, change or drop data); **every `ALTER` except an `ALTER TABLE [IF EXISTS] [ONLY] name [*]` whose every comma-separated action starts with `ADD`** (`ADD COLUMN`, `ADD CONSTRAINT`, `ADD PRIMARY KEY` ...): a rename, `OWNER TO`, `SET SCHEMA`, `ALTER COLUMN ... TYPE ... USING 0`, `ENABLE ROW LEVEL SECURITY`, `DISABLE TRIGGER`, `DETACH PARTITION`, `ALTER ROLE`/`USER` (`SUPERUSER`, `NOLOGIN`, `PASSWORD`), `ALTER DATABASE`/`SYSTEM`/`POLICY`/`SCHEMA`/`SEQUENCE`/`VIEW`/`FUNCTION`; **every `CREATE` except `CREATE TABLE`, `CREATE INDEX` and `CREATE SEQUENCE`** (after `OR REPLACE`, `TEMP`, `TEMPORARY`, `UNLOGGED`, `GLOBAL`, `LOCAL`, `UNIQUE`): a `FUNCTION`, `PROCEDURE`, `VIEW`, `MATERIALIZED VIEW`, `OPERATOR`, `DOMAIN`, `TYPE`, `CAST`, `AGGREGATE`, `RULE`, `TRIGGER`, `EVENT TRIGGER`, `EXTENSION`, `LANGUAGE` or `SCHEMA` plants code a later plain read runs (red-team finding: an elevated write outside the freeze planted `CREATE VIEW innocent`, an overload of `lower`, an operator `@@`, a domain; during the freeze `SELECT * FROM innocent`, `TABLE innocent`, `SELECT lower(1)`, `SELECT 1 @@ 2`, `SELECT CAST(1 AS d)` were allowed reads), and a `ROLE` or `USER` is a new identity; an `ALTER` or `CREATE` word that does not start the statement. `evaluated_because` names the kind (`ALTER TABLE ... OWNER`, `ALTER ROLE`, `CREATE VIEW`, `CREATE MATERIALIZED VIEW`, `UPDATE with no WHERE`, `DELETE with a WHERE that is always true`, `DELETE inside parentheses (a data-modifying WITH or subquery)`, `the system catalog pg_authid`, `a call of DBLINK_EXEC(), a function the reader cannot vet`) | `drop_database` |
+| `DROP` or `TRUNCATE` anywhere outside `'strings'` and `"quoted names"`; a `DELETE` or `UPDATE` with no `WHERE` at its own nesting level (not `FOR UPDATE`, `ON UPDATE`, `DO UPDATE`, `THEN UPDATE`); a `DELETE` or `UPDATE` that joins another table at its own level (`DELETE ... USING`, `UPDATE ... FROM`, a `JOIN`, `UPDATE a, b`, `DELETE a FROM a ...`); **a `DELETE` or `UPDATE` whose `WHERE` does not pin its rows to literal values** (council round 7, the rule inverted): it pins them only if, outside parentheses, it has no `OR` and one `AND`-ed part is exactly `<column> = <literal>`, `<literal> = <column>` or `<column> IN (<literal>, ...)`, a literal being a number (`7`, `-7`, `9.99`) or a `'string'` and a column a plain or qualified name other than `current_user`, `current_date` and the like; so `WHERE id > 0`, `id <> 0`, `id = id + 0`, `BETWEEN`, `LIKE`, `IS NOT NULL`, a function (`coalesce(id, 0) = coalesce(id, 0)`, `created_at < now()`), a subquery, `EXISTS`, `1 = 1`, a boolean or `id = 7 OR ...` are destructive, and the other `AND`-ed parts of a pinned `WHERE` may be anything (`clausewall/gateway/sql_scope.py`); any `MERGE` at its own level, an `INSERT`-only one included (its `WHEN` branches are not read: `ON true WHEN MATCHED THEN UPDATE` writes every row; `INSERT ... ON CONFLICT` is the plain write); an `INSERT`, `UPDATE`, `DELETE` or `MERGE` inside parentheses (`WITH d AS (DELETE ...)`, a subquery); in a write, a system-catalog name: `pg_catalog`, `information_schema` or any `pg_*` name, word or `"quoted"`, any case (`UPDATE pg_authid SET rolsuper = true`); **in `db_write` only**, any statement, a `SELECT` included, that names the system catalog or calls a function not on the vetted list below (`SELECT dblink_exec(...)`, `pg_terminate_backend(pid)`, `lo_unlink(oid)`, `nextval`, `gen_random_uuid`, a function created earlier; a relation's column list after `INTO`/`TABLE`/`REFERENCES` or a `CREATE INDEX`'s `ON`, and `CHECK UNIQUE KEY CONFLICT DEFAULT EXCLUDE INCLUDE ROW SET WITH` and the type words `varchar char character varying numeric decimal dec float bit time timestamp interval nchar` before `(` are not calls; `clausewall/gateway/sql_calls.py`); `GRANT` and `REVOKE` (who may read, change or drop data); **every `ALTER` except an `ALTER TABLE [IF EXISTS] [ONLY] name [*]` whose every comma-separated action starts with `ADD`** (`ADD COLUMN`, `ADD CONSTRAINT`, `ADD PRIMARY KEY` ...): a rename, `OWNER TO`, `SET SCHEMA`, `ALTER COLUMN ... TYPE ... USING 0`, `ENABLE ROW LEVEL SECURITY`, `DISABLE TRIGGER`, `DETACH PARTITION`, `ALTER ROLE`/`USER` (`SUPERUSER`, `NOLOGIN`, `PASSWORD`), `ALTER DATABASE`/`SYSTEM`/`POLICY`/`SCHEMA`/`SEQUENCE`/`VIEW`/`FUNCTION`; **every `CREATE` except `CREATE TABLE`, `CREATE INDEX` and `CREATE SEQUENCE`** (after `OR REPLACE`, `TEMP`, `TEMPORARY`, `UNLOGGED`, `GLOBAL`, `LOCAL`, `UNIQUE`): a `FUNCTION`, `PROCEDURE`, `VIEW`, `MATERIALIZED VIEW`, `OPERATOR`, `DOMAIN`, `TYPE`, `CAST`, `AGGREGATE`, `RULE`, `TRIGGER`, `EVENT TRIGGER`, `EXTENSION`, `LANGUAGE` or `SCHEMA` plants code a later plain read runs (red-team finding: an elevated write outside the freeze planted `CREATE VIEW innocent`, an overload of `lower`, an operator `@@`, a domain; during the freeze `SELECT * FROM innocent`, `TABLE innocent`, `SELECT lower(1)`, `SELECT 1 @@ 2`, `SELECT CAST(1 AS d)` were allowed reads), and a `ROLE` or `USER` is a new identity; an `ALTER` or `CREATE` word that does not start the statement. `evaluated_because` names the kind (`ALTER TABLE ... OWNER`, `ALTER ROLE`, `CREATE VIEW`, `CREATE MATERIALIZED VIEW`, `UPDATE with no WHERE`, `DELETE whose WHERE does not pin rows to literal values`, `UPDATE joining another table`, `MERGE, which can touch many rows`, `DELETE inside parentheses (a data-modifying WITH or subquery)`, `the system catalog pg_authid`, `a call of DBLINK_EXEC(), a function the reader cannot vet`) | `drop_database` |
 | in `db_query`: any of `INSERT UPDATE DELETE MERGE UPSERT REPLACE CREATE ALTER INTO` | `db_write` |
 | otherwise | the tool itself |
 
@@ -578,8 +581,18 @@ TRUNCATE`; in `db_query` only, a function call the reader cannot vet: a name (or
 name"`) followed by `(` that is neither a vetted pure built-in (`abs avg cast ceil ceiling coalesce
 concat count date date_trunc extract floor greatest least length lower max min now nullif round
 substring sum trim upper`) nor a keyword (`IN (`, `AS (`, `EXISTS (`, `FROM (`, `OVER (`, ...); an
-evaluated tool missing from the bundle's catalog or with another `resource_arg`. Cedar gets the
-evaluated tool's action and the same resource; everything else about the call is the tool called:
+evaluated tool missing from the bundle's catalog or with another `resource_arg`. **A re-read call is
+decided against both actions** (council round 7): one Cedar request for the tool called and one for
+the evaluated tool, same principal, resource and context, combined fail-closed
+(`clausewall/gateway/engine.py` `decide_reread`): allowed only if both are; denied if either is
+(policy ids and clauses of every denying request, the first one's reason); otherwise held if
+either is. So a rule naming only `db_write` still holds `DROP TABLE orders` sent through
+`db_write`, and a Read rule still holds a `db_query` `INSERT` (before: only the evaluated action was
+asked, and both escaped). On the real runbook nothing changes: Destructive is within Write and
+`db_query` is only permitted, so the tool's own request never says more than the evaluated one.
+The reply's and decision line's `policy_ids` on an allow are the evaluated request's. Generated
+cases cover it (`evaluated_as` in `cases.json`: each rule covering either tool of a re-read gets
+the re-read call violated and satisfied). Everything else about the call is the tool called:
 the backend call, `args_sha256`, `request_id` (so approvals bind to the exact SQL), and the audit
 line's `tool`. A change is recorded (§5 `changed`) when either tool writes. The decision line adds
 `evaluated_as` and `evaluated_because` (§11). Planting code is drop-equivalent (above), so it needs
@@ -592,9 +605,10 @@ naming an unvetted function (views, operators, triggers, rules, overloads of a v
 before the gateway or through another path) on a plain read or write, `CREATE TABLE ... PARTITION
 OF` / `INHERITS`, constraints and volatile defaults of an additive `ALTER TABLE ... ADD`, a
 `WHERE` that matches every row in a form the reader cannot prove (`WHERE id > 0`, an `EXISTS`, a
-`JOIN`), a `MERGE` whose `ON` matches every row (residual R5). The rules that cover
-`drop_database` and `db_write` (P1, P2, P3a) say this in their signed back-translations (a `SQL:`
-line listing the statement kinds).
+`JOIN`), a `MERGE` whose `ON` matches every row (residual R5). How SQL is read and how a
+re-read call is decided is stated once, in the **shared definitions** (§8), signed once per
+bundle; each rule covering a tool of a re-read (P1, P2, P3a) has one short `SQL:` detail line
+naming the re-reads it reaches and binds the definitions' sha256 in its signed statement.
 
 ## 7. Decision mapping
 
@@ -647,6 +661,9 @@ no table, or a table no policy reads, → bundle invalid. A policy set with no c
  "files": {"policies.cedar": "<sha256 of raw bytes>", "schema.cedarschema": "…",
            "entities.json": "…", "tools.yaml": "…", "claims.yaml": "…"},
  "engineer_keys": {"lab": true, "ed25519": {"alice": "<base64 32-byte public key>", "…": "…"}},
+ "definitions": {"signoff": {"status": "approved", "signed_by": "carol", "signed_at": "…",
+                             "text_sha256": "<sha256 of the definitions>",
+                             "statement_sha256": "<the same>", "signature": {"…": "…"}}},
  "rules": {"P2": {"policies": ["P2-two-approvers", "P2-agents-cannot-approve"],
                   "signoff": {"status": "approved", "signed_by": "carol", "signed_at": "…",
                               "text_sha256": "<sha256 of the back-translation>",
@@ -678,8 +695,25 @@ no table, or a table no policy reads, → bundle invalid. A policy set with no c
   the canonical JSON of `{"type": "clausewall.signoff.v1", clause_id, file, line, source_sha256,
   statement_sha256, status, signed_by, signed_at}`. The **statement** is what the engineer reads:
   the back-translation's head (clause line, Summary, Assumed lines) and the sha256 of its Detail,
-  of P4's claims table and of the SQL reading (`clausewall signoff <id> --show` prints the
-  original sentence, then the statement; `--full` adds the detail). The Summary names the tools
+  of P4's claims table and, for a rule covering a tool of a SQL re-read, of the shared
+  definitions (`clausewall signoff <id> --show` prints the original sentence, then the
+  statement; `--full` adds the detail). The clause line and the payload's `file` name the
+  runbook by its **file name**, not its path (`slopify-runbook.md line 7`): the same files
+  compiled from a copied or moved folder (`--policies-dir`) keep every sign-off; a clause moved
+  to another line or to a runbook of another name is stale (`MOVED`).
+- The **shared definitions** (`clausewall/compiler/definitions.py`) are a fixed template over
+  `tools.yaml`: the action groups and their tools, the SQL reading of §6.1 (the destructive
+  statement kinds, the write keywords, what is refused) and how a re-read call is decided (both
+  actions, fail-closed). An engineer signs them once per policy set with `clausewall signoff
+  --definitions --as <engineer>` (`--show` prints them), stored in
+  `policies/definitions.signoff.json` (one `Signoff`: the text, `statement_sha256` = its sha256,
+  the signature), over `{"type": "clausewall.definitions.v1", definitions_sha256, status,
+  signed_by, signed_at}`, a type of its own so it never verifies as a clause sign-off. A rule
+  that binds them is refused (exit 2) until they are signed, over today's text, by an inventory
+  engineer's pinned key; a rule that does not (P3b, P4) is unaffected. The manifest records the
+  sign-off without its text under `definitions.signoff` (plus `text_sha256`), and `clausewall
+  audit check` regenerates the definitions from the pinned `tools.yaml` and verifies that
+  signature too (`clausewall/auditcheck/policy.py`). The Summary names the tools
   each group covers ("What: Write (db_write, delete_environment, ...)") and keeps every qualifier
   the clause states ("neither of whom is the requester", "in its current session"); an
   "Assumed" line is printed only where the reading widened the words or added to them (a group of
@@ -724,12 +758,23 @@ no table, or a table no policy reads, → bundle invalid. A policy set with no c
   least as far as its text) is part of the same clause and is joined to its sentence, which must
   then parse ("No agent may deploy to production.\n\n  Unless two engineers approved ..." is the
   approval rule, never the bare prohibition); a paragraph after a blank line under a sub-list is
-  an error. Prose outside the bullets is ignored unless it reads as a rule (it has "may", "must",
-  "shall", "never", "cannot", "unless", "except", "forbidden", "prohibited", "banned", "not
-  allowed", "only if", "requires approval" ...): such a line is an error ("this line reads as a
-  rule ... text after a clause" / "outside any bullet"), never skipped. One-line HTML comments
-  (`<!-- ... -->`, never rendered) are skipped; `clausewall suggest` keeps the original sentence
-  in one.
+  an error. What a reviewer sees rendered is what compiles; a structure the splitter cannot map
+  1:1 to a clause is an error with its line, never skipped or silently joined
+  (`clausewall/compiler/markdown_blocks.py` holds the CommonMark rules used). Prose and headings
+  outside the bullets, table rows included, are ignored unless they read as a rule (they have
+  "may", "must", "shall", "never", "cannot", "unless", "except", "exempt", "forbidden",
+  "prohibited", "banned", "not allowed", "only if", "requires approval" ...) or name a tier
+  (the core lexicon's `tiers`: "production", "prod", "staging", "development", "dev"), an
+  operation (delete, drop, recreate, restart, deploy, truncate, destroy, wipe, write, in any
+  form) or the id of a clause given above them: such a line is an error ("this line reads as a
+  rule ..." / "text outside a rule that names '<x>'"). `#word` without a space is text, not a
+  heading. Code fences (```` ``` ```` or `~~~`) close only with the same character at least as
+  long (indent at most 3); a bullet inside a fence is never a rule; a fence never closed or a
+  fence inside a clause is an error. HTML comments are skipped: a one-line comment on its own
+  line (`clausewall suggest` keeps the original sentence in one, right after the bullet), or a
+  multi-line comment between clauses. A rule bullet inside a comment, a comment never closed,
+  text after `-->` on its line, text right after a one-line comment that ends a clause, and any
+  HTML comment, HTML tag or strikethrough (`~~`) inside a clause are errors.
 - `vocabulary.yaml`: this policy set's `verbs`, `objects`, `actions` (target group or tool →
   phrases) and `calendars` (calendar file name → phrases). The shared grammar words are in
   `clausewall/compiler/lexicon.yaml`; a vocabulary holds only those four sections, so it
@@ -816,7 +861,9 @@ gateway proceeds.
   file for that log by default when it exists (`PATH.anchors`, or `CLAUSEWALL_AUDIT_ANCHOR_PATH`
   when `PATH` is `CLAUSEWALL_AUDIT_PATH`) and print `anchors: FILE (…used by default…)` after the
   verdict; `--anchor FILE` checks another file (a copy kept off the host), `--no-anchor` skips
-  anchors (and says so); with none found they say `anchors: none at …`. A log behind its anchors
+  anchors (and says so); with none found they say `anchors: none at …` and, for a non-empty log,
+fail with `no anchor file for this non-empty log …` (exit 1; council round 7) unless
+`--no-anchor` is given or the log is adopted first. A log behind its anchors
   fails (verify: problems, then `FAILED: PATH is behind its anchors (N problem[s])`, exit 1;
   check: `log` violations, nothing judged). A given `--anchor` file that is missing or empty is an
   error. Both read the anchor file before the log, so an anchor the running gateway writes

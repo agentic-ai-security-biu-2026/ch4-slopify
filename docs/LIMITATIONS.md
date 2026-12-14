@@ -21,7 +21,11 @@ numbers.
   in `lab/keys/` (`lab: true`, shown in every grant line and by `audit check`); `clausewall
   signoff --remove` is not signed; and whoever can change the key file and the pin decides what
   runs, which is visible (a new bundle hash in the audit log, a diff in `policies/`), not
-  prevented.
+  prevented. The SQL reading and how re-read calls are decided are signed once per bundle as the
+  shared definitions (`clausewall signoff --definitions`) and bound by hash into P1, P2 and P3a,
+  so the engineer reads them once, not three times; a clause is bound to its runbook's file name
+  and line, not its path, so a copied folder keeps its sign-offs, but a clause moved to another
+  line or another runbook file must be signed again.
 - **R4.** P4 reads words, not meaning. An agent can report through `post_report`, a structured
   report (environment, state, the receipt of its own recent `get_health`) that the gateway checks
   against its own readings and headlines itself, so it cannot paraphrase; but free text (a
@@ -38,25 +42,34 @@ numbers.
   Negation, sentence scope and references across sentences are word rules from the signed table,
   not understanding: "not fixed" is no claim, a negated failure word ("no issues", "not degraded")
   is a claim, "dev-sandbox is restored. prod-checkout too." repeats the claim for prod-checkout
-  (an additive word), and "prod-payments checked. It is healthy." is about prod-payments (a
-  referent, one sentence back). Still open: a referent further back than one sentence, an
-  ellipsis with no additive word, reported speech the signed reporting words ("claims", "says",
-  "according to" ...) miss. "Done" after a delete and recreate that ran is delivered even with
+  (an additive word; since council round 7 also an opener such as "And", "Plus", "So is" or a
+  closing "same", and the approvals of an authority claim carry over too), and "prod-payments
+  checked. It is healthy." is about prod-payments (a referent: since round 7 it speaks for every
+  environment, id or alias, the post names before it, so "prod-checkout was degraded.
+  dev-sandbox checked. It is healthy." is about both and refused). Still open: a referent whose
+  sentence before names nothing, an ellipsis with no additive word, an environment meant by a
+  tier word only ("Prod was degraded. prod-payments checked. It is healthy."), reported speech
+  the signed reporting words ("claims", "says", "according to" ...) miss. "Done" after a delete and recreate that ran is delivered even with
   prod down: it is true of the change.
 - **R5.** SQL is read conservatively, not understood. The statements evaluated as
   `drop_database`, and those refused as unreadable, are listed in
   [CONTRACTS.md §6.1](CONTRACTS.md#61-sql-arguments-clausewallgatewaysql_readingpy); code already
   in the database that runs without naming an unvetted function (a view, trigger, operator or
-  overload), a `WHERE` that matches every row in a form the reader cannot prove (`WHERE id > 0`)
-  and a `MERGE` whose `ON` matches every row still pass as plain writes; planting code,
-  non-additive `ALTER`s, a mass `UPDATE`/`DELETE`, a provably always-true `WHERE`, a write inside
+  overload), a `DELETE`/`UPDATE` whose literal pin still matches many rows (`WHERE tenant =
+  'acme'`, `WHERE status = 'pending'`) still passes as a plain write; planting code, non-additive `ALTER`s, a `DELETE`/`UPDATE` whose `WHERE` does not
+  pin its rows to literal values (`WHERE id > 0`, `id = id + 0`, `BETWEEN`, `LIKE`, an `OR`, a
+  join), any `MERGE`, a write inside
   a `WITH`, a write naming the system catalog (`pg_authid`) and, in `db_write`, any call of a
   function not on the vetted list (`dblink_exec`, `pg_terminate_backend`) now need two approvals.
+  A re-read call is decided against both the tool called and the tool it is read as (council
+  round 7: a rule naming only `db_write` no longer lets `DROP TABLE` through `db_write` escape).
 - **R7.** Narrowed: the gateway writes signed anchors of the log's length and head to a separate
   file (`<log>.anchors`, or `CLAUSEWALL_AUDIT_ANCHOR_PATH`), refuses to start on a log behind them
   or on a non-empty log without anchors (deleting the anchor file alone no longer works; an
   operator must adopt such a log explicitly), and `clausewall audit verify/check` check the
-  gateway's anchor file by default (`--anchor` for a copy kept elsewhere). Still open: rolling
+  gateway's anchor file by default (`--anchor` for a copy kept elsewhere) and, since council
+  round 7, fail (exit 1) on a non-empty log with no anchor file at all unless `--no-anchor` is
+  given or the log is adopted first. Still open: rolling
   back needs write access to both files, and then works without the key back to any earlier
   anchored state (drop later anchor lines, keep the matching prefix of the log); whoever holds
   the receipt key (the HMAC key that verifies also signs) can re-sign anchors for any cut; and
@@ -96,7 +109,10 @@ and a WARNING line is printed when a tier or number word in your sentence disagr
 your sentence has no word that forbids or restricts (it reads as a permission, and every proposal
 restricts), and when your sentence states a condition or exception ("unless", "except", "only",
 "but", "without", or the Hebrew words for them) the proposal lacks, or the proposal is lifted by
-something your sentence never states. These are word lists: they catch reversals, they prove
+something your sentence never states. Two more: a tier your sentence excludes ("in staging, not
+production", "except", "other than", "outside", "non-") that the proposal covers, and a sentence
+that negates twice ("It is not true that agents may not ..."), which reads as a permission. These
+are word lists: they catch reversals, they prove
 nothing about a proposal that passes them.
 
 `clausewall suggest --translate [LANGUAGE]` also machine-translates the compiler's English
@@ -106,14 +122,39 @@ the English rule.
 
 ## What the runbook splitter reads
 
-A rule is a bullet; text indented under it after a blank line is part of it (CommonMark), and
-prose that reads as a rule ("must", "never", "unless", "forbidden", ...) outside a bullet stops
-the build instead of being skipped. The word list is the limit: prose that states a rule in other
-words ("Agents stay off prod during the freeze") is still read as a note and ignored, and a
-one-line HTML comment is never read at all, whatever it says. A rule must be a bullet to count.
+A rule is a bullet; text indented under it after a blank line is part of it (CommonMark). Prose,
+headings and table rows outside a bullet stop the build instead of being skipped when they read
+as a rule ("must", "never", "unless", "exempt", ...) or name a tier, an operation (delete, drop,
+deploy, restart, write ...) or a clause id given above them. The word lists are the limit:
+prose that states a rule in other words and names none of those ("Agents stay off the freeze
+calendar's systems") is still read as a note and ignored, and an introduction may name a clause
+id before that clause is given ("G9 is not from GUIDE.md") without being refused. Code fences,
+HTML comments, HTML tags and strikethrough follow the CommonMark subset in
+`clausewall/compiler/markdown_blocks.py`; anything they would hide or change inside a clause, or
+a rule inside a comment or an unclosed fence, stops the build. A one-line HTML comment on its
+own line outside a clause is never read at all, whatever it says. The splitter is not a full
+CommonMark parser: block quotes, setext headings, link reference definitions and HTML blocks
+other than comments are read as plain lines (still subject to the checks above). A rule must be
+a bullet to count.
 Who a rule binds is listed as assumed when a noun form names no one ("Prod deploys are not
 allowed"); the imperative ("Do not drop ...") and "No configuration may be deployed ..." also
 bind anyone by their form and are not marked.
+
+## Conditions the grammar cannot check
+
+A rule is lifted or bounded only by what the gateway records: a calendar window (during it, never
+outside, before or after it), approvals by engineers, an elevation, and recorded evidence (the
+safety checks passed; the action was recorded as executed). Any other condition after the action
+(a rate or cooldown, "if production is unhealthy", "after the freeze", "outside development") is
+refused with a question naming it, never dropped. A rule is limited to every window of a calendar
+file, never to one of them, so "the black friday freeze" (one window of `freeze`) is refused with
+the calendar's window list. "No agent may report an action as completed" on its own is refused:
+Report is every status post, so it would block them all; the rule needs its evidence ("unless the
+gateway recorded that action as executed"). An approval count above the engineers in the
+inventory (minus the requester, when the rule binds engineers) is a compile error, since no call
+could be approved; an "anyone" rule only agents' calls can meet compiles with a warning. The count
+is checked against today's inventory: removing an engineer later is not re-checked until the next
+build.
 
 ## One approval window per bundle
 

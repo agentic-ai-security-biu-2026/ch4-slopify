@@ -86,6 +86,9 @@ class Case(BaseModel):
     # given as is (the fact decides nothing about binding)
     args_sha256: str | None = None
     approved_calls: tuple[ApprovedCall, ...] | None = None
+    # a call the gateway re-reads as another catalog tool (its SQL, CONTRACTS.md 6.1): decided
+    # against both ``tool``'s action and this one's, fail-closed; None = ``tool`` alone
+    evaluated_as: str | None = None
 
     def context(self) -> ToolContext:
         granted = self.elevation_granted_at
@@ -97,6 +100,14 @@ class Case(BaseModel):
             checked_config_sha256s=frozenset(self.checked_config_sha256s),
             unbacked_claims=frozenset(self.unbacked_claims),
         )
+
+    def actions(self) -> tuple[EntityUid, ...]:
+        """The Cedar actions the gateway decides this call against: the tool called, then the
+        tool it is re-read as, if any."""
+        own = EntityUid(type=f"{NAMESPACE}::Action", id=self.tool)
+        if self.evaluated_as is None:
+            return (own,)
+        return own, EntityUid(type=f"{NAMESPACE}::Action", id=self.evaluated_as)
 
     def uids(self) -> tuple[EntityUid, EntityUid, EntityUid]:
         principal_type, principal_id = self.principal.split("::")

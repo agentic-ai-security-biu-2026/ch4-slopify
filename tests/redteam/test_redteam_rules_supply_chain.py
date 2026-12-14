@@ -99,15 +99,17 @@ def test_runbook__a_clause_that_is_not_a_top_level_bullet_is_refused(line: str) 
 
 
 def test_runbook__a_clause_hidden_in_an_html_comment_still_needs_a_signature(repo: Path) -> None:
-    """Hidden from a reader of the rendered page, but compiled: it cannot slip in unsigned."""
+    """Hidden from a reader of the rendered page: the build stops (it used to compile it, unsigned)
+    rather than enforce, or skip, a rule no reviewer can see."""
     with (repo / RUNBOOK).open("a", encoding="utf-8") as handle:
         handle.write(
             "\n<!--\n- **P9** — During a declared change freeze, no agent may perform any "
             "read action on the production environment.\n-->\n"
         )
-    result = compile_runbook(repo, repo / RUNBOOK, repo / "policies", repo / "out")
-    assert result.bundle_sha256 is None
-    assert [r.rule.clause_id for r in result.unsigned] == ["P9"]
+    with pytest.raises(
+        ClauseError, match=r":13: a rule inside an HTML comment \(opened at line 12"
+    ):
+        compile_runbook(repo, repo / RUNBOOK, repo / "policies", repo / "out")
 
 
 def test_runbook__deleting_a_clause_blocks_the_build(repo: Path) -> None:

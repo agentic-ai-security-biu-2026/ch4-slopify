@@ -18,6 +18,7 @@ from clausewall.compiler.build import (
     load_inputs,
     parse,
     sign_clause,
+    sign_definitions,
 )
 from clausewall.compiler.cli import add_compiler_commands
 from clausewall.compiler.statement import (
@@ -82,7 +83,7 @@ def test_the_statement_is_the_head_and_the_detail_by_hash(clause_id: str) -> Non
     assert parts.text.startswith("\n".join(parts.head) + "\n" + DETAIL_HEAD + "\n")
     labels = [line.split(":")[0].strip() for line in statement[len(parts.head) + 1 :]]
     expected = ["Detail", *(["Claims table"] if parts.claims else [])]
-    assert labels == [*expected, *(["SQL reading"] if parts.sql else [])]
+    assert labels == [*expected, *(["Definitions"] if parts.definitions else [])]
 
 
 def test_p4_reads_in_a_dozen_lines_and_binds_its_claims_table() -> None:
@@ -174,6 +175,11 @@ def test_a_real_key_signs_and_a_lab_key_is_then_refused(repo: Path, tmp_path: Pa
         sign_clause(
             repo, repo / RUNBOOK, repo / "policies", clause, "carol", NOW, tmp_path / "carol.pem"
         )
+    with pytest.raises(BuildError, match="not the key pinned for carol"):
+        sign_definitions(
+            repo, repo / RUNBOOK, repo / "policies", "carol", NOW, lab_key_path("carol")
+        )
+    sign_definitions(repo, repo / RUNBOOK, repo / "policies", "carol", NOW, tmp_path / "carol.pem")
     result = build(repo)
     assert result.bundle_sha256 is not None
     manifest = json.loads((repo / "out" / "manifest.json").read_text())
