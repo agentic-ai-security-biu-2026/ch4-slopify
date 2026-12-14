@@ -117,6 +117,7 @@ def test_manifest_pins_sources_and_rules(repo: Path) -> None:
         "clausewall/compiler/lexicon.yaml",
         "policies/baseline.cedar",
         "policies/claims.yaml",
+        "policies/engineers.pub.yaml",
         "policies/freeze.yaml",
         "policies/inventory.yaml",
         RUNBOOK,
@@ -127,6 +128,9 @@ def test_manifest_pins_sources_and_rules(repo: Path) -> None:
     assert p2["policies"] == ["P2-two-approvers", "P2-agents-cannot-approve"]
     assert p2["source"]["line"] == 7 and p2["parsed_by"] == "patterns"
     assert p2["signoff"]["status"] == "approved" and p2["signoff"]["signed_by"] == "carol"
+    assert p2["signoff"]["signature"]["alg"] == "ed25519"
+    keys = manifest["engineer_keys"]
+    assert keys["lab"] is True and sorted(keys["ed25519"]) == ["alice", "bob", "carol"]
 
 
 def test_without_approval_rules_the_max_age_is_the_smallest_positive(repo: Path) -> None:

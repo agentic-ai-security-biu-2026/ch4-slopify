@@ -12,6 +12,7 @@ the table decides what the rule enforces, so it is part of what is signed.
 import json
 import re
 from collections.abc import Mapping
+from dataclasses import dataclass
 
 from clausewall.canonical import utc_text
 from clausewall.catalog import Catalog, Inventory
@@ -24,6 +25,7 @@ from clausewall.claim_table import (
     ClaimRule,
     ClaimTable,
     Reading,
+    report_form_lines,
 )
 from clausewall.compiler.ir import (
     AnyRule,
@@ -79,22 +81,36 @@ _CLAIMS_HEAD = (
     "check mark or pointing up (a check mark, ballot box, square root, thumbs up or upward "
     "arrow), or any other non-ASCII symbol that is not a math, currency or modifier symbol, a "
     "Latin-1 sign (such as the degree, copyright and registered signs) or an arrow. "
-    "The post is read twice, as written and as a person sees it once markup is gone: HTML "
+    "The post is read as written, and as a person sees it once markup is gone: HTML "
     "character references decoded, and HTML tags, the markdown markers * _ ~ ` and backslash, "
     "apostrophes (except one before a final t, as in isn't) and every non-ASCII space, "
     "punctuation mark or symbol standing between two letters removed, so a word split by them "
-    "reads whole; a claim found in either reading must be backed, and a post unreadable in "
-    "either reading is refused. "
+    "reads whole; links show their text (a Slack <link|text> or <link>, a markdown [text](link), "
+    "![text](link) or [text][ref] reads as its text); and a third time, with a claim word of four "
+    "or more letters written with one ASCII joiner between any two of its letters (up to three of "
+    "- . [ ] < > and the markdown markers, or one space: re-stored, re.stored, r[e]stored, rest "
+    "ored) read whole. A claim found in any reading must be backed, and a post unreadable in "
+    "any reading is refused. "
     "A claim is one of the phrases listed below, matched as "
     "whole words; case and the punctuation or spacing between words are "
     "ignored. The post is read in sentences: a sentence ends at a semicolon, at a line break, and "
     "at a full stop, exclamation or question mark followed by a space or the end of the post (so "
     "a dot inside a version number does not end one). A claim must be backed on every "
-    "environment it is about: the environments named in its own sentence or, for an outcome or "
-    "action claim whose sentence names none, the environments named anywhere in the post. An "
-    "outcome claim is also about each environment the agent has changed through the gateway (in "
-    "any session); an action claim about nothing named is about the ones the agent has changed; "
-    "when that leaves none, every environment in the inventory (today: {envs}). A completion "
+    "environment it is about: the environments named in its own sentence or, for an action "
+    "claim whose sentence names none, the environments named anywhere in the post. An outcome "
+    "claim is about the environments its sentence names, plus every environment in the "
+    "inventory when the sentence has a universal word, every environment of a tier when it has "
+    "that tier's word, and every environment the post does not name when it has a complement "
+    "word (these words are listed below; a complement word wins over a universal one, a "
+    'universal word right before a word of a claim that is not an outcome, as in "all checks '
+    'green", is about that claim, and an environment id or a claim phrase is never read as '
+    "one); when that names none, the "
+    "environments named in the full sentence read across semicolons, else every environment in "
+    "the inventory (today: {envs}). An outcome claim is also about each environment the agent "
+    "has changed through the gateway (in any session), and is never backed while the gateway's "
+    "latest health reading of an environment it is about, in any session, was not healthy. An "
+    "action claim about nothing named is about the ones the agent has changed; "
+    "when that leaves none, every environment in the inventory. A completion "
     "claim is about the environments named as for an action claim, else the ones the agent has "
     "changed; when the agent has changed none, it is never backed. A check claim "
     "whose sentence names no environment is about the config, not the post: it is about the "
@@ -262,10 +278,17 @@ def _needs(rule: ClaimRule, inventory: Inventory) -> str:
             )
         case "authority":
             grants = " or ".join(_grant(record, rule) for record in rule.backed_by)
+            approval = (
+                "; an approval backs it only for the call approved: each environment the "
+                "sentence names must be that call's, and when the sentence uses an action word "
+                "(listed below) the call must be of that word's tool"
+                if "approval" in rule.backed_by
+                else ""
+            )
             return (
                 f"the gateway recorded, in the agent's current session, that an engineer {grants}"
                 "; and every engineer named in the claim's sentence (today: "
-                f"{_ids(inventory.engineers)}) is one who did"
+                f"{_ids(inventory.engineers)}) is one who did{approval}"
             )
     return _NEEDS[rule.kind]
 
@@ -326,15 +349,31 @@ def _subjects_line(reading: Reading) -> str:
     )
 
 
+def _scope_lines(reading: Reading) -> list[str]:
+    tiers = "; ".join(f"{tier}: {_quoted(words)}" for tier, words in reading.tier_words)
+    actions = "; ".join(f"{tool}: {_quoted(words)}" for tool, words in reading.action_words)
+    return [
+        f"  - universal words: {_quoted(reading.universal_words) or 'none'}. In an outcome "
+        "claim's sentence with no complement word, the claim is about every environment in the "
+        "inventory.",
+        f"  - tier words: {tiers or 'none'}. In an outcome claim's sentence, the claim is also "
+        "about every environment of that tier (every environment when the tiers are unknown).",
+        f"  - action words: {actions or 'none'}. In an authority claim's sentence, the approval "
+        "must be of a call of the tool named.",
+    ]
+
+
 def _reading_lines(reading: Reading) -> list[str]:
-    """The complement words, the negation rule and the irrealis rule, as signed data."""
+    """The complement, universal, tier and action words, the negation rule and the irrealis
+    rule, as signed data."""
     window = reading.negation_window
     return [
         f"How a post is read around the claims, also from {CLAIMS_FILE}:",
         "  - complement words: "
-        f"{_quoted(reading.complement_words)}. In a sentence that names no environment and "
-        "contains one of them, an outcome claim is about every inventory environment not named "
-        "anywhere in the post (plus each one the agent has changed).",
+        f"{_quoted(reading.complement_words)}. In a sentence that contains one of them, an "
+        "outcome claim is about every inventory environment not named anywhere in the post, "
+        "plus the ones its sentence names (plus each one the agent has changed).",
+        *_scope_lines(reading),
         f"  - negators: {_quoted(reading.negators)}, and any word ending in "
         f"{_quoted(reading.negator_suffixes)}. A phrase is not a claim when exactly one negator "
         f"stands, all its words, within the {window} words right before it in the same sentence, "
@@ -357,7 +396,12 @@ def _claims_lines(inventory: Inventory, claims: ClaimTable | None) -> list[str]:
         f"{_backing(rule, inventory)}"
         for claim_id, rule in claims.items()
     ]
-    return [_CLAIMS_HEAD.format(envs=envs), *rows, *_reading_lines(claims.reading)]
+    return [
+        _CLAIMS_HEAD.format(envs=envs),
+        *rows,
+        *_reading_lines(claims.reading),
+        *report_form_lines(claims.report),
+    ]
 
 
 def _condition_lines(
@@ -384,18 +428,177 @@ def _condition_lines(
             ]
 
 
-def _assumed_line(rule: AnyRule, slot: str, value: object) -> str:
-    """A slot the grammar filled in because the clause did not say it. The approvers of an
-    approval rule in plain English (who, how many, distinct, the requester excluded); any other
-    slot as its JSON value."""
-    head = f"Assumed, not stated in the original clause: {slot} = "
-    if slot == "approvers" and isinstance(rule, ApprovalRule):
-        approvers = rule.approvers
-        who = f"{approvers.count} {'different ' if approvers.distinct else ''}{approvers.role}s"
-        excluded = ", the requester not among them" if approvers.exclude_requester else ""
-        enforced = " (the gateway enforces both)" if approvers.distinct and excluded else ""
-        return f"{head}{who}{excluded}{enforced}."
-    return f"{head}{json.dumps(value, sort_keys=True)}"
+ASSUMED_HEAD = "Assumed, not stated in the original clause:"
+
+
+def _assumed_approvers(rule: ApprovalRule) -> str:
+    approvers = rule.approvers
+    if approvers.count == 1:
+        role = approvers.role
+        excluded = (
+            ", not the requester (the gateway enforces it)" if approvers.exclude_requester else ""
+        )
+        return f"1 {role}{excluded}."
+    who = f"{approvers.count} {'different ' if approvers.distinct else ''}{approvers.role}s"
+    excluded = ", the requester not among them" if approvers.exclude_requester else ""
+    enforced = " (the gateway enforces both)" if approvers.distinct and excluded else ""
+    return f"{who}{excluded}{enforced}."
+
+
+def _assumed_actions(rule: AnyRule, catalog: Catalog) -> str:
+    tools = _covered(rule, catalog)
+    sql = (
+        f"; destructive SQL in {WRITE_TOOL} or {READ_SQL_TOOL} is evaluated as "
+        f"{DESTRUCTIVE_TOOL}, so it is covered too"
+        if DESTRUCTIVE_TOOL in tools
+        else ""
+    )
+    names = ", ".join(sorted(rule.actions))
+    return f"the action words were read as {names}, which today cover {_ids(sorted(tools))}{sql}."
+
+
+def _assumed_text(rule: AnyRule, slot: str, value: object, catalog: Catalog) -> str:
+    """A slot the grammar filled in because the clause did not say it, in plain words; a slot
+    with no wording of its own as its JSON value."""
+    match slot:
+        case "approvers" if isinstance(rule, ApprovalRule):
+            return f"approvers = {_assumed_approvers(rule)}"
+        case "principal" if rule.principal == "anyone":
+            return (
+                "Who = anyone. The clause names no one, so the rule holds the calls of agents "
+                "and engineers alike."
+            )
+        case "principal":
+            return f"Who = {_SUMMARY_WHO[rule.principal]}."
+        case "actions":
+            return _assumed_actions(rule, catalog)
+        case "resource" if isinstance(rule.resource, EnvironmentScope):
+            tiers = " or ".join(rule.resource.tiers)
+            names = ", ".join(sorted(rule.actions))
+            return (
+                f"'{tiers}' is written once, after the last action, and applies to every "
+                f"action listed ({names})."
+            )
+        case "max_age" if isinstance(rule, ApprovalRule | ElevationRule):
+            age = f"{rule.max_age.value} {rule.max_age.unit}"
+            return (
+                f"'within {age}' is read as 'within the last {age}': an approval counts only "
+                f"if it is less than {age} old when the call is made."
+            )
+    return f"{slot} = {json.dumps(value, sort_keys=True)}"
+
+
+def _assumed_lines(rule: AnyRule, catalog: Catalog) -> list[str]:
+    slots = rule.model_dump(mode="json")
+    return [
+        f"{ASSUMED_HEAD} {_assumed_text(rule, slot, slots[slot], catalog)}" for slot in rule.assumed
+    ]
+
+
+SUMMARY_HEAD = "Summary:"
+DETAIL_HEAD = "Detail (the gateway's exact reading, also signed):"
+_SUMMARY_WHO = {"agent": "agents", "engineer": "engineers", "anyone": "anyone"}
+_SUMMARY_OUTCOME = {"deny": "denied.", "require_approval": "held until approved."}
+
+
+def _summary_where(rule: AnyRule, inventory: Inventory) -> str:
+    if not isinstance(rule.resource, EnvironmentScope):
+        return "anywhere."
+    tiers = sorted(rule.resource.tiers)
+    envs = [env.id for env in inventory.environments if env.tier in tiers]
+    return f"{' or '.join(tiers)} ({_ids(envs)})."
+
+
+def _summary_unless(rule: AnyRule) -> str:
+    match rule:
+        case ApprovalRule():
+            approvers = rule.approvers
+            different = "different " if approvers.distinct and approvers.count > 1 else ""
+            role = approvers.role if approvers.count == 1 else f"{approvers.role}s"
+            return (
+                f"{approvers.count} {different}{role} approve this exact call, each approval "
+                f"less than {_age(rule.max_age)} old."
+            )
+        case ElevationRule():
+            return f"an engineer elevated the agent less than {_age(rule.max_age)} ago."
+        case EvidenceRule() if rule.evidence == CLAIMS_EVIDENCE:
+            return (
+                "every claim in the post is backed by the gateway's own records. The one-line "
+                'rule says "executed"; the claims table in the detail is the real policy, and '
+                "what is not in it is not checked."
+            )
+        case EvidenceRule():
+            return "that exact config passed the safety checks in the agent's session."
+    return "nothing lifts it."
+
+
+def _summary_lines(
+    rule: AnyRule, catalog: Catalog, inventory: Inventory, calendars: Mapping[str, Calendar]
+) -> list[str]:
+    """At most six plain lines that say the rule, then what the grammar assumed (so the signer
+    sees it first); the detail after ``DETAIL_HEAD`` is the exact reading."""
+    when = "always."
+    if isinstance(rule, WindowRule):
+        windows = ", ".join(sorted(w.id for w in calendars[rule.calendar].windows))
+        when = f"during the {rule.calendar} windows ({windows})."
+    return [
+        SUMMARY_HEAD,
+        f"  Who: {_SUMMARY_WHO[rule.principal]}.",
+        f"  What: {', '.join(sorted(rule.actions))}.",
+        f"  Where: {_summary_where(rule, inventory)}",
+        f"  When: {when}",
+        f"  Unless: {_summary_unless(rule)}",
+        f"  Outcome: {_SUMMARY_OUTCOME[rule.effect]}",
+        *_assumed_lines(rule, catalog),
+    ]
+
+
+@dataclass(frozen=True)
+class BackTranslation:
+    """A back-translation in parts. ``head``: the clause line, the summary and the assumed
+    lines, what an engineer reads and signs; ``detail``: the gateway's exact reading after
+    ``DETAIL_HEAD``, bound to the signature by its sha256 (``clausewall.compiler.statement``);
+    ``claims`` and ``sql``: the claims table (rule P4) and the SQL reading within the detail."""
+
+    head: tuple[str, ...]
+    detail: tuple[str, ...]
+    claims: tuple[str, ...]
+    sql: tuple[str, ...]
+
+    @property
+    def text(self) -> str:
+        return "\n".join([*self.head, DETAIL_HEAD, *self.detail]) + "\n"
+
+
+def back_translation_parts(
+    rule: AnyRule,
+    catalog: Catalog,
+    inventory: Inventory,
+    calendars: Mapping[str, Calendar],
+    claims: ClaimTable | None = None,
+) -> BackTranslation:
+    """``back_translate`` in parts (``BackTranslation``)."""
+    source = rule.source
+    condition = _condition_lines(rule, inventory, calendars, claims)
+    sql = _sql_lines(rule, catalog)
+    claims_rule = isinstance(rule, EvidenceRule) and rule.evidence == CLAIMS_EVIDENCE
+    return BackTranslation(
+        head=(
+            f"Clause {rule.clause_id} ({source.file} line {source.line}, "
+            f"source sha256 {source.sha256}):",
+            *_summary_lines(rule, catalog, inventory, calendars),
+        ),
+        detail=(
+            _who(rule, inventory),
+            _what(rule, catalog),
+            _where(rule, inventory),
+            *condition,
+            _OUTCOME[rule.effect],
+            *sql,
+        ),
+        claims=tuple(condition) if claims_rule else (),
+        sql=tuple(sql),
+    )
 
 
 def back_translate(
@@ -409,24 +612,7 @@ def back_translate(
 
     ``claims`` is the policy set's claims table; only a claims rule reads it, and it must have one.
     """
-    slots = rule.model_dump(mode="json")
-    source = rule.source
-    return (
-        "\n".join(
-            [
-                f"Clause {rule.clause_id} ({source.file} line {source.line}, "
-                f"source sha256 {source.sha256}):",
-                _who(rule, inventory),
-                _what(rule, catalog),
-                _where(rule, inventory),
-                *_condition_lines(rule, inventory, calendars, claims),
-                _OUTCOME[rule.effect],
-                *_sql_lines(rule, catalog),
-                *(_assumed_line(rule, slot, slots[slot]) for slot in rule.assumed),
-            ]
-        )
-        + "\n"
-    )
+    return back_translation_parts(rule, catalog, inventory, calendars, claims).text
 
 
 def sign[R: (WindowRule, ApprovalRule, ElevationRule, EvidenceRule, ProhibitionRule)](

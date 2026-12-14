@@ -1,21 +1,25 @@
 """``POST /sessions``, ``/approvals``, ``/elevations`` (docs/CONTRACTS.md sections 2.2-2.4).
 
 Each one checks steps 3-4, then does the rest inside one ``StateStore.update``: the check that
-the request is pending (or the agent has a session), Cedar, both audit lines and the record.
+the request is pending (or the agent has a session), Cedar, both audit lines and the record. An
+approval also needs the approver's Ed25519 signature over the held call
+(``approval_signature``): the bearer token alone approves nothing.
 Nothing can slip in between the check and the record, and if an audit line cannot be written
 the update raises and the state is left exactly as it was: no unaudited grant ever exists.
 """
 
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import replace
 from datetime import datetime
 from secrets import token_hex
 
 from clausewall.bundle import Bundle
-from clausewall.canonical import utc_text
+from clausewall.canonical import parse_utc_text, utc_text
 from clausewall.catalog import NAMESPACE, PLATFORM, EntityUid, entity_string
+from clausewall.gateway.approval_signature import check_signature
 from clausewall.gateway.audit import (
     AuditError,
+    AuditLine,
     approval_grant_line,
     elevation_grant_line,
     session_line,
@@ -109,15 +113,28 @@ def approve(
 
     def step(state: GatewayState) -> tuple[GatewayState, Reply]:
         pending = pending_request(state, request_id) if isinstance(request_id, str) else None
+        signed: dict[str, object] = {}
         if pending is None:
             decision = deny("unknown_request")
         else:
             decision = _grant_decision(bundle, principal, "approve", now)
+        if decision.outcome == "allow" and pending is not None:
+            problem, signed = check_signature(
+                bundle.engineer_keys,
+                principal.id,
+                str(request_id),
+                pending.held,
+                payload.get("signature"),
+                now,
+            )
+            decision = decision if problem is None else deny(problem)
         decided = write_decision(deps, draft, decision)
         if decision.outcome != "allow" or pending is None:
             return state, denial_reply(draft, decision)
         rid = str(request_id)
-        grant = {"request_id": rid, "approver": principal.id, "issued_at": utc_text(now)}
+        # an approval counts from when it was signed (approval_signature), never later
+        issued = parse_utc_text(str(signed["signed_at"]))
+        grant = {"request_id": rid, "approver": principal.id, "issued_at": utc_text(issued)}
         shown = pending.held
         line = approval_grant_line(
             draft.stamp,
@@ -129,8 +146,8 @@ def approve(
             evaluated_as=shown.evaluated_as,
             evaluated_because=shown.evaluated_because,
         )
-        deps.audit.append(line)
-        approved = record_approval(state, rid, principal, now)
+        deps.audit.append(_with_signature(line, signed))
+        approved = record_approval(state, rid, principal, issued)
         # The reply echoes exactly what was approved, as the gateway holds it (with this approval).
         record = held_record(rid, pending_request(approved, rid) or pending)
         return approved, _granted(draft, grant, record)
@@ -171,6 +188,13 @@ def elevate(
         return elevated, _granted(draft, grant)
 
     return _atomically(deps, step)
+
+
+def _with_signature(line: AuditLine, signature: Mapping[str, object]) -> AuditLine:
+    """The grant line with the approver's verified signature in its ``grant``."""
+    grant = line.get("grant")
+    base = grant if isinstance(grant, Mapping) else {}
+    return {**line, "grant": {**base, "signature": dict(signature)}}
 
 
 def _grant_decision(bundle: Bundle, principal: EntityUid, action: str, now: datetime) -> Decision:

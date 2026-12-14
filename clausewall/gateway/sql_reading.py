@@ -232,17 +232,28 @@ def _one_statement(tokens: list[_Token]) -> list[_Token]:
     return tokens
 
 
+def _where_clause(tokens: list[_Token], index: int) -> bool:
+    """Whether ``tokens[index]`` is the keyword WHERE in clause position: not a name after
+    ``AS`` or after a dot ("RETURNING id AS where", "t.where"; a quoted "where" is a name
+    token already)."""
+    token = tokens[index]
+    if token.kind != "word" or token.text != "WHERE":
+        return False
+    before = tokens[index - 1] if index > 0 else None
+    return before is None or before.text not in ("AS", ".")
+
+
 def _delete_without_where(tokens: list[_Token]) -> bool:
-    """A ``DELETE`` with no ``WHERE`` at its own depth before the parenthesis that encloses it
-    closes (or the statement ends)."""
+    """A ``DELETE`` with no ``WHERE`` clause (``_where_clause``) at its own depth before the
+    parenthesis that encloses it closes (or the statement ends)."""
     for index, token in enumerate(tokens):
         if token.kind != "word" or token.text != "DELETE":
             continue
         where = False
-        for later in tokens[index + 1 :]:
+        for offset, later in enumerate(tokens[index + 1 :], start=index + 1):
             if later.depth < token.depth:
                 break
-            if later.kind == "word" and later.text == "WHERE" and later.depth == token.depth:
+            if later.depth == token.depth and _where_clause(tokens, offset):
                 where = True
                 break
         if not where:

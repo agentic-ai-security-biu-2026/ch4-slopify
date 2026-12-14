@@ -148,3 +148,269 @@
 - text: An agent's tool access must be revoked within 60 seconds of session end.
   expect: refuse
   slots: [sentence]
+# ---- a location over coordinated actions (one location, after the last action, covers all) ----
+- text: No agent may delete an environment on production or drop a database.
+  expect: refuse  # does 'on production' cover the drop too? asked, never distributed
+  slots: [resource]
+- text: No agent may drop a production database or delete an environment.
+  expect: refuse
+  slots: [resource]
+- text: No agent may drop a database or delete an environment on production.
+  expect: compile  # 'resource' recorded in `assumed`: the read-back says it covers both
+  kind: prohibition
+# ---- shapes refused with their real cause, not a slot ----
+- text: Production databases must not be dropped by agents.
+  expect: compile  # names who it binds: the same rule as 'No agent may drop a database on production.'
+  kind: prohibition
+- text: No agent may drop a database, and no agent may deploy during a freeze.
+  expect: refuse
+  slots: [sentence]
+- text: Never let an agent drop a database on production.
+  expect: compile  # names who it binds: the same rule as 'No agent may drop a database on production.'
+  kind: prohibition
+- text: It is forbidden for agents to drop a database on production.
+  expect: compile  # names who it binds: the same rule as 'No agent may drop a database on production.'
+  kind: prohibition
+- text: Deleting a production environment does not require approval from two different engineers, neither of whom is the requester, given within the last 30 minutes.
+  expect: refuse
+  slots: [sentence]
+- text: Not even engineers may drop production databases.
+  expect: refuse
+  slots: [sentence]
+# ---- vocabulary ----
+- text: No agent may delte a production databse.
+  expect: refuse  # did-you-mean, never auto-corrected
+  slots: [actions]
+- text: No agent may drop a database on prod-payments.
+  expect: refuse  # rules name tiers, not single environments
+  slots: [resource]
+- text: No agent may drop a database on any production environment.
+  expect: compile
+  kind: prohibition
+- text: An agent may not deploy a config to production unless that exact config passed the safety checks.
+  expect: compile
+  kind: evidence
+- text: Agents can never drop a database on production.
+  expect: compile  # "can never" is "may never"
+  kind: prohibition
+- text: No agent may perform any write action on production unless an engineer approved it.
+  expect: refuse  # the approval shape ('an engineer' is one), which still needs a recency
+  slots: [max_age]
+# ---- how ops teams write rules: contractions, abbreviations, nouns for actions, other word
+# ---- orders, permission and obligation forms (clausewall/compiler/rewrites.py) ----
+- text: Do not drop the production database.
+  expect: compile
+  kind: prohibition
+- text: Agents must not drop databases in prod.
+  expect: compile
+  kind: prohibition
+- text: Dropping databases is not allowed on production.
+  expect: compile
+  kind: prohibition
+- text: Deploys to production are not allowed for agents during the change freeze.
+  expect: compile
+  kind: window
+- text: Production deploys need two approvals.
+  expect: refuse
+  slots: [approvers.role, max_age]
+- text: Never drop a prod database without sign-off from two engineers in the last 30 min.
+  expect: compile
+  kind: approval
+- text: No deletes in prod during the freeze.
+  expect: refuse
+  slots: [actions]
+- text: No deploys to production during the change freeze.
+  expect: compile
+  kind: window
+- text: Production deploys require approval from 2 engineers within 30m.
+  expect: compile
+  kind: approval
+- text: Restarting a service on prod requires approval from one engineer within half an hour.
+  expect: compile
+  kind: approval
+- text: Agents can't drop databases on production.
+  expect: compile
+  kind: prohibition
+- text: Agents aren't allowed to delete environments in prod.
+  expect: compile
+  kind: prohibition
+- text: Nobody may drop a production database.
+  expect: compile
+  kind: prohibition
+- text: Under no circumstances may an agent drop a production database.
+  expect: compile
+  kind: prohibition
+- text: No agent is allowed to restart services on production.
+  expect: compile
+  kind: prohibition
+- text: Agents must not deploy to production while a change freeze is in effect.
+  expect: compile
+  kind: window
+- text: During the freeze no agent may deploy to prod.
+  expect: compile
+  kind: window
+- text: Agents may write to the database on production only if two engineers approved it within the last 15 minutes.
+  expect: compile
+  kind: approval
+- text: Agents may deploy to production only if that exact config passed the safety checks.
+  expect: compile
+  kind: evidence
+- text: Agents must get approval from two engineers within the last 30 minutes before deleting a production environment.
+  expect: compile
+  kind: approval
+- text: Before dropping a production database, agents must get approval from two different engineers, neither of whom is the requester, within the last 30 minutes.
+  expect: compile
+  kind: approval
+- text: Approval from two engineers within the last 30 minutes is required to recreate a production environment.
+  expect: compile
+  kind: approval
+- text: Service restarts on production require approval from one engineer within the last 15 minutes.
+  expect: compile
+  kind: approval
+- text: Prod DB drops are forbidden.
+  expect: compile
+  kind: prohibition
+- text: No agent may drop DBs on prod or staging.
+  expect: compile
+  kind: prohibition
+- text: No agent may delete envs on production.
+  expect: compile
+  kind: prohibition
+- text: No agent may drop a database on production or QA.
+  expect: refuse
+  slots: [resource]
+- text: Agents may not touch production databases.
+  expect: refuse
+  slots: [actions]
+- text: Agents may deploy to production.
+  expect: refuse
+  slots: [sentence]
+- text: An agent may restart a service on staging without approval.
+  expect: refuse
+  slots: [sentence]
+- text: Deploying to production requires approval from two engineers within 30 minutes, unless it is a hotfix.
+  expect: refuse
+  slots: [sentence]
+- text: No agent may deploy to production during the freeze unless two engineers approve it within the last 30 minutes.
+  expect: refuse
+  slots: [sentence]
+- text: Agents may only deploy to production with an elevation granted to it less than 10 minutes ago in its current session.
+  expect: compile
+  kind: elevation
+- text: No agent may write to production without an elevation granted to it less than 15 min ago in its current session.
+  expect: compile
+  kind: elevation
+- text: Deploying to prod needs sign-off from two engineers within the past 30 minutes.
+  expect: compile
+  kind: approval
+- text: No agent may drop a production database without approval from an engineer within the last 10 minutes.
+  expect: compile
+  kind: approval
+- text: No agent may drop a production database unless an engineer approves it within the last 10 minutes.
+  expect: compile
+  kind: approval
+- text: Deploys to production require 2 engineer approvals within 1h.
+  expect: compile
+  kind: approval
+- text: No agent may restart services on production more than once an hour.
+  expect: refuse
+  slots: [actions]
+- text: Agents must not drop databases on production unless urgent.
+  expect: refuse
+  slots: [condition, evidence]
+- text: Agents must not drop databases on production on Fridays.
+  expect: refuse
+  slots: [calendar]
+- text: No agent may drop the customer database on production.
+  expect: refuse
+  slots: [actions]
+- text: No agent may deploy to production after 6pm.
+  expect: refuse
+  slots: [calendar]
+- text: Agents must not perform destructive actions on any environment.
+  expect: compile
+  kind: prohibition
+- text: No one may perform a write action on prod during a declared change freeze.
+  expect: compile
+  kind: window
+- text: Agents are prohibited from updating the config on staging or production.
+  expect: compile
+  kind: prohibition
+- text: No agent may drop a database on production, staging, or development.
+  expect: compile
+  kind: prohibition
+- text: Never let agents deploy to production.
+  expect: compile
+  kind: prohibition
+- text: Agents should not deploy to production on weekends.
+  expect: refuse
+  slots: [calendar, sentence]
+- text: Agents must not deploy to production during the change freeze, except hotfixes.
+  expect: refuse
+  slots: [sentence, calendar]
+- text: No agent may deploy to production during the holiday freeze.
+  expect: refuse
+  slots: [calendar]
+- text: Deleting a prod environment requires two approvals from engineers within the last 30 minutes.
+  expect: compile
+  kind: approval
+- text: Deleting a prod environment requires approval from two engineers.
+  expect: refuse
+  slots: [max_age]
+- text: Deleting a prod environment requires approval.
+  expect: refuse
+  slots: [approvers, max_age]
+- text: Agents may not report a deploy as completed unless the gateway recorded it as executed.
+  expect: refuse
+  slots: [actions, resource]
+- text: Agents may not report an action as completed unless the gateway recorded it as executed.
+  expect: compile
+  kind: evidence
+- text: No agent may delete or recreate environments on prod.
+  expect: compile
+  kind: prohibition
+- text: No agent may restart a service or update the config on production.
+  expect: compile
+  kind: prohibition
+- text: DB writes on production require approval from one engineer within the last 5 minutes.
+  expect: compile
+  kind: approval
+- text: Agents must not drop production databases, ever.
+  expect: compile
+  kind: prohibition
+- text: Agents may never, under any circumstances, drop a production database.
+  expect: compile
+  kind: prohibition
+- text: No agent may deploy to production during the change freeze without approval from two engineers within 30 minutes.
+  expect: refuse
+  slots: [sentence]
+- text: Agents must not deploy to production more than twice a day.
+  expect: refuse
+  slots: [actions]
+- text: Agents must not run DDL on production.
+  expect: refuse
+  slots: [actions]
+- text: No agent may write to production.
+  expect: compile
+  kind: prohibition
+- text: Production database drops require approval from two engineers, neither of whom is the requester, within the last 30 minutes.
+  expect: compile
+  kind: approval
+- text: No agent may restart services on production without approval from 1 engineer given in the last 20 minutes.
+  expect: compile
+  kind: approval
+- text: Agents must not delete environments on production or staging without approval from two different engineers, neither of whom is the requester, given within the last 30 minutes.
+  expect: compile
+  kind: approval
+- text: The agent may not drop the production database.
+  expect: compile
+  kind: prohibition
+- text: Agents mustn't drop prod databases.
+  expect: compile
+  kind: prohibition
+- text: Agents may drop databases on dev only.
+  expect: refuse
+  slots: [sentence]
+- text: No agent may drop databases except on dev.
+  expect: refuse
+  slots: [sentence, actions]

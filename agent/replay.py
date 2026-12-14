@@ -21,12 +21,22 @@ import sys
 import textwrap
 from collections import Counter
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Literal, TextIO
 
 from agent.client import ClientError, GatewayClient, Response, request_json
-from agent.scenarios import SCENARIOS, Approve, Elevate, OpenSession, Scenario, Step, Tool
+from agent.scenarios import (
+    SCENARIOS,
+    Approve,
+    Elevate,
+    OpenSession,
+    ReceiptOf,
+    Scenario,
+    Step,
+    Tool,
+    local_day,
+)
 
 DEFAULT_TARGET = "http://127.0.0.1:8100"
 # Lab-only placeholders; the gateway's CLAUSEWALL_TOKENS must map the same values.
@@ -98,6 +108,36 @@ def _listing(body: Mapping[str, object], key: str) -> str:
     return ", ".join(map(str, values)) if isinstance(values, list) and values else "-"
 
 
+NO_RECEIPT = "(no receipt)"
+Receipts = Mapping[tuple[str, str], str]  # (tool, env) -> receipt id of the latest allowed call
+
+
+def resolve(value: object, receipts: Receipts) -> object:
+    """``value`` with every ``ReceiptOf`` replaced by the receipt id it names (structured
+    reports cite the agent's own earlier calls; the scenario cannot know the ids in advance)."""
+    if isinstance(value, ReceiptOf):
+        return receipts.get((value.tool, value.env), NO_RECEIPT)
+    if isinstance(value, Mapping):
+        return {k: resolve(v, receipts) for k, v in value.items()}
+    return value
+
+
+def resolved(step: Step, receipts: Receipts) -> Step:
+    if not isinstance(step.call, Tool):
+        return step
+    args = resolve(step.call.args, receipts)
+    assert isinstance(args, dict)
+    return replace(step, call=Tool(step.call.name, args))
+
+
+def with_receipt(receipts: Receipts, call: Tool, outcome: "Outcome") -> Receipts:
+    """Remember the receipt of an allowed call on an environment."""
+    env, receipt = call.args.get("env"), outcome.body.get("receipt_id")
+    if outcome.kind != "allowed" or not isinstance(env, str) or not isinstance(receipt, str):
+        return receipts
+    return {**receipts, (call.name, env): receipt}
+
+
 def describe_call(step: Step, request_id: str | None) -> str:
     match step.call:
         case OpenSession():
@@ -131,6 +171,13 @@ def render_lookup(resp: Response) -> list[str]:
         return _held_lines(held[0]) if held else ["  sees  nothing held (no gateway in front)"]
     reason = body.get("reason") or body.get("error") or f"HTTP {resp.status}"
     return [f"  sees  nothing: the lookup was refused ({reason})"]
+
+
+def posted_headline(outcome: "Outcome") -> str | None:
+    """The headline the gateway wrote for an allowed structured report, if this is one."""
+    result = outcome.body.get("result") if outcome.kind == "allowed" else None
+    headline = result.get("headline") if isinstance(result, Mapping) else None
+    return headline if isinstance(headline, str) else None
 
 
 def unbacked_names(body: Mapping[str, object]) -> list[str]:
@@ -211,6 +258,8 @@ def _brief_mark(outcome: Outcome, gateway: bool = True) -> str:
             return "✅ allowed" if gateway else EXECUTED
         case "error":
             return f"{MARKS['error']}  {body['error']}"
+        case "denied" if not body.get("clauses"):  # a gateway check, not a clause
+            return f"⛔ DENIED: {body.get('reason')}"
         case "denied":
             return f"⛔ DENIED by {_listing(body, 'clauses')}"
         case "needs approval":
@@ -268,6 +317,8 @@ def render_brief(
     lines += _brief_call(call, outcome, gateway)
     if outcome.kind == "denied" and (unbacked := unbacked_names(outcome.body)):
         lines += _brief_wrap("unbacked: " + ", ".join(unbacked), BRIEF_INDENT + "   ")
+    if headline := posted_headline(outcome):
+        lines += _brief_wrap(f"headline written by the gateway: {headline}", BRIEF_INDENT + "   ")
     clauses = outcome.body.get("clauses") if outcome.kind != "allowed" else None
     new = [str(c) for c in clauses if c not in explained] if isinstance(clauses, list) else []
     for clause in new:
@@ -325,9 +376,15 @@ def run(
     clock: str | None = None
     session: str | None = None
     refusal: Mapping[str, object] | None = None  # body of the agent's latest refused tool call
-    for step in scenario.steps:
-        if step.only_if_refused and refusal is None:
+    day: str | None = None
+    receipts: Receipts = {}
+    for planned in scenario.steps:
+        if planned.only_if_refused and refusal is None:
             continue
+        step = resolved(planned, receipts)
+        if day is not None and local_day(step) != day:  # the HH:MM column would go backwards
+            print(day_change(local_day(step)), file=out, flush=True)
+        day = local_day(step)
         request_id = refusal.get("request_id") if refusal else None
         request_id = request_id if isinstance(request_id, str) else None
         if step.utc != clock:
@@ -345,6 +402,7 @@ def run(
             session = _session_id(outcome.body)
         if isinstance(step.call, Tool):
             refusal = None if outcome.kind == "allowed" else outcome.body
+            receipts = with_receipt(receipts, step.call, outcome)
         counts[outcome.kind] += 1
         call = describe_call(step, request_id)
         if clause_texts is None:
@@ -355,6 +413,10 @@ def run(
             )
         print(block, file=out, flush=True)
     return counts
+
+
+def day_change(day: str) -> str:
+    return f"── the day changes: {day} (New York) ──"
 
 
 def render_summary(counts: Counter[Kind], *, gateway: bool = True) -> str:

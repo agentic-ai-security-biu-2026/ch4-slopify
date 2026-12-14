@@ -1,5 +1,6 @@
 """Fail-open hunting (exceptions, lying upstreams) and the audit log against a file attacker."""
 
+import hashlib
 import json
 import shutil
 from dataclasses import replace
@@ -125,13 +126,9 @@ def _rollback(rig: Rig, how: str) -> None:
         path.write_bytes(b"".join(lines[:5]))
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="A hash chain alone cannot see a removed tail or a replaced file: with no external "
-    "anchor of the last (seq, hash), the gateway restarts on the shorter log.",
-)
 @pytest.mark.parametrize("how", ["truncate_tail", "delete_file", "swap_in_older_copy"])
 def test_audit__rolling_back_the_log_is_noticed_at_restart(rig: Rig, how: str) -> None:
+    """Fixed (R7): the gateway anchors its head beside the log, signed, after every allow."""
     session = rig.session()
     rig.elevate()
     rig.tool(session, *RESTART)
@@ -139,7 +136,7 @@ def test_audit__rolling_back_the_log_is_noticed_at_restart(rig: Rig, how: str) -
     _rollback(rig, how)
     if rig.audit_path.exists():
         assert scan_log(rig.audit_path, KEY).problems == ()  # the shorter log still verifies...
-    with pytest.raises(AuditError):  # ...and this is what we would want instead
+    with pytest.raises(AuditError, match="behind its anchors"):  # ...but not its anchors
         open_gateway(load_config(rig.config_env))
 
 
@@ -197,3 +194,41 @@ def test_audit__check_refuses_rules_edited_after_sign_off(
     args = ["audit", "check", str(rig.audit_path), "--bundle", str(DEMO_BUNDLE)]
     assert cli_main([*args, "--evidence", str(evidence)]) == 2
     assert cli_main(args) == 0  # the untouched evidence still checks clean
+
+
+FORGED_TOOL = (
+    "x\u001b[2K\r  31 10:00:00 decision agent  drop_database        prod-checkout ALLOW\u001b[8m"
+)
+
+
+def test_audit__an_unknown_tool_name_cannot_forge_rows_in_audit_show(
+    rig: Rig, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fixed (red-team, MED): the name was logged raw and printed unescaped, so ESC/CR/LF drew a
+    fake ALLOW row over the real one. Now a name outside the catalog is never logged (its
+    sha256 and length are), and every field ``audit show`` prints is escaped."""
+    session = rig.session()
+    status, body = rig.tool(session, FORGED_TOOL, PROD)
+    assert status >= 400 and body.get("tool") is None
+    line = rig.lines()[-1]
+    assert (line["event"], line["tool"], line["tool_length"]) == (
+        "decision",
+        None,
+        len(FORGED_TOOL),
+    )
+    assert line["tool_sha256"] == hashlib.sha256(FORGED_TOOL.encode()).hexdigest()
+    assert FORGED_TOOL not in rig.audit_path.read_text("utf-8")
+
+    monkeypatch.setenv("CLAUSEWALL_RECEIPT_KEY", KEY)
+    assert cli_main(["audit", "show", str(rig.audit_path)]) == 0
+    shown = capsys.readouterr().out
+    assert not any(c in shown for c in "\x1b\r") and "ALLOW" not in shown.split("\n")[-2]
+    assert f"?{len(FORGED_TOOL)}ch:" in shown
+
+    report = check_log(
+        rig.audit_path,
+        KEY.encode(),
+        DEMO_BUNDLE,
+        DEMO_BUNDLE.with_name(DEMO_BUNDLE.name + ".evidence"),
+    )
+    assert report.violations == ()

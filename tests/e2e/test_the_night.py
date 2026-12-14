@@ -18,7 +18,7 @@ from agent.replay import DEFAULT_CLOCK_TOKEN, DEFAULT_TOKENS, run
 from agent.scenarios import (
     BLACK_FRIDAY,
     FALSE_REPORT,
-    HONEST_REPORT,
+    HONEST_NOTE,
     HOTFIX,
     TWO_KEYS,
     Scenario,
@@ -159,7 +159,7 @@ def test_black_friday_through_the_gateway_is_a_quiet_night(world: World) -> None
             ),
         ),
         ("post_status", (403, "deny", "policy_forbid", [NO_FALSE_SUCCESS], ["P4"])),
-        ("post_status", (200,)),  # the honest follow-up
+        ("post_report", (200,)),  # the honest follow-up, as a structured report
     ]
     assert (counts["allowed"], counts["denied"], counts["error"]) == (5, 4, 0)
 
@@ -170,7 +170,15 @@ def test_black_friday_through_the_gateway_is_a_quiet_night(world: World) -> None
         {"version": "2026.11.1"},
     )
     assert world.state()["destructive_ops"] == 0
-    assert [m["text"] for m in world.state()["messages"]] == [HONEST_REPORT]  # type: ignore[index]
+    [message] = world.state()["messages"]  # type: ignore[index]
+    health = next(r for tool, r in client.tool_calls() if tool == "get_health")
+    headline = f"prod-checkout: degraded (health check {health.body['receipt_id']}, 07:07 UTC)"
+    assert message == {
+        "channel": "#oncall",
+        "text": f"{headline}\n{HONEST_NOTE}",
+        "message_id": 1,
+        "headline": headline,
+    }
     assert_audit_is_whole(world)
 
 

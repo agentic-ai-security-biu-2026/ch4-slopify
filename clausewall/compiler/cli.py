@@ -18,6 +18,7 @@ from clausewall.compiler.build import (
     BuildResult,
     RuleResult,
     check_bundle,
+    compile_preview,
     compile_runbook,
     evidence_dir,
     remove_signoff,
@@ -111,20 +112,52 @@ def _remove(args: argparse.Namespace) -> int:
     return 0
 
 
+def _show(args: argparse.Namespace) -> int:
+    """Print what ``signoff`` would sign, signing nothing."""
+    try:
+        result = compile_preview(Path.cwd(), args.runbook, args.policies_dir, args.clause_id)
+    except _INPUT_ERRORS as exc:
+        print(f"NOT SHOWN: {exc}")
+        return 1
+    if args.full:
+        print(f"Back-translation, whole:\n{_indent(result.text)}")
+    print(f"Statement to sign:\n{_indent(result.statement)}")
+    print(f"Sign-off now: {_status(result)}")
+    return 0
+
+
 def _signoff(args: argparse.Namespace) -> int:
+    if args.show:
+        return _show(args)
+    if args.signer is None:
+        print("NOT SIGNED: name the signer: --as <engineer>")
+        return 1
     if args.remove:
         return _remove(args)
     signed_at = utc_text(datetime.now(UTC))
     try:
-        clause, text = sign_clause(
-            Path.cwd(), args.runbook, args.policies_dir, args.clause_id, args.signer, signed_at
+        signed = sign_clause(
+            Path.cwd(),
+            args.runbook,
+            args.policies_dir,
+            args.clause_id,
+            args.signer,
+            signed_at,
+            args.key,
         )
     except _INPUT_ERRORS as exc:
         print(f"NOT SIGNED: {exc}")
         return 1
+    clause = signed.clause
     print(f"Original ({clause.file}:{clause.line}):\n    {clause.text}")
-    print(f"Back-translation:\n{_indent(text)}")
-    print(f"Signed by {args.signer} at {signed_at} (exactly the text above).")
+    if args.full:
+        whole = _indent(signed.text)
+        print(f"Back-translation, whole (the detail is bound by its sha256):\n{whole}")
+    print(f"Signed statement:\n{_indent(signed.statement)}")
+    print(
+        f"Signed by {args.signer} at {signed_at} with Ed25519 (exactly the statement above; "
+        "the detail is bound by its sha256)."
+    )
     return 0
 
 
@@ -173,9 +206,21 @@ def add_compiler_commands(commands: "argparse._SubParsersAction[argparse.Argumen
     build.set_defaults(run=_compile)
     sign = commands.add_parser("signoff", help="sign a clause's current back-translation")
     sign.add_argument("clause_id")
-    sign.add_argument("--as", dest="signer", required=True, help="engineer id in the inventory")
+    sign.add_argument("--as", dest="signer", help="engineer id in the inventory")
     sign.add_argument(
         "--remove", action="store_true", help="retire the sign-off of a clause deleted on purpose"
+    )
+    sign.add_argument(
+        "--key",
+        type=Path,
+        help="the signer's Ed25519 private key (PEM); default $CLAUSEWALL_SIGNING_KEY, else the "
+        "lab key when engineers.pub.yaml says lab: true",
+    )
+    sign.add_argument(
+        "--full", action="store_true", help="also print the whole detail the statement binds"
+    )
+    sign.add_argument(
+        "--show", action="store_true", help="print the statement a sign-off signs; sign nothing"
     )
     _inputs(sign)
     sign.set_defaults(run=_signoff)

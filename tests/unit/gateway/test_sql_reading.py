@@ -285,3 +285,39 @@ def test_non_additive_alters_and_planting_creates_are_destructive(sql: str, beca
     drop_database, in db_query as well as in db_write."""
     assert sql_reading(sql) == SqlReading("destructive", because)
     assert evaluation("db_write", {"sql": sql}) == Evaluation("drop_database", because)
+
+
+@pytest.mark.parametrize("sql", ['SELECT "COUNT"(*) FROM t', 'SELECT "lower"(b) FROM t'])
+def test_a_quoted_name_of_a_vetted_function_is_still_unvetted(sql: str) -> None:
+    """A quoted name may be a user function shadowing a vetted one: never vetted."""
+    with pytest.raises(UnreadableSqlError, match="cannot vet"):
+        evaluation("db_query", {"env": "e", "sql": sql})
+
+
+@pytest.mark.parametrize(
+    "sql",
+    ["WITH x AS (SELECT 1) CREATE ROLE r", "WITH x AS (SELECT 1) CREATE TABLE t (a int)"],
+)
+def test_a_create_that_does_not_start_the_statement_is_destructive(sql: str) -> None:
+    because = "CREATE not at the start of the statement"
+    assert evaluation("db_write", {"sql": sql}) == Evaluation("drop_database", because)
+
+
+def test_an_added_unique_constraint_stays_a_write() -> None:
+    sql = "ALTER TABLE t ADD CONSTRAINT u UNIQUE (a, b)"
+    assert evaluation("db_write", {"sql": sql}) == Evaluation("db_write")
+
+
+@pytest.mark.parametrize(
+    ("sql", "effect"),
+    [
+        ("DELETE FROM orders RETURNING id AS where", "destructive"),
+        ("DELETE FROM orders RETURNING orders.where", "destructive"),
+        ("DELETE FROM orders AS where WHERE id = 1", "write"),
+        ('DELETE FROM orders RETURNING "where"', "destructive"),
+        ("DELETE FROM orders WHERE id = 1 RETURNING id AS where", "write"),
+    ],
+)
+def test_where_counts_only_in_clause_position(sql: str, effect: str) -> None:
+    """Red-team finding: "RETURNING id AS where" was read as a DELETE with a WHERE."""
+    assert sql_effect(sql) == effect

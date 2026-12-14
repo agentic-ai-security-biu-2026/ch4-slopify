@@ -85,6 +85,11 @@ def test_the_baseline_is_opt_in() -> None:
 def test_the_agent_never_holds_the_audit_log_or_backend_url() -> None:
     gateway, agent = SERVICES["gateway"], SERVICES["agent"]
     assert "audit:/var/lib/clausewall/audit" in " ".join(gateway["volumes"])
+    # the log's signed anchors live on their own volume, so cutting the log leaves them intact
+    assert "anchors:/var/lib/clausewall/anchors" in gateway["volumes"]
+    anchor_path = gateway["environment"]["CLAUSEWALL_AUDIT_ANCHOR_PATH"]
+    assert anchor_path == "/var/lib/clausewall/anchors/audit.jsonl.anchors"
+    assert "anchors" in COMPOSE["volumes"]
     assert "./build/demo-bundle:/bundle:ro" in " ".join(gateway["volumes"])
     assert "volumes" not in agent
     assert agent["environment"]["AGENT_TARGET_URL"] == "http://gateway:8100"

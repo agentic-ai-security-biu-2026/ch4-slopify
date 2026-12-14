@@ -36,6 +36,7 @@ networks:
 
 volumes:
   audit: {}
+  anchors: {}  # the audit log's signed checkpoints, apart from the log (residual R7)
 
 services:
   slopify:
@@ -81,6 +82,7 @@ services:
       CLAUSEWALL_BUNDLE_SHA256: ${CLAUSEWALL_BUNDLE_SHA256:?set CLAUSEWALL_BUNDLE_SHA256 in .env}
       CLAUSEWALL_RECEIPT_KEY: ${CLAUSEWALL_RECEIPT_KEY:?set CLAUSEWALL_RECEIPT_KEY in .env}
       CLAUSEWALL_AUDIT_PATH: /var/lib/clausewall/audit/audit.jsonl
+      CLAUSEWALL_AUDIT_ANCHOR_PATH: /var/lib/clausewall/anchors/audit.jsonl.anchors
       CLAUSEWALL_BACKEND_URL: http://slopify:8200
       CLAUSEWALL_LAB_GATEWAY_URL: http://mcp-gateway:8090
       GATEWAY_TOKEN: ${GATEWAY_TOKEN:?set GATEWAY_TOKEN in .env}
@@ -93,6 +95,7 @@ services:
     volumes:
       - ./build/demo-bundle:/bundle:ro,z
       - audit:/var/lib/clausewall/audit   # the gateway is the only writer; liveview mounts it read-only
+      - anchors:/var/lib/clausewall/anchors  # signed checkpoints of the log, on their own volume
     networks: [backend, agents]
     healthcheck:
       <<: *healthz

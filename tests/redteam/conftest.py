@@ -27,6 +27,8 @@ from slopify.server import Store
 from slopify.state import initial_state, state_to_json
 from slopify.tools import ToolError
 
+from ..conftest import lab_signature
+
 ROOT = Path(__file__).resolve().parents[2]
 POLICIES = ROOT / "policies"
 DEMO_BUNDLE = ROOT / "build" / "demo-bundle"
@@ -128,7 +130,12 @@ class Rig:
         return self.post("/tools/call", {"tool": tool, "args": args}, session=session, **kw)  # type: ignore[arg-type]
 
     def approve(self, actor: str, request_id: object) -> tuple[int, Body]:
-        return self.post("/approvals", {"request_id": request_id}, actor=actor)
+        """Approve as ``actor``, signed with their lab key (an agent has none: unsigned)."""
+        body: dict[str, object] = {"request_id": request_id}
+        signature = lab_signature(self.deps, TOKEN_MAP[TOKENS[actor]], request_id)
+        if signature is not None:
+            body["signature"] = signature
+        return self.post("/approvals", body, actor=actor)
 
     def elevate(self, actor: str = "alice") -> tuple[int, Body]:
         return self.post("/elevations", {"agent": "agent"}, actor=actor)

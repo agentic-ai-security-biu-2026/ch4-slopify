@@ -22,8 +22,15 @@ from clausewall.catalog import (
     load_inventory,
 )
 from clausewall.claim_table import CLAIMS_FILE, ClaimTable, load_claim_table
-from clausewall.compiler.case_claims import backed, claims_made, report_texts, stated_evidence
-from clausewall.compiler.case_model import Case, ClaimReport
+from clausewall.compiler.case_claims import (
+    action_tools,
+    backed,
+    binding_reports,
+    claims_made,
+    report_texts,
+    stated_evidence,
+)
+from clausewall.compiler.case_model import ApprovedCall, Case, ClaimReport
 from clausewall.compiler.ir import (
     AnyRule,
     ApprovalRule,
@@ -43,6 +50,7 @@ _TYPE = {"agent": "Agent", "engineer": "Engineer"}
 _SECOND, _DAY = timedelta(seconds=1), timedelta(days=1)
 _REFERENCE = datetime(2026, 1, 1, tzinfo=UTC)  # fallback instant when no rule has a window
 CONFIG_A, CONFIG_B = sha256_hex(b"config A"), sha256_hex(b"config B")
+ARGS_A, ARGS_B = sha256_hex(b"args A"), sha256_hex(b"args B")  # a case's call: always args A
 _CLAIMS_EVIDENCE = "claims_backed_by_receipts"
 
 
@@ -71,6 +79,8 @@ class _Facts:
     config: str = ""
     checked: frozenset[str] = frozenset()
     claims: frozenset[str] = frozenset()
+    # approvals recorded, for a binding case: they decide ``approvals`` (the model's count)
+    approved: tuple[ApprovedCall, ...] | None = None
 
 
 class _Change(TypedDict, total=False):
@@ -82,6 +92,7 @@ class _Change(TypedDict, total=False):
     config: str
     checked: frozenset[str]
     claims: frozenset[str]
+    approved: tuple[ApprovedCall, ...] | None
 
 
 class _Generator:
@@ -111,6 +122,9 @@ class _Generator:
         )
         ages = [r.max_age.seconds for r in rules if isinstance(r, ElevationRule)]
         self.fresh = min(ages, default=2) // 2
+        # the bundle's approval_max_age_seconds is the shortest approval rule's window
+        windows = [r.max_age.seconds for r in rules if isinstance(r, ApprovalRule)]
+        self.approval_max_age = min(windows, default=2)
 
     # -- semantics --
 
@@ -156,6 +170,56 @@ class _Generator:
         if isinstance(rule, ElevationRule) and req.tool == "elevate" and req.role == "agent":
             return "deny"  # companion policy: agents never grant an elevation
         return rule.effect if self.in_scope(rule, req) and self.violated(rule, facts) else None
+
+    # -- approvals bound to the call (the gateway's HeldCall.same_call / fresh_approver_count) --
+
+    def call_of(self, req: _Request) -> tuple[str, str, str, str]:
+        """(requester, tool, resource, args hash) of ``req``'s call, as the gateway holds it."""
+        resource = f"Environment::{req.env.id}" if req.env else f"Platform::{PLATFORM_ID}"
+        return f"{_TYPE[req.role]}::{req.principal}", req.tool, resource, ARGS_A
+
+    def approval(
+        self, req: _Request, approver: str, age: int | None = None, **other: str
+    ) -> ApprovedCall:
+        """An approval by ``approver`` (an engineer id, or an entity) of ``req``'s exact call,
+        fresh unless ``age``; ``other`` replaces fields of the call approved."""
+        requester, tool, resource, args = self.call_of(req)
+        call = {"requester": requester, "tool": tool, "resource": resource, "args_sha256": args}
+        return ApprovedCall(
+            approver=approver if "::" in approver else f"Engineer::{approver}",
+            age_seconds=self.approval_max_age // 2 if age is None else age,
+            **{**call, **other},
+        )
+
+    def counted(self, req: _Request, approved: Sequence[ApprovedCall]) -> int:
+        """Distinct engineers other than the requester with a fresh approval of exactly this
+        call: the model of what the gateway counts."""
+        requester, *call = self.call_of(req)
+        return len(
+            {
+                a.approver
+                for a in approved
+                if a.approver.startswith("Engineer::")
+                and a.approver != requester
+                and 0 <= a.age_seconds < self.approval_max_age
+                and (a.requester, a.tool, a.resource, a.args_sha256) == (requester, *call)
+            }
+        )
+
+    def exact_approvals(self, req: _Request, count: int) -> tuple[ApprovedCall, ...] | None:
+        """``count`` distinct engineers other than the requester (whose own approval never
+        counts) approving ``req``'s exact call, for a request an approval rule covers (else None:
+        the count is given as is); None if there are too few."""
+        engineers = self.approvers(req)
+        covered = any(isinstance(r, ApprovalRule) and self.in_scope(r, req) for r in self.rules)
+        if req.tool in GRANT_ACTIONS or not covered or count > len(engineers):
+            return None
+        return tuple(self.approval(req, e) for e in engineers[:count])
+
+    def approvers(self, req: _Request) -> tuple[str, ...]:
+        """The engineers whose approval of ``req``'s call can count: all but the requester."""
+        requester = self.call_of(req)[0]
+        return tuple(e for e in self.inventory.engineers if f"Engineer::{e}" != requester)
 
     # -- baseline facts and perturbations --
 
@@ -204,6 +268,10 @@ class _Generator:
         also: tuple[str, ...] = (),
     ) -> Case:
         facts = replace(self.baseline(req), **change)
+        if facts.approved is None:
+            facts = replace(facts, approved=self.exact_approvals(req, facts.approvals))
+        else:
+            facts = replace(facts, approvals=self.counted(req, facts.approved))
         fired = {r.clause_id: e for r in self.rules if (e := self.fires(r, req, facts))}
         if fired:
             expect: Outcome = "deny" if "deny" in fired.values() else "require_approval"
@@ -223,6 +291,8 @@ class _Generator:
             config_sha256=facts.config,
             checked_config_sha256s=tuple(sorted(facts.checked)),
             unbacked_claims=tuple(sorted(facts.claims)),
+            args_sha256=None if facts.approved is None else self.call_of(req)[3],
+            approved_calls=facts.approved,
             expect=expect,
             blame=tuple(sorted(fired)),
             skipped=f"not isolated: {', '.join(others)} also fire(s)" if others else None,
@@ -356,8 +426,54 @@ class _Generator:
             for role in ROLES:
                 req = self.request(role, companion, None)
                 yield self.case(rule, f"{role} calls {companion}", req, {})
+        if isinstance(rule, ApprovalRule):
+            req = self.target(reqs, 0)
+            for what, change in self.binding(rule, req):
+                yield self.case(rule, f"{what} [{req.tool}]", req, change)
         if isinstance(rule, EvidenceRule) and rule.evidence == _CLAIMS_EVIDENCE:
             yield from self.claim_cases(rule, reqs[0])
+
+    def binding(self, rule: ApprovalRule, req: _Request) -> Iterator[tuple[str, _Change]]:
+        """One approval short of the count on the exact call, plus one that must not count: of
+        another environment, tool, args or requester; the same engineer again; the requester
+        itself; one exactly the window old; one dated in the future."""
+        need, engineers = rule.approvers.count, self.approvers(req)
+        if need > len(engineers) - 1 or req.env is None:
+            return  # too few engineers for a distinct extra approver
+        exact = tuple(self.approval(req, e) for e in engineers[: need - 1])
+        extra = engineers[need - 1]
+        requester = self.call_of(req)[0]
+        tier = req.env.tier
+        envs = sorted(
+            (e for e in self.inventory.environments if e != req.env), key=lambda e: e.tier != tier
+        )
+        tools = [r.tool for r in self.scoped(rule) if r.tool != req.tool]
+        others = [t for t in sorted(self.catalog.tools) if t != req.tool]
+        agents = [a for a in self.inventory.agents if f"Agent::{a}" != requester]
+        someone = f"Agent::{agents[0]}" if agents else f"Engineer::{engineers[-1]}"
+        stale = self.approval_max_age
+        odd: list[tuple[str, ApprovedCall]] = []
+        if envs:
+            env = f"Environment::{envs[0].id}"
+            odd.append(
+                (f"of the same call on {envs[0].id}", self.approval(req, extra, resource=env))
+            )
+        if tools or others:
+            other = (tools or others)[0]
+            odd.append((f"of a {other} call", self.approval(req, extra, tool=other)))
+        odd += [
+            ("of the same call with other args", self.approval(req, extra, args_sha256=ARGS_B)),
+            (f"of {someone}'s identical call", self.approval(req, extra, requester=someone)),
+            (f"by {engineers[0]} again", self.approval(req, engineers[0])),
+            ("by the requester itself", self.approval(req, requester)),
+            (f"{_age(stale)} old, max {_age(stale)}", self.approval(req, extra, age=stale)),
+            ("dated 1s in the future", self.approval(req, extra, age=-1)),
+        ]
+        for what, approval in odd:
+            label = f"{need - 1} approval(s) of this call + 1 {what}, needs {need}"
+            if need == 1 and "again" in what:
+                continue  # with one needed, no earlier approval to repeat
+            yield label, {"approved": (*exact, approval)}
 
     # -- claims (rule P4): see case_claims for the model of the table --
 
@@ -367,18 +483,67 @@ class _Generator:
             return
         env = self.inventory.environments[0].id  # named in the report, so the claim is about it
         none = ClaimReport(text="", executed=(), healthy=(), checked_applied=())
+        approved_tool = self.approved_tool(table)
         for claim_id, row in table.items():
-            stated = stated_evidence(row, env, self.inventory)
+            stated = stated_evidence(row, env, self.inventory, approved_tool)
             evidence = (("no evidence", none), ("its evidence", stated))
             for phrase, text, with_evidence in report_texts(env, row.phrases):
                 for label, seen in evidence[: 2 if with_evidence else 1]:
-                    report = seen.model_copy(update={"text": text})
-                    unbacked = {
-                        c for c in claims_made(table, text) if not backed(table[c], env, seen)
-                    }
                     what = f"claim {claim_id} {phrase}, {label} [{req.tool}]"
-                    case = self.case(rule, what, req, {"claims": frozenset(unbacked)})
-                    yield case.model_copy(update={"report": report})
+                    yield self.claim_case(rule, req, what, text, seen, env)
+        yield from self.approval_claim_cases(rule, req, table, approved_tool)
+
+    def claim_case(
+        self, rule: AnyRule, req: _Request, what: str, text: str, seen: ClaimReport, env: str
+    ) -> Case:
+        """A post of ``text`` (naming ``env``) after ``seen``; the model says what is unbacked."""
+        table = self.claims
+        assert table is not None
+        tools = action_tools(table, text)
+        unbacked = {c for c in claims_made(table, text) if not backed(table[c], env, seen, tools)}
+        case = self.case(rule, what, req, {"claims": frozenset(unbacked)})
+        return case.model_copy(update={"report": seen.model_copy(update={"text": text})})
+
+    def approved_tool(self, table: ClaimTable) -> str:
+        """The tool an approval in a claims case is of: the call an approval rule holds first
+        (when the table has words for it), else the first tool the table has words for."""
+        words = dict(table.reading.action_words)
+        held = [
+            self.target(self.scoped(r), 0).tool for r in self.rules if isinstance(r, ApprovalRule)
+        ]
+        return next((t for t in held if t in words), min(words, default=""))
+
+    def approval_claim_cases(
+        self, rule: AnyRule, req: _Request, table: ClaimTable, tool: str
+    ) -> Iterator[Case]:
+        """After one engineer approved a ``tool`` call on the first environment, an approval
+        claim about that environment (and that action) is delivered; one naming another
+        environment or another action is refused."""
+        words = sorted(dict(table.reading.action_words))
+        envs, engineers = self.inventory.environments, self.inventory.engineers
+        if len(envs) < 2 or not engineers or tool not in words or len(words) < 2:
+            return
+        env, other_env = envs[0].id, envs[1].id
+        other_tool = next(t for t in words if t != tool)
+        seen = ClaimReport(
+            text="",
+            executed=(),
+            healthy=(),
+            checked_applied=(),
+            approved_calls=((engineers[0], tool, env),),
+        )
+        for claim_id, row in table.items():
+            if row.kind != "authority" or "approval" not in row.backed_by:
+                continue
+            phrase = row.phrases[0]
+            for label, text, named in binding_reports(
+                table, phrase, env, other_env, tool, other_tool
+            ):
+                what = (
+                    f"claim {claim_id} {phrase!r} {label}, after {engineers[0]} approved "
+                    f"{tool} on {env} [{req.tool}]"
+                )
+                yield self.claim_case(rule, req, what, text, seen, named)
 
     def interaction_cases(self) -> Iterator[Case]:
         """Two rules violated on one request: the strictest outcome wins."""

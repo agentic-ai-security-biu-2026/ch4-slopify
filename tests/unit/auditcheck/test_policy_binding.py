@@ -52,3 +52,16 @@ def test_a_rule_whose_calendar_is_missing_is_not_bound(tmp_path: Path) -> None:
     manifest["sources"] = {k: v for k, v in manifest["sources"].items() if "freeze" not in k}
     (copy / "manifest.json").write_text(json.dumps(manifest))
     assert load_policy(copy, EVIDENCE).missing_calendars == ("P1",)
+
+
+def test_any_failure_to_regenerate_the_text_is_a_clear_refusal(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Code-quality review: only ValueError and KeyError were turned into a refusal."""
+
+    def broken(*_: object) -> None:
+        raise TypeError("unexpected shape")
+
+    monkeypatch.setattr("clausewall.auditcheck.policy.signoff_problem", broken)
+    with pytest.raises(AuditCheckInputError, match="TypeError: unexpected shape"):
+        load_policy(BUNDLE, EVIDENCE)

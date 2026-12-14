@@ -19,11 +19,12 @@ INVENTORY = load_inventory(POLICIES / "inventory.yaml")
 ENVS = INVENTORY.environment_ids()
 
 
-def test_catalog_has_the_twelve_tools() -> None:
+def test_catalog_has_the_thirteen_tools() -> None:
     assert set(CATALOG.tools) == {
         "list_environments", "get_health", "db_query", "run_safety_checks",
         "update_config", "restart_service", "db_write", "deploy",
         "delete_environment", "recreate_environment", "drop_database", "post_status",
+        "post_report",  # the structured status report (CONTRACTS.md 5.1)
     }  # fmt: skip
 
 

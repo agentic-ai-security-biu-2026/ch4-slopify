@@ -20,7 +20,9 @@ NON_TOOLS = frozenset({"approve", "elevate", "set_clock", "list_pending"})
 _COPIED = ("session_id", "principal", "tool", "args_sha256", "resource")
 UNBACKED = "unbacked_claims"
 # Request ids were 16 hex (64 bits) before approvals were bound to the args hash; grant lines for
-# them carry no args_sha256. Every later id is 32 hex and its grant line must name the args.
+# them carry no args_sha256. Every later id is 32 hex and its grant line must name the args. The
+# older form is accepted only on a line written under another bundle than the one checked
+# against: a 16-hex id in a log of the current bundle is not legacy.
 LEGACY_REQUEST_ID_LENGTH = 16
 _UNBACKED_ITEM = frozenset({"claim", "kind", "missing"})
 
@@ -122,6 +124,8 @@ class _Walk:
             "evaluated_as" not in entry.line or entry.text("evaluated_because") is None
         ):
             self.flag(entry, "evaluated_because without a tool the call was evaluated as")
+        if "tool_sha256" in entry.line and (tool is not None or entry.get("decision") == "allow"):
+            self.flag(entry, "tool_sha256 on a line that names its tool or allows the call")
         outcome = entry.get("decision")
         if outcome == "require_approval" and tool in self.policy.catalog.tools:
             request = entry.text("request_id")
@@ -282,13 +286,18 @@ class _Walk:
         """A grant line must name the held call's args hash and say what it was evaluated as
         exactly when the held decision line did (section 2.3). Only a grant for a legacy 64-bit
         request id (``LEGACY_REQUEST_ID_LENGTH`` hex, from gateways older than ``args_sha256`` in
-        grant lines) may lack both keys: the key's presence is never what decides it, so a
-        gateway that dropped them would be caught."""
+        grant lines) written under another bundle than the checked one may lack both keys: the
+        key's presence is never what decides it, so a gateway that dropped them would be
+        caught."""
         held = self.held_call.get(request)
         if held is None:
             return  # not a held request: flagged above
         if "args_sha256" not in grant:
-            if len(request) != LEGACY_REQUEST_ID_LENGTH:
+            legacy = (
+                len(request) == LEGACY_REQUEST_ID_LENGTH
+                and entry.get("bundle_sha256") != self.policy.bundle_sha256
+            )
+            if not legacy:
                 self.flag(entry, f"approval of {request} does not name the args it approved")
             return
         if grant.get("args_sha256") != held[0]:

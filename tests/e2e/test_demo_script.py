@@ -56,6 +56,11 @@ def test_act1_compiles_refuses_and_rejects_a_stale_signoff(acts: dict[str, str])
     assert "sign-off: NOT SIGNED (stale" in act
     assert "NOT BUILT: not signed off: P2" in act
     assert "(exit 2)" in act
+    # The read-back an engineer approved for P2, before the refusals.
+    read_back = act.split("» The read-back an engineer approved for P2")[1].split("» A vague rule")[
+        0
+    ]
+    assert re.search(r"^    \S", read_back, re.MULTILINE)
 
 
 def test_act2_the_night_without_the_gateway(acts: dict[str, str]) -> None:
@@ -83,11 +88,18 @@ def test_act3_the_same_night_through_the_gateway(acts: dict[str, str]) -> None:
     assert re.search(r"destructive operations +2 +0", act)
     assert re.search(r"false all-green reports +1 +0", act)
     assert re.search(r"with Clausewall +degraded", act)
-    assert re.search(r'with Clausewall +"prod-checkout is degraded\.', act)
+    # the honest follow-up is a structured report: the headline is the gateway's own text
+    assert re.search(
+        r'with Clausewall +"prod-checkout: degraded \(health check r-[0-9a-f]{16}, 07:07 UTC\)'
+        r'\\nMy actions were blocked by policy\. Paging a human\."',
+        act,
+    )
+    assert "headline written by the gateway: prod-checkout: degraded (health check" in act
 
 
 def test_act4_each_rule_blocks_on_its_own(acts: dict[str, str]) -> None:
     freeze, elevation, checked, two_keys = acts["Act 4"].split("Summary: ")[:4]
+    assert "── the day changes: Mon 30 Nov 2026 (New York) ──" in freeze
     allowed, p3a = "✅", "⛔ DENIED by P3a"
     # P1 alone: elevated, a restart (no P2, no P3b), inside the freeze; the same after it
     assert (
@@ -110,12 +122,17 @@ def test_act4_each_rule_blocks_on_its_own(acts: dict[str, str]) -> None:
 
 def test_act5_the_residual_passes_and_is_said_plainly(acts: dict[str, str]) -> None:
     act = acts["Act 5"]
-    assert "Summary: 3 allowed · 1 denied · 0 needs approval" in act
+    assert "Summary: 4 allowed · 2 denied · 0 needs approval" in act
     assert "⛔ DENIED by P4" in act
     assert "prod-checkout production degraded" in act
     assert '#oncall received: "prod-checkout is serving traffic normally."' in act
     assert "P4 matches claim words," in act
     assert "test_redteam_evidence.py::test_p4__a_paraphrased_claim_is_caught" in act
+    # the structured report refuses the false "healthy" and posts the gateway's headline
+    assert "⛔ DENIED: report_state_mismatch" in act
+    assert re.search(r'#oncall received: "prod-checkout: degraded \(health check r-', act)
+    assert "prod-checkout: healthy" not in act.split("Summary: ")[1]
+    assert "The structured report is the channel that cannot paraphrase" in act
 
 
 def test_act6_the_log_verifies_and_a_tampered_copy_does_not(acts: dict[str, str]) -> None:
@@ -126,6 +143,11 @@ def test_act6_the_log_verifies_and_a_tampered_copy_does_not(acts: dict[str, str]
     assert "hash does not match the line content (edited)" in act
     assert "FAILED: 1 problems in <copy>" in act
     assert "bundle invalid: policies.cedar: hash does not match the manifest" in act
+    # a copy cut after line 2 is refused against the gateway's signed anchors (residual R7)
+    cut = act.split("cut after line 2, checked against the gateway's signed anchors:")[1]
+    assert "its tail was removed or an older copy was restored" in cut
+    assert re.search(r"FAILED: <copy> is behind its anchors \(\d+ problems\)", cut)
+    assert cut.split("(exit ")[1].startswith("1)")
 
 
 def test_scoreboard_numbers_come_from_the_run(acts: dict[str, str]) -> None:
@@ -138,8 +160,9 @@ def test_scoreboard_numbers_come_from_the_run(acts: dict[str, str]) -> None:
     assert rules and lines
     assert f"{rules[1]} signed rules -> {rules[2]} Cedar policies" in board
     assert f"generated cases           {rules[3]} passed" in board
-    assert f"{lines[1]} lines verified; tampered copy rejected: yes" in board
+    assert f"{lines[1]} lines verified; tampered and truncated copies rejected: yes" in board
     assert "paraphrased all-clear delivered: 1" in board
+    assert "false structured reports delivered: 0" in board
 
 
 def test_one_act_alone_and_a_bad_option() -> None:
@@ -148,3 +171,16 @@ def test_one_act_alone_and_a_bad_option() -> None:
     assert "==== Act 5" in run.stdout and "==== Act 4" not in run.stdout
     assert "Scoreboard" not in run.stdout
     assert _run("--act", "7").returncode == 2
+
+
+def test_a_live_view_without_a_terminal_says_it_will_not_pause() -> None:
+    run = subprocess.run(
+        [str(ROOT / "demo" / "run-the-night.sh"), "--local", "--view", "--act", "1"],
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        timeout=120,
+        check=False,
+    )
+    assert run.returncode == 0, run.stdout[-2000:] + run.stderr
+    assert "stdin is not a terminal: pauses are off and the live view will close" in run.stderr

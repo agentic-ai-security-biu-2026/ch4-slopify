@@ -96,10 +96,20 @@ class QuestionList:
     def questions(self) -> tuple[Question, ...]:
         return tuple(self._items)
 
-    def ask(self, slot: str, question: str | None = None, **fmt: object) -> None:
+    def ask(
+        self,
+        slot: str,
+        question: str | None = None,
+        *,
+        hint: tuple[str, ...] | None = None,
+        **fmt: object,
+    ) -> None:
+        """Ask about ``slot`` unless it (or a related slot) is asked already. ``hint`` replaces
+        the slot's answer list, e.g. ``()`` when the cause is a typo, not a missing value."""
         if not any(_related(slot, asked.slot) for asked in self._items):
             text = question if question is not None else _MISSING[slot].format(**fmt)
-            self._items.append(Question(slot, text, self._hints.get(slot, ())))
+            answers = self._hints.get(slot, ()) if hint is None else hint
+            self._items.append(Question(slot, text, answers))
 
     def ask_problem(self, problem: Problem) -> None:
         text = _PROBLEM.get(problem.code, "{message}").format(message=problem.message)

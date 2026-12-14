@@ -13,7 +13,7 @@ from datetime import datetime
 from clausewall.bundle import MANIFEST, Bundle, BundleError, load_bundle
 from clausewall.canonical import sha256_json
 from clausewall.catalog import EntityUid, entity_string
-from clausewall.gateway.audit import AuditLog, bundle_line
+from clausewall.gateway.audit import Anchoring, AuditLog, bundle_line
 from clausewall.gateway.config import Config
 from clausewall.gateway.demo_clock import PATH as DEMO_CLOCK_PATH
 from clausewall.gateway.demo_clock import set_clock
@@ -65,13 +65,18 @@ def handle(deps: Deps, request: Request) -> Reply:
 
 
 def healthz(deps: Deps) -> Reply:
+    """Liveness, the bundle, and the newest audit anchor (for an operator to record elsewhere)."""
     bundle = deps.bundle
+    anchor = deps.audit.latest_anchor() if isinstance(deps.audit, AuditLog) else None
     return Reply(
         200,
         {
             "ok": True,
             "bundle_ok": bundle is not None,
             "bundle_sha256": None if bundle is None else bundle.sha256,
+            "audit_anchor": None
+            if anchor is None
+            else {"line_count": anchor.line_count, "head": anchor.head, "ts": anchor.ts},
         },
     )
 
@@ -89,7 +94,7 @@ def open_gateway(config: Config, clock: Callable[[], datetime] = real_now) -> De
     Raises AuditError if the audit chain does not verify or cannot be written: the gateway must
     not start. An invalid bundle or a missing pin does NOT stop it: it starts and denies every
     request with ``bundle_invalid`` (section 8)."""
-    audit = AuditLog(config.audit_path, config.receipt_key)
+    audit = AuditLog(config.audit_path, config.receipt_key, Anchoring(path=config.anchor_path))
     bundle: Bundle | None
     try:
         bundle, reason = load_bundle(config.bundle_dir, config.bundle_pin), None

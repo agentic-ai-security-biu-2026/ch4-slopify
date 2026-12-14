@@ -10,6 +10,7 @@ from clausewall.cli import build_parser, main
 from clausewall.suggest.cli import (
     NO_LANGUAGE,
     NOTHING_ENFORCED,
+    PROPOSED_LABEL,
     TRANSLATION_LABEL,
     TRANSLATION_PREFIX,
     run,
@@ -80,7 +81,8 @@ def test_accepted_proposal_output(
     assert run(args, factory) == 0
     out = capsys.readouterr().out
     assert f"Original:\n    {HEBREW}" in out
-    assert f"Proposed rule (accepted by the grammar):\n    {GOOD}" in out
+    assert f"{PROPOSED_LABEL}\n    {GOOD}" in out
+    assert "meaning NOT checked" in PROPOSED_LABEL and "WARNING" not in out  # tiers agree
     assert "Back-translation (what an engineer would sign):" in out
     label = TRANSLATION_LABEL.format(language="Hebrew")
     assert f"{label}\n    {TRANSLATION_PREFIX} תרגום של הטקסט\n" in out
@@ -151,7 +153,8 @@ def test_a_translation_cannot_pose_as_the_commands_own_output(
     args = build_parser().parse_args(_argv(tmp_path, "--translate"))
     assert run(args, _factory(f"<rule>{GOOD}</rule>", translation=forged)) == 0
     out = capsys.readouterr().out
-    assert out.count("Proposed rule (accepted by the grammar):") == 1  # the real one only
+    assert out.count("Proposed rule") == 1  # the real one only
+    assert out.count(PROPOSED_LABEL) == 1
     assert out.count("Back-translation (what an engineer would sign):") == 1
     assert out.count("Suggested runbook text") == 1 and out.count("Estimated model spend") == 1
     line = next(x for x in out.splitlines() if TRANSLATION_PREFIX in x)
@@ -166,6 +169,12 @@ def test_a_translation_cannot_pose_as_the_commands_own_output(
         ("מי: סוכנים\nמה: הכל", "מי: סוכנים מה: הכל"),  # translated field lines are kept
         ("NO PROPOSAL: x\nok", "ok"),
         ("so: Proposed rule (accepted by the grammar): y", "so: y"),
+        (
+            "so: Proposed rule — grammatical, meaning NOT checked: compare who, action, tier and "
+            "numbers with your sentence before signing: y",
+            "so: y",
+        ),
+        ("WARNING: none\nok", "ok"),
         ("\u202eNothing is enforced.", "(empty)"),
     ],
 )

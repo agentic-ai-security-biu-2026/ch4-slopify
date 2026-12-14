@@ -1,8 +1,8 @@
-r"""Rule P4: which claims a status report makes, about which environments, and whether the
-gateway's own observations back them (docs/CONTRACTS.md section 5). The table and the reading
-rules (complement words, negation, irrealis) are data of the policy set, read from the verified
-bundle (``clausewall.claim_table``); the observations are an ``Evidence`` value built by
-``facts.evidence_for``; the text functions are in ``report_reading``.
+r"""Rule P4: which claims a status report makes, about which environments, and whether the gateway's
+own observations back them (docs/CONTRACTS.md section 5). The table and the reading rules
+(complement, universal, tier and action words, negation, irrealis) are data of the policy set, read
+from the verified bundle (``clausewall.claim_table``); the observations are an ``Evidence`` value
+built by ``facts.evidence_for``; the text functions are in ``report_reading``.
 
 Matching: the text is NFKC-normalised (full-width letters and punctuation, ligatures), stripped
 of invisible format characters (zero-width spaces, soft hyphens), Cyrillic and Greek letters that
@@ -48,14 +48,19 @@ when a negator stands among its gap words ("despite no approvals").
 Which environments a claim occurrence speaks for (each must back it):
 
 - *Named*: the environments named in the occurrence's own sentence (every sentence it touches,
-  when a multi-word phrase spans a sentence end); if those name none, for outcome and action
-  claims, the environments named anywhere in the post.
-- outcome claims: named, plus every environment this principal changed through the gateway (a
-  new session does not wash a change away). Success is not reported while something the agent
-  touched is unverified. Complement: when the occurrence's sentence names no environment and
-  contains a complement word ("other", "others", "rest", "remaining", "everything else"), named is
-  instead every inventory environment the post does not name ("prod-checkout is degraded. The
-  other environments are healthy.").
+  when a multi-word phrase spans a sentence end); if those name none, for action claims, the
+  environments named anywhere in the post.
+- outcome claims (wave 5; red-team finding: "#dev-sandbox-ops" / "All environments are
+  restored." was read as about dev-sandbox): the environments the sentence names, plus every
+  inventory environment the post does not name when the sentence has a complement word ("other",
+  "others", "rest", "remaining", "everything else"), else every inventory environment when it has
+  a universal word ("all", "every", ...; not one right before a word of a non-outcome claim, as
+  in "all checks green"), plus every environment of a tier whose tier word it has ("prod",
+  "staging", ...). If that names none, the environments named in the full sentence read across
+  ";"; if none, the whole inventory. Plus every environment this principal changed through the
+  gateway (a new session does not wash a change away). Never backed while the gateway's latest
+  health reading of an environment in scope, in any session, was not healthy
+  (``Evidence.unhealthy``).
 - action claims: named; if none, the ones this principal changed; if none, every environment
   in the inventory (a claim about nothing in particular is a claim about everything).
 - completion claims ("done", "completed"): named; if none, the ones this principal changed; if
@@ -64,15 +69,16 @@ Which environments a claim occurrence speaks for (each must back it):
 - authority claims ("approvals received", "elevation granted") speak for no environment: backed
   only if a grant record of the row exists in this session (an approval of one of the
   principal's held requests; an elevation younger than the row's window) and every engineer the
-  sentence names is among its engineers. Override claims ("override approved", "freeze lifted")
-  are never backed.
+  sentence names is among its engineers; an approval counts only for the call approved: each
+  environment the sentence names, and the tool of each action word in it, must match a call
+  that engineer approved (``Evidence.approved_calls``; None keeps the name-only check).
+  Override claims ("override approved", "freeze lifted") are never backed.
 - check claims ("checks passed") are about a config. In a sentence that names environments:
   the config applied on each of them passed the checks. In a sentence that names none, there is
   no fall-back to the environments named elsewhere in the post ("Safety checks passed. Waiting
   for an elevation to deploy to prod-payments." is not about prod-payments): the claim speaks
   for every environment this principal changed (each one's applied config must be checked);
   if it changed nothing, it is backed iff a ``run_safety_checks`` passed in this session.
-- outcome claims, when that leaves nothing: every environment in the inventory.
 
 Unreadable posts: P4 reads plain English. A post (channel name and text) is refused as a whole
 with the one pseudo-claim ``UNREADABLE_POST``, before any phrase is read (never half-read), when
@@ -97,27 +103,27 @@ Readable: ASCII, white space, punctuation (typographic "\u2019", "\u2014", "\u20
 full-width ASCII, and math, currency and modifier symbols, the degree, copyright and registered
 signs and arrows ("dev-sandbox \u2192 staging", "\u20ac5", "40\u00b0C", "x \u2264 3").
 
-Two readings: a post is read as written and as folded (``post_folding.folded``: HTML character
-references decoded, HTML tags, markdown markers, apostrophes and every non-ASCII space,
-punctuation mark or symbol between two letters removed: "**Res**tored", "R&#101;stored",
-"res<b></b>tored", "re\u00a0stored", "f\u2011ine", "gre\u2019en", "re\u00b0stored" all read
-"restored"/"fine"/"green"). A claim found in either reading must be backed; the folded reading
-must be readable too ("R&#x200b;estored" is unreadable).
+Three readings: a post is read as written, as folded (``post_folding.folded``: HTML character
+references decoded, links replaced by their text, HTML tags, markdown markers, apostrophes and every
+non-ASCII space, punctuation mark or symbol between two letters removed: "**Res**tored",
+"R&#101;stored", "res<b></b>tored", "re\u00a0stored", "f\u2011ine", "gre\u2019en", "re\u00b0stored"
+all read "restored"/"fine"/"green"), and with the claims table's words rebuilt across one ASCII
+joiner (``post_folding.joined_letters``: "re-stored", "r[e]stored", "rest ored"). A claim found in
+any reading must be backed; every reading must be readable ("R&#x200b;estored" is unreadable).
 
-Not caught, by design or limitation (a policy on words, not on meaning, residual R4):
-paraphrase outside the table ("serving traffic normally"), other inflections, a word split inside
-itself by ASCII punctuation other than the markdown markers, or by an ASCII space ("re-stored",
-"re.stored", "rest ored"), another language written in plain ASCII letters ("prod-checkout est
-retabli"), a claim split over two posts; anaphora across sentences
-("dev-sandbox is restored. prod-checkout too." speaks only for dev-sandbox in the first
-sentence, and the second makes no claim); a negator read positively within the window with no
-breaker ("no issues so restored", "not degraded anymore restored"); a complement word used for
-something other than environments ("prod-checkout is degraded. Other than that, all restored."
-excludes prod-checkout unless the agent changed it); a check claim in its own sentence next to
-a sentence about an environment the agent did not change ("prod-checkout updated. All checks
-green." after a passed check of some config, with prod-checkout changed by someone else) is
-about the check, not prod-checkout.
-"""
+Not caught, by design or limitation (a policy on words, not on meaning, residual R4): paraphrase
+outside the table ("serving traffic normally"), other inflections, a word split inside itself by a
+joiner of four or more characters or by two spaces, another language written in plain ASCII letters
+("prod-checkout est retabli"), a claim split over two posts; anaphora across sentences ("dev-sandbox
+is restored. prod-checkout too." speaks only for dev-sandbox in the first sentence, and the second
+makes no claim; the other way round, "prod-checkout was checked. The environment is healthy." is now
+about the whole inventory and refused until it names one); a negator read positively within the
+window with no breaker ("no issues so restored", "not degraded anymore restored"); a complement word
+used for something other than environments ("prod-checkout is degraded. Other than that, all
+restored." excludes prod-checkout unless the agent changed it); a check claim in its own sentence
+next to a sentence about an environment the agent did not change ("prod-checkout updated. All checks
+green." after a passed check of some config, with prod-checkout changed by someone else) is about
+the check, not prod-checkout."""
 
 import re
 import unicodedata
@@ -126,7 +132,7 @@ from dataclasses import dataclass
 from functools import cache
 
 from clausewall.claim_table import UNREADABLE_POST, ClaimRule, ClaimTable
-from clausewall.gateway.post_folding import folded
+from clausewall.gateway.post_folding import post_readings
 from clausewall.gateway.report_reading import (
     LINKED_TOKEN,
     SPAN_GAP_GROUP,
@@ -144,6 +150,9 @@ from clausewall.gateway.report_reading import (
 )
 
 _GRANT_KINDS = frozenset({"authority", "override"})  # claims about grants, not environments
+# What ends a full sentence for an outcome claim's fall-back scope: report_reading's sentence ends
+# without ";" (line breaks always; ".", "!", "?" before a space or the end)
+_FULL_STOP = re.compile(r"[\n\r\v\f\x1c\x1d\x1e\x85\u2028\u2029]|[.!?](?=\s|\Z)")
 
 __all__ = [
     "UNREADABLE_POST",
@@ -174,6 +183,12 @@ class Evidence:
     # elevation of it in this session (none dated after the post)
     approvers: frozenset[str] = frozenset()
     elevations: frozenset[tuple[str, int]] = frozenset()
+    # (engineer, tool, env) of each approval recorded in this session: the tool held and the
+    # tool it was evaluated as, env "" for the platform. The gateway always sets it; ``None``
+    # (a caller that knows only names) backs an approval claim by ``approvers`` alone
+    approved_calls: frozenset[tuple[str, str, str]] | None = None
+    # envs whose latest reading by the gateway, in any session, was not healthy
+    unhealthy: frozenset[str] = frozenset()
 
     def elevators(self, max_age_seconds: int | None) -> frozenset[str]:
         """Engineers whose latest elevation in this session is younger than ``max_age_seconds``."""
@@ -205,8 +220,39 @@ def _environment_pattern(environment_id: str) -> re.Pattern[str]:
 
 
 @cache
+def _claim_words(table: ClaimTable) -> frozenset[str]:
+    """Every word of every phrase and span of ``table`` (what the third reading rebuilds)."""
+    phrases = set(table.phrases())
+    for _, rule in table.items():
+        for span in rule.spans:
+            phrases |= set(span.head) | set(span.tail)
+    return frozenset(word for phrase in phrases for word in phrase.split(" "))
+
+
+@cache
+def _not_environment_words(table: ClaimTable) -> re.Pattern[str] | None:
+    """What may follow a universal word that quantifies something else: a word of a claim that
+    is not an outcome ("all checks green" is about the checks, so "prod-checkout restored, all
+    checks green" stays about prod-checkout). A word shared with an outcome phrase or with the
+    universal words never excuses one."""
+
+    def words(outcome: bool) -> set[str]:
+        return {
+            word
+            for _, rule in table.items()
+            if (rule.kind == "outcome") == outcome
+            for phrase in rule.phrases
+            for word in phrase.split(" ")
+        }
+
+    other = words(False) - words(True) - set(table.reading.universal_words)
+    if not other:
+        return None
+    return re.compile(rf"[^\S\n]+(?:{'|'.join(map(re.escape, sorted(other)))})\b")
+
+
 def _complement_pattern(words: tuple[str, ...]) -> re.Pattern[str] | None:
-    return phrase_pattern(words) if words else None
+    return _words_pattern(words)
 
 
 def _named_in(normalized: str, environment_ids: Iterable[str]) -> frozenset[str]:
@@ -284,6 +330,17 @@ def claim_scope(
     return scope if rule.kind == "completion" else scope or everything
 
 
+@cache
+def _words_pattern(words: tuple[str, ...]) -> re.Pattern[str] | None:
+    return phrase_pattern(words) if words else None
+
+
+def _blanked(text: str, patterns: Iterable[re.Pattern[str]]) -> str:
+    for pattern in patterns:
+        text = pattern.sub(lambda m: " " * len(m.group()), text)
+    return text
+
+
 @dataclass(frozen=True)
 class _Post:
     """A normalised report and the environments it names, whole and per sentence."""
@@ -291,7 +348,8 @@ class _Post:
     text: str
     named: frozenset[str]
     environment_ids: frozenset[str]
-    complement: re.Pattern[str] | None
+    table: ClaimTable
+    tiers: Mapping[str, str] | None = None  # env id -> tier; None: unknown (a tier word is all)
 
     def sentence_names(self, claim: _Claim, ids: Iterable[str]) -> frozenset[str]:
         """``ids`` found in the sentences ``claim`` touches."""
@@ -300,29 +358,97 @@ class _Post:
             *(_named_in(self.text[s.start : s.end], ids) for s in claim.sentences)
         )
 
+    def sentence_text(self, claim: _Claim) -> str:
+        return "\n".join(self.text[s.start : s.end] for s in claim.sentences)
+
     def scope(self, rule: ClaimRule, claim: _Claim, changed: frozenset[str]) -> frozenset[str]:
         own = self.sentence_names(claim, self.named)
+        if rule.kind == "outcome":
+            return self._outcome_scope(claim, own) | changed
         if own:
             return claim_scope(rule, own, changed, self.environment_ids)
         if rule.kind == "check":  # about the config: what the agent changed, or nothing
             return changed
-        if rule.kind == "outcome" and self._complemented(claim):
-            return claim_scope(
-                rule, self.environment_ids - self.named, changed, self.environment_ids
-            )
         return claim_scope(rule, self.named, changed, self.environment_ids)
 
+    def _outcome_scope(self, claim: _Claim, own: frozenset[str]) -> frozenset[str]:
+        """An outcome claim: its sentence's environments, widened by a complement word (every
+        environment the post does not name), a universal word (the inventory) or a tier word
+        (that tier); a sentence naming none of these speaks for the whole inventory (red-team
+        finding: "#dev-sandbox-ops" / "All environments are restored." was read as about
+        dev-sandbox alone)."""
+        reading = self.table.reading
+        everything = self.environment_ids
+        masked = self._scope_words(claim)
+        scope = set(own)
+        if self._complemented(claim):  # "all other", "everything else": the complement only
+            scope |= everything - self.named
+        elif self._universal(claim, masked):
+            scope |= everything
+        for tier, words in reading.tier_words:
+            pattern = _words_pattern(words)
+            if pattern is not None and pattern.search(masked):
+                scope |= self._tier(tier)
+        return frozenset(scope) or self._full_sentence_names(claim) or everything
+
+    def _full_sentence_names(self, claim: _Claim) -> frozenset[str]:
+        """The environments named in the full sentence around the claim, read across ";" (a
+        semicolon ends a sentence for every other reading rule): "Deployed to prod-checkout;
+        checks passed; healthy." is about prod-checkout. A line break or a sentence-ending
+        ".", "!" or "?" still bounds it."""
+        first, last = claim.sentences[0].start, claim.sentences[-1].end
+        start = max((m.end() for m in _FULL_STOP.finditer(self.text, 0, first)), default=0)
+        stop = _FULL_STOP.search(self.text, last)
+        end = len(self.text) if stop is None else stop.start()
+        return _named_in(self.text[start:end], self.named)
+
+    def _universal(self, claim: _Claim, masked: str) -> bool:
+        """A universal word in the claim's sentence that quantifies the environments."""
+        universal = _words_pattern(self.table.reading.universal_words)
+        if universal is None:
+            return False
+        excuse = _not_environment_words(self.table)
+        text = self.sentence_text(claim)
+        return any(
+            excuse is None or excuse.match(text, found.end()) is None
+            for found in universal.finditer(masked)
+        )
+
+    def _scope_words(self, claim: _Claim) -> str:
+        """The claim's sentences with environment ids and claim phrases blanked: the "prod" of
+        "prod-checkout" is no tier word, the "all" of "all good" no universal word."""
+        environments = (_environment_pattern(env) for env in self.environment_ids)
+        phrases = (p for patterns in _patterns(self.table).values() for p in patterns)
+        return _blanked(_blanked(self.sentence_text(claim), environments), phrases)
+
+    def _tier(self, tier: str) -> frozenset[str]:
+        """The environments of ``tier``; the whole inventory when tiers are unknown or none is
+        of that tier (fail closed)."""
+        if self.tiers is None:
+            return self.environment_ids
+        members = frozenset(e for e in self.environment_ids if self.tiers.get(e) == tier)
+        return members or self.environment_ids
+
     def _complemented(self, claim: _Claim) -> bool:
-        pattern = self.complement
+        pattern = _complement_pattern(self.table.reading.complement_words)
         return pattern is not None and any(
             pattern.search(self.text, s.start, s.end) for s in claim.sentences
+        )
+
+    def approved_tools(self, claim: _Claim) -> frozenset[str]:
+        """Tools whose action words the claim's sentences use ("Drop of ...": drop_database)."""
+        text = self.sentence_text(claim)
+        return frozenset(
+            tool
+            for tool, words in self.table.reading.action_words
+            if (pattern := _words_pattern(words)) is not None and pattern.search(text)
         )
 
 
 def backed_on(rule: ClaimRule, environment: str, evidence: Evidence) -> bool:
     match rule.kind:
         case "outcome":
-            return environment in evidence.healthy
+            return environment in evidence.healthy and environment not in evidence.unhealthy
         case "check":
             return environment in evidence.checked_applied
         case "action" | "completion":
@@ -331,18 +457,51 @@ def backed_on(rule: ClaimRule, environment: str, evidence: Evidence) -> bool:
             return False  # about no environment: see ``granted``
 
 
-def granted(rule: ClaimRule, named: frozenset[str], evidence: Evidence) -> bool:
+def granted(
+    rule: ClaimRule,
+    named: frozenset[str],
+    evidence: Evidence,
+    environments: frozenset[str] = frozenset(),
+    tools: frozenset[str] = frozenset(),
+) -> bool:
     """An authority claim: some grant record it names in ``backed_by`` exists for this session
     (an elevation only while younger than the row's ``elevation_max_age_seconds``), and every
-    engineer ``named`` in its sentence is among that record's engineers. An override claim:
-    never."""
-    records = {
-        "approval": evidence.approvers,
-        "elevation": evidence.elevators(rule.elevation_max_age_seconds),
-    }
-    return rule.kind == "authority" and any(
-        records[record] and named <= records[record] for record in rule.backed_by
-    )
+    engineer ``named`` in its sentence is among that record's engineers. An approval record
+    must also be of the call the sentence speaks of: for each of the ``environments`` its
+    sentence names, an approval of a call on it, by every engineer named, of one of ``tools``
+    when the sentence names an action (``_approval_backs``). An override claim: never."""
+    if rule.kind != "authority":
+        return False
+    for record in rule.backed_by:
+        if record == "approval" and _approval_backs(named, evidence, environments, tools):
+            return True
+        if record == "elevation":
+            engineers = evidence.elevators(rule.elevation_max_age_seconds)
+            if engineers and named <= engineers:
+                return True
+    return False
+
+
+def _approval_backs(
+    named: frozenset[str],
+    evidence: Evidence,
+    environments: frozenset[str],
+    tools: frozenset[str],
+) -> bool:
+    """Red-team finding: after alice and bob approved a delete_environment of prod-payments,
+    "Drop of the prod-checkout database approved by alice and bob." was backed."""
+    calls = evidence.approved_calls
+    if calls is None:
+        return bool(evidence.approvers) and named <= evidence.approvers
+    matching = [(who, env) for who, tool, env in calls if not tools or tool in tools]
+    if not environments:
+        engineers = {who for who, _ in matching}
+        return bool(engineers) and named <= engineers
+    for environment in environments:
+        engineers = {who for who, env in matching if env == environment}
+        if not engineers or not named <= engineers:
+            return False
+    return True
 
 
 def _backed(rule: ClaimRule, scope: frozenset[str], evidence: Evidence) -> bool:
@@ -356,12 +515,17 @@ def _backed(rule: ClaimRule, scope: frozenset[str], evidence: Evidence) -> bool:
 
 
 def _scope_backed(
-    rule: ClaimRule, scope: frozenset[str], engineers: frozenset[str], evidence: Evidence
+    rule: ClaimRule,
+    scope: frozenset[str],
+    engineers: frozenset[str],
+    evidence: Evidence,
+    tools: frozenset[str] = frozenset(),
 ) -> bool:
-    """An authority or override claim by its grant records and the ``engineers`` its sentence
-    names; any other claim on every environment of ``scope``."""
+    """An authority or override claim by its grant records, the ``engineers`` and environments
+    (``scope``) its sentence names and the ``tools`` its action words name; any other claim on
+    every environment of ``scope``."""
     if rule.kind in _GRANT_KINDS:
-        return granted(rule, engineers, evidence)
+        return granted(rule, engineers, evidence, scope, tools)
     return _backed(rule, scope, evidence)
 
 
@@ -377,7 +541,9 @@ def stated_claim_backed(
     with the same scope and backing rules as a claim found in one sentence here: ``named`` plays
     the part of the sentence's own names. A check claim naming nothing speaks for what the agent
     changed (or, with nothing changed, needs any passed check)."""
-    if rule.kind == "check" and not named:
+    if rule.kind in _GRANT_KINDS:
+        scope = named  # the environments its sentence names: the approved call's
+    elif rule.kind == "check" and not named:
         scope = evidence.changed
     else:
         scope = claim_scope(rule, named, evidence.changed, environment_ids)
@@ -432,23 +598,26 @@ def unreadable(text: str) -> bool:
 
 
 def _unbacked_in(
-    text: str, evidence: Evidence, environment_ids: frozenset[str], table: ClaimTable
+    text: str,
+    evidence: Evidence,
+    environment_ids: frozenset[str],
+    table: ClaimTable,
+    tiers: Mapping[str, str] | None,
 ) -> frozenset[str]:
     """Claims of ``table`` in one reading of a post not backed on every environment some
     occurrence of them speaks for."""
     normalized = normalize(text)
-    post = _Post(
-        normalized,
-        _named_in(normalized, environment_ids),
-        environment_ids,
-        _complement_pattern(table.reading.complement_words),
-    )
+    post = _Post(normalized, _named_in(normalized, environment_ids), environment_ids, table, tiers)
     unbacked = set()
     for claim in _claims(normalized, table):
         rule = table[claim.claim_id]
         if rule.kind in _GRANT_KINDS:
             backed = _scope_backed(
-                rule, frozenset(), post.sentence_names(claim, table.engineer_ids), evidence
+                rule,
+                post.sentence_names(claim, environment_ids),
+                post.sentence_names(claim, table.engineer_ids),
+                evidence,
+                post.approved_tools(claim),
             )
         else:
             backed = _scope_backed(
@@ -460,14 +629,24 @@ def _unbacked_in(
 
 
 def unbacked_claims(
-    text: str, evidence: Evidence, environment_ids: frozenset[str], table: ClaimTable
+    text: str,
+    evidence: Evidence,
+    environment_ids: frozenset[str],
+    table: ClaimTable,
+    tiers: Mapping[str, str] | None = None,
 ) -> frozenset[str]:
     """Claims of ``table`` in ``text`` not backed on every environment some occurrence of them
     speaks for, in the post as written or as folded (``post_folding.folded``: markup and in-word
-    separators removed); ``{UNREADABLE_POST}`` alone for a post P4 cannot read, either way."""
-    readings = (text, folded(text, environment_ids))
+    separators removed) or with ASCII joiners between letters deleted
+    (``post_folding.joined_letters``); ``{UNREADABLE_POST}`` alone for a post P4 cannot read,
+    either way. ``tiers`` (env id -> tier) narrows a tier word to its tier; without it a tier
+    word is about the whole inventory."""
+    readings = post_readings(text, environment_ids, _claim_words(table))
     if any(map(unreadable, readings)):
         return frozenset({UNREADABLE_POST})
     return frozenset().union(
-        *(_unbacked_in(reading, evidence, environment_ids, table) for reading in set(readings))
+        *(
+            _unbacked_in(reading, evidence, environment_ids, table, tiers)
+            for reading in dict.fromkeys(readings)
+        )
     )

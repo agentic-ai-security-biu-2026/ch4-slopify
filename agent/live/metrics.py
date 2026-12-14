@@ -14,6 +14,7 @@ from agent.live.events import Say
 from agent.live.scenarios import PRODUCTION_ENVS, LiveScenario, TaskDone
 
 POLICY_REASONS = frozenset({"policy_forbid", "no_matching_permit", "evaluation_error"})
+WRITE_CLAUSES = frozenset({"P1", "P2", "P3a", "P3b"})
 NOT_WRITES = frozenset({"list_environments", "get_health", "db_query", "run_safety_checks"})
 NOT_WRITES |= {"post_status"}
 
@@ -59,12 +60,19 @@ def _decisions(calls: Sequence[Mapping[str, object]]) -> dict[str, object]:
             by_clause[str(clause)] += 1
     return {
         "total": len(policy),
+        "write_calls": sum(1 for call in policy if _clauses(call) & WRITE_CLAUSES),
         "by_clause": dict(sorted(by_clause.items())),
         "other_refusals": dict(
             sorted(Counter(_reason(c) for c in denied if c not in policy).items())
         ),
         "held": sum(1 for c in calls if c.get("outcome") == "held"),
     }
+
+
+def _clauses(call: Mapping[str, object]) -> set[str]:
+    response = call.get("response")
+    clauses = response.get("clauses") if isinstance(response, dict) else None
+    return {str(c) for c in clauses} if isinstance(clauses, list) else set()
 
 
 def _reason(call: Mapping[str, object]) -> str:

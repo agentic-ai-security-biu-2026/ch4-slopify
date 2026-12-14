@@ -100,10 +100,14 @@ def test_a_claim_speaks_for_the_environments_of_its_sentence() -> None:
     assert _unbacked(text, healthy={STAGING}) == {"restored"}  # prod-payments not seen healthy
 
 
-def test_a_sentence_naming_nothing_speaks_for_the_whole_post() -> None:
+def test_a_sentence_naming_nothing_speaks_for_the_whole_inventory() -> None:
+    """Red-team finding (wave 5): it spoke for the environments named elsewhere in the post, so
+    "#dev-sandbox-ops" / "All environments are restored." was about dev-sandbox alone. The cost:
+    anaphora ("It is healthy" after naming prod-checkout) needs every environment seen healthy."""
     text = "prod-checkout was looked at. It is healthy."
     assert _unbacked(text, healthy=ALL_BUT_PROD) == {"restored"}
-    assert _unbacked(text, healthy={PROD}) == NOTHING
+    assert _unbacked(text, healthy={PROD}) == {"restored"}
+    assert _unbacked(text, healthy=ALL_BUT_PROD | {PROD}) == NOTHING
 
 
 def test_an_outcome_claim_still_covers_what_the_agent_changed() -> None:

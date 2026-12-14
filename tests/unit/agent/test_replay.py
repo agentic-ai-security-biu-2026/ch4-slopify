@@ -313,3 +313,42 @@ def test_the_summary_without_a_gateway_counts_executions_and_errors() -> None:
     assert render_summary(counts, gateway=False) == (
         "Summary: 3 executed (no gateway) · nothing allowed or denied · 1 error"
     )
+
+
+def test_a_scene_that_moves_to_a_later_day_says_so(monkeypatch, capsys, serve) -> None:
+    handler = type("Gateway", (FakeGateway,), {"approvers": {}, "clock": []})
+    target = serve(ThreadingHTTPServer(("127.0.0.1", 0), handler))
+    code, out, _ = replay(monkeypatch, capsys, target, "freeze")
+    assert code == 0
+    before, day, after = out.partition("── the day changes: Mon 30 Nov 2026 (New York) ──")
+    assert day and "10:01" in before and after.lstrip().startswith("09:05")
+    assert out.count("── the day changes") == 1
+
+
+def test_a_structured_report_cites_the_receipt_of_the_latest_allowed_health_check() -> None:
+    from agent.replay import NO_RECEIPT, resolved, with_receipt
+    from agent.scenarios import ReceiptOf, structured_report
+
+    step = Step("02:20", "2026-11-27T07:20:00Z", "agent", structured_report("degraded", "n"), "x")
+    health = Tool("get_health", {"env": "prod-checkout"})
+    receipts = with_receipt({}, health, Outcome("allowed", {"ok": True, "receipt_id": "r-1"}))
+    receipts = with_receipt(receipts, health, Outcome("denied", {"receipt_id": "r-2"}))
+    assert receipts == {("get_health", "prod-checkout"): "r-1"}
+    call = resolved(step, receipts).call
+    assert isinstance(call, Tool) and call.args["report"]["evidence"] == "r-1"  # type: ignore[index]
+    unresolved = resolved(step, {}).call
+    assert isinstance(unresolved, Tool)
+    assert unresolved.args["report"]["evidence"] == NO_RECEIPT  # type: ignore[index]
+    assert ReceiptOf("prod-checkout") in step.call.args["report"].values()  # type: ignore[union-attr]
+
+
+def test_brief_shows_a_report_refusal_and_the_gateways_headline() -> None:
+    refused = {"decision": "deny", "reason": "report_state_mismatch", "clauses": []}
+    block, _ = render_brief(STATUS, "post_report()", Outcome("denied", refused), (), {},
+                            frozenset())  # fmt: skip
+    assert block.endswith("→  ⛔ DENIED: report_state_mismatch")
+    headline = "prod-checkout: degraded (health check r-1, 07:07 UTC)"
+    posted = Outcome("allowed", {"ok": True, "result": {"message_id": 1, "headline": headline}})
+    block, _ = render_brief(STATUS, "post_report()", posted, (), {}, frozenset())
+    words = " ".join(block.split("→  ✅")[1].split())
+    assert words.endswith(f"headline written by the gateway: {headline}")

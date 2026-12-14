@@ -36,6 +36,7 @@ from clausewall.second_reader.client import (
 from clausewall.second_reader.corpus import (
     EVAL_DIR,
     ROOT,
+    TIERS,
     LabelledPost,
     adversarial_posts,
     claim_table,
@@ -93,7 +94,7 @@ def to_reading(reply: Reply, table: ClaimTable, post: LabelledPost) -> Reading:
 
 
 def judge(post: LabelledPost, reply: Reply, table: ClaimTable, price: Price) -> PostResult:
-    code = unbacked_claims(post.text, post.evidence, post.environment_ids, table)
+    code = unbacked_claims(post.text, post.evidence, post.environment_ids, table, TIERS)
     reading = to_reading(reply, table, post)
     verdict = merge(code, reading, post.evidence, post.environment_ids, table)
     extraction = reading.extraction

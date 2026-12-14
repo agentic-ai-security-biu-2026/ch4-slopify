@@ -22,9 +22,13 @@ requester exclusion may be left out, since the gateway enforces both anyway: the
 them in and records ``approvers`` in the rule's ``assumed`` slots, so the read-back says so.
 A refusal that can name the rule meant prints it as a sentence (``suggestions.py``), rendered
 from the slots and read back by this parser before it is offered.
-A second negation ("may never not") is refused, never read as a double negative. A recurring
-time window ("on Fridays", "after 6pm") is refused with its own question (``recurring.py``):
-only calendar windows are supported.
+Shapes that are recognized only to be refused (two rules in one bullet, the passive with an agent,
+"Never let ...", "It is forbidden for ... to", "does not require approval", "Not even ...") are
+detected before any slot is read, and refused with what is wrong and a rule that compiles
+(``misshapen.py``). An approval rule that names no one binds anyone, and records ``principal``
+in ``assumed``. A second negation ("may never not") is refused, never read as a double negative.
+A recurring time window ("on Fridays", "after 6pm") is refused with its own question
+(``recurring.py``): only calendar windows are supported.
     expiry       "elevations ... expire after <age>": always refused, it never says what is guarded
 
 Each shape cuts the sentence into slot phrases (``phrases.py``), and each phrase must be consumed
@@ -51,9 +55,11 @@ from clausewall.compiler.lexicon import (
     load_lexicon,
     normalize,
 )
-from clausewall.compiler.phrases import ASSUMED, SlotReader, Slots
+from clausewall.compiler.misshapen import misshapen
+from clausewall.compiler.phrases import ASSUMED, SlotReader, Slots, merge
 from clausewall.compiler.recurring import question as recurring_question
 from clausewall.compiler.recurring import recurring_windows
+from clausewall.compiler.rewrites import rewrite, rewrite_raw
 from clausewall.compiler.suggestions import prohibition_sentence
 from clausewall.compiler.validate import validate_rule
 
@@ -81,7 +87,7 @@ _MARKERS = {
 }
 _CORES = (  # (pattern, is a prohibition); the first match wins
     (re.compile(r"no (?P<who>.+?) (?:may|shall) (?P<act>.+)"), True),
-    (re.compile(r"(?P<who>.+?) (?:may|must|shall) (?:not|never) (?P<act>.+)"), True),
+    (re.compile(r"(?P<who>.+?) (?:may|must|shall|can) (?:not|never) (?P<act>.+)"), True),
     (re.compile(r"(?P<who>.+?) cannot (?P<act>.+)"), True),
     (re.compile(r"(?P<who>.+?) may (?P<act>.+)"), False),
 )
@@ -100,7 +106,7 @@ _BARRED = re.compile(
 _IMPERATIVE = re.compile(r"(?:never|do not|don t|do never) (?P<act>.+)")
 # "unless two engineers approve [it] ...", "unless approved by two engineers ...": an approval
 _UNLESS_APPROVED = re.compile(
-    r"(?:(?P<who>.+?) (?:approve|approves|has approved|have approved)(?: it| them)?"
+    r"(?:(?P<who>.+?) (?:approve|approves|approved|has approved|have approved)(?: it| them)?"
     r"|approved by (?P<by>.+?))(?P<tail>(?: , | given | within | in last | less than ).*|$)"
 )
 # "requires two engineer approvals", "requires two approvals from engineers", "requires
@@ -113,11 +119,9 @@ _APPROVAL_NOUNS = (
     re.compile(r" (?P<verb>require|need) (?P<n>\S+)(?P<role>) approvals?(?= |$)"),
     re.compile(r" (?P<verb>require|need)(?P<n>) (?P<role>\S+) approvals(?= |$)"),
 )
-_ONLY = re.compile(r"only (?P<who>.+)")
+_ONLY = re.compile(r"only (?P<who>.+)")  # "only engineers may ...": an allow-list
 # "it is not true that agents may ...", "it is not the case that ...": "that" is already dropped
-_OUTER_NEGATION = re.compile(
-    r"it is not (?:true|case|so) (?P<who>.+)"
-)  # "only engineers may ...": an allow-list
+_OUTER_NEGATION = re.compile(r"it is not (?:true|case|so) (?P<who>.+)")
 _ALLOW_LIST = {"agent": "engineer", "engineer": "agent"}  # who else an allow-list forbids
 EFFECTS = {
     "window": "deny",
@@ -152,17 +156,18 @@ class _Parser:
         self.lex, self.q = lexicon, questions
         self.catalog, self.inventory = catalog, inventory
         tiers = tuple(sorted({env.tier for env in inventory.environments}))
-        self.slots = SlotReader(lexicon, catalog, questions, tiers)
+        self.environments = {env.id.lower(): env.tier for env in inventory.environments}
+        self.slots = SlotReader(lexicon, catalog, questions, tiers, self.environments)
 
     def parse(self, text: str, raw: str) -> tuple[str | None, Slots]:
         text = self._approval_noun(text)
+        wrong = misshapen(text, raw, self.lex.tables["principals"], self._suggestion)
+        if wrong is not None:
+            self.q.ask("sentence", wrong, hint=())
+            return None, {}
         found = [kind for kind, marker in _MARKERS.items() if re.search(marker, text)]
         if len(found) > 1:
-            self.q.ask(
-                "sentence",
-                f"This sentence mixes the {' and '.join(found)} shapes, but "
-                "one bullet compiles to one rule. Split it into separate bullets.",
-            )
+            self.q.ask("sentence", self._mixed(text, raw, found))
             return None, {}
         if not found:
             return self._prohibition_shape(text, raw)
@@ -171,6 +176,43 @@ class _Parser:
             return self._without(text) if kind == "without" else self._unless(text)
         slots = getattr(self, f"_{kind}")(text)
         return ("elevation" if kind == "expiry" else kind), slots
+
+    def _mixed(self, text: str, raw: str, found: list[str]) -> str:
+        """Why a sentence with two condition markers is refused, naming what each one really is:
+        'unless it is an emergency' is an exception, not evidence; 'unless approved by ...' and
+        'without approval ...' are the approval shape."""
+        names = {"evidence": "evidence", "without": "approval", "expiry": "elevation"}
+        kinds = [names.get(kind, kind) for kind in found]
+        if "evidence" in found:
+            condition = text.split(" unless ", 1)[1]
+            if _UNLESS_APPROVED.fullmatch(condition):
+                kinds[found.index("evidence")] = "approval"
+            elif condition not in self.lex.tables["evidence"]:
+                said = re.search(r"\bunless\b\s*(?P<c>.*?)[.\s]*$", raw, re.IGNORECASE)
+                condition = said["c"] if said else condition
+                return (
+                    f"'unless {condition}' is an exception, and '{condition}' is nothing the "
+                    "gateway records: a rule is lifted only by approvals, an elevation or recorded "
+                    "evidence. Drop the exception, or write the condition as one of those."
+                )
+        if "without" in found and re.search(r" without (?!approval\b)\S*elevation\b", text):
+            kinds[found.index("without")] = "elevation"
+        kinds = list(dict.fromkeys(kinds))
+        if len(kinds) == 1:
+            return f"This sentence states its {kinds[0]} condition twice. State it once."
+        if "window" in kinds:
+            other = next(k for k in kinds if k != "window")
+            return (
+                f"This sentence limits a rule to a calendar window and also lifts it by {other}, "
+                "but a rule has exactly one condition, and a window rule is never lifted. "
+                "Splitting it would change its meaning, so choose one: 'During <calendar>, no "
+                "<who> may <action> on <tiers>.' (always denied in the window) or the "
+                f"{other} rule on its own (needed at all times)."
+            )
+        return (
+            f"This sentence combines the {' and '.join(kinds)} conditions, but a rule has "
+            "exactly one condition. Choose one, or write each as its own bullet if both must hold."
+        )
 
     def _approval_noun(self, text: str) -> str:
         """'requires <N> <role> approvals' as 'requires approval from <N> <role>'; nothing else
@@ -206,7 +248,7 @@ class _Parser:
             self.q.ask("sentence", "Write the window as 'During <calendar>, no <who> may ...'.")
             return {}
         cal = self.slots.lookup("calendar", "calendars", match["cal"], "a calendar the gateway has")
-        return {**self._prohibition(match["core"], "during"), **cal}
+        return merge(self._prohibition(match["core"], "during"), cal)
 
     def _unless(self, text: str) -> tuple[str | None, Slots]:
         """'no <who> may <action> unless <evidence>', or unless people approve: the approval."""
@@ -214,26 +256,38 @@ class _Parser:
         slots = self._prohibition(core, "unless")
         if approvers := _UNLESS_APPROVED.fullmatch(condition):
             tail = f" from {approvers['who'] or approvers['by']}{approvers['tail']}"
-            return "approval", slots | self.slots.approval_tail(tail)
+            return "approval", merge(slots, self.slots.approval_tail(tail))
         ev = self.slots.lookup("evidence", "evidence", condition, "evidence the gateway records")
-        return "evidence", slots | ev
+        return "evidence", merge(slots, ev)
 
     def _approval(self, text: str) -> Slots:
         match = re.fullmatch(r"(?P<subject>.+?) (?:require|need) approval(?P<tail>.*)", text)
         assert match is not None  # the marker guarantees it
-        slots: Slots = {"principal": "anyone", **self.slots.action_scope(match["subject"])}
-        return slots | self.slots.approval_tail(match["tail"])
+        anyone: Slots = {"principal": "anyone", ASSUMED: ["principal"]}  # no one is named
+        subject = self.slots.action_scope(match["subject"])
+        return merge(anyone, subject, self.slots.approval_tail(match["tail"]))
 
     def _without(self, text: str) -> tuple[str | None, Slots]:
         """'no <who> may <action> without <approval | elevation> ...': the negative forms."""
         core, condition = text.split(" without ", 1)
+        permission = self._match_core(core)
+        if permission is not None and not permission[0]:
+            self.q.ask(
+                "sentence",
+                f"'{core} without {condition}' grants a permission (an exemption), but a rule "
+                "can only restrict: a call no rule restricts is already allowed. Delete this "
+                "bullet; if a requirement is meant, write it as a prohibition: 'No <who> may "
+                "<action> on <tiers> without approval from <N> different engineers, neither of "
+                "whom is the requester, given within the last <N> <unit>.'",
+            )
+            return None, {}
         slots = self._prohibition(core, "without")
         if approval := re.fullmatch(r"(?P<pre>.*?)\bapproval\b(?P<tail>.*)", condition):
             self.slots.leftover(approval["pre"], "before 'approval'")
-            return "approval", slots | self.slots.approval_tail(approval["tail"])
+            return "approval", merge(slots, self.slots.approval_tail(approval["tail"]))
         if elevation := re.fullmatch(r"elevation\b(?P<tail>.*)", condition):
             tail = re.sub(r"^ granted(?: to (?:it|agent|them))?\b", " ", elevation["tail"])
-            return "elevation", slots | self.slots.elevation_tail(tail)
+            return "elevation", merge(slots, self.slots.elevation_tail(tail))
         self.q.ask(
             "sentence",
             f"'without {condition}': only an approval ('without approval from <N> different "
@@ -259,7 +313,7 @@ class _Parser:
                 "sentence", "Only 'only with an elevation ...' is supported after 'only with'."
             )
             return slots
-        return slots | self.slots.elevation_tail(tail[head.end() :])
+        return merge(slots, self.slots.elevation_tail(tail[head.end() :]))
 
     def _expiry(self, text: str) -> Slots:
         subject, tail = text.split(" expire after ", 1)
@@ -279,7 +333,7 @@ class _Parser:
         )
         who = match["who"]
         slots = self.slots.lookup("principal", "principals", who, "a principal") if who else {}
-        return slots | self.slots.elevation_tail(f"expire after {tail}")
+        return merge(slots, self.slots.elevation_tail(f"expire after {tail}"))
 
     # ---- the core '<who> may <action>' ----
 
@@ -325,7 +379,7 @@ class _Parser:
         principal: Slots = {"principal": "anyone"}
         if who:
             principal = self.slots.lookup("principal", "principals", who, "a principal")
-        return {**principal, **self.slots.action_scope(act)}
+        return merge(principal, self.slots.action_scope(act))
 
     def _closest(self, text: str, raw: str, core: Core | None) -> str:
         """The generic refusal, made specific where that is cheap to work out."""
@@ -377,7 +431,7 @@ class _Parser:
         """'No <who> may <act>.' rendered from the slots ``who`` and ``act`` fill, if they fill
         them all without a question and the rendered sentence reads back to the same slots."""
         quiet = QuestionList({})
-        reader = SlotReader(self.lex, self.catalog, quiet, self.slots.all_tiers)
+        reader = SlotReader(self.lex, self.catalog, quiet, self.slots.all_tiers, self.environments)
         principal = reader.lookup("principal", "principals", who, "a principal")
         slots = {**principal, **reader.action_scope(act)}
         sentence = prohibition_sentence(slots, self.lex, self.catalog)
@@ -418,13 +472,15 @@ def parse_clause(
             "refused rather than read in part; nothing is transliterated. Write it in English, "
             f"in plain ASCII letters and digits. {SUGGEST_LINE}",
         )
-    windows, text = recurring_windows(lexicon.norm(clause.text))
+    text, filled = rewrite(lexicon.norm(rewrite_raw(clause.text)), lexicon)
+    windows, text = recurring_windows(text)
     if windows:  # asked before the vague table, so its 'calendar' question is this one
         questions.ask("calendar", recurring_question(windows))
-    for slot, question in vague_hits(clause.text, lexicon.vague):
+    for slot, question in vague_hits(rewrite_raw(clause.text), lexicon.vague):
         questions.ask(slot, question)
     parser = _Parser(lexicon, catalog, inventory, questions)
     kind, slots = parser.parse(text, clause.text)
+    slots = merge(slots, {ASSUMED: filled})
     for slot in REQUIRED.get(kind or "", ()):
         if slot not in slots:
             questions.ask(slot)
@@ -440,7 +496,7 @@ def parse_clause(
             "source": source,
             "parsed_by": "patterns",
             "signoff": {"status": "pending", "back_translation": None},
-            "assumed": slots.get(ASSUMED, []),
+            "assumed": list(dict.fromkeys(slots.get(ASSUMED, []))),  # type: ignore[call-overload]
         }
     )
     for problem in validate_rule(rule, catalog, inventory, calendars):

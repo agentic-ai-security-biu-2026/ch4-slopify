@@ -9,19 +9,42 @@ from collections.abc import Iterator
 from pathlib import Path
 
 from clausewall.compiler.ir import ApprovalRule, EvidenceRule
+from clausewall.printable import printable
 
-from .chain import verify_chain
+from .anchor import check_anchors
+from .chain import Chain, verify_chain
 from .model import AuditCheckInputError, CheckReport, Violation
 from .policy import Policy, load_policy
 from .rules import CLAIMS_EVIDENCE, CONFIG_EVIDENCE, applies, check_call, grant_clauses
+from .signatures import approval_signature_violations, lab_note
 from .timeline import Call, Timeline, build_timeline
 
 ALWAYS_UNCHECKED = (
     "baseline: which principal may call which tool at all (the baseline permits) is Cedar "
     "text reviewed as code, not compiled IR, so it is not re-derived",
-    "log: removing the last lines, or replacing the log with an older valid copy, cannot be "
-    "detected from the file alone (residual R7); compare the head hash with an external anchor",
 )
+NO_ANCHOR = (
+    "log: removing the last lines, or replacing the log with an older valid copy, cannot be "
+    "detected from the file alone (residual R7); pass --anchor with the gateway's anchor file, "
+    "or a copy of it kept off the gateway host"
+)
+
+
+def _anchor_note(
+    chain: Chain, anchor_path: Path | None, key: bytes
+) -> tuple[tuple[Violation, ...], str]:
+    """Violations if the log is behind its anchors, and what the anchors do not prove."""
+    if anchor_path is None:
+        return (), NO_ANCHOR
+    heads = [str(entry.get("hash")) for entry in chain.entries]
+    anchored = check_anchors(anchor_path, key, heads)
+    newest = anchored.newest or 0
+    note = (
+        f"log: checked against {anchored.count} signed anchor(s) up to line {newest} of "
+        f"{len(heads)}; lines after the newest anchor could still have been removed, and "
+        "anyone who holds the key and can rewrite the anchor file too can roll both back (R7)"
+    )
+    return anchored.problems, note
 
 
 def _in_scope(kind: type, evidence: str | None, policy: Policy, calls: tuple[Call, ...]) -> int:
@@ -88,8 +111,15 @@ def _input_gaps(policy: Policy, timeline: Timeline) -> Iterator[str]:
         )
 
 
-def check_log(log_path: Path, key: bytes, bundle_dir: Path, evidence_dir: Path) -> CheckReport:
-    """Re-check every executed tool call in the log; raises AuditCheckInputError if unreadable."""
+def check_log(
+    log_path: Path,
+    key: bytes,
+    bundle_dir: Path,
+    evidence_dir: Path,
+    anchor_path: Path | None = None,
+) -> CheckReport:
+    """Re-check every executed tool call in the log; raises AuditCheckInputError if unreadable.
+    With ``anchor_path``, a log behind its anchors is a ``log`` violation (nothing is judged)."""
     try:
         data = log_path.read_bytes()
     except OSError as exc:
@@ -98,18 +128,24 @@ def check_log(log_path: Path, key: bytes, bundle_dir: Path, evidence_dir: Path) 
         raise AuditCheckInputError("empty audit key")
     chain = verify_chain(data, key)
     if chain.problems:
-        return CheckReport(chain.problems, 0, ALWAYS_UNCHECKED, False)
+        return CheckReport(chain.problems, 0, (*ALWAYS_UNCHECKED, NO_ANCHOR), False)
+    behind, anchor_note = _anchor_note(chain, anchor_path, key)
+    if behind:
+        return CheckReport(behind, 0, (*ALWAYS_UNCHECKED, anchor_note), False)
     policy = load_policy(bundle_dir, evidence_dir)
     clauses = grant_clauses(policy)
     timeline = build_timeline(chain.entries, policy, lambda kind: clauses.get(kind, ()))
     found: list[Violation] = list(timeline.violations)
     for call in timeline.calls:
         found.extend(check_call(call, policy))
+    found.extend(approval_signature_violations(chain.entries, policy, clauses.get("approval", ())))
     violations = tuple(sorted(found, key=lambda v: (v.line, v.rule, v.detail)))
     unchecked = (
         *_rule_gaps(policy, timeline.calls),
         *_input_gaps(policy, timeline),
+        *lab_note(policy),
         *ALWAYS_UNCHECKED,
+        anchor_note,
     )
     return CheckReport(violations, len(timeline.calls), tuple(unchecked), not violations)
 
@@ -118,8 +154,11 @@ def render(report: CheckReport, log_path: Path) -> str:
     """A short human report."""
     head = "OK" if report.ok else f"VIOLATIONS: {len(report.violations)}"
     rows = [f"{head} — {report.checked} executed tool call(s) re-checked in {log_path}"]
-    rows.extend(f"  line {v.line:>4}  {v.rule:<9} {v.detail}" for v in report.violations)
+    rows.extend(
+        f"  line {v.line:>4}  {printable(v.rule):<9} {printable(v.detail)}"
+        for v in report.violations
+    )
     if report.unchecked:
         rows.append("Not provable from this log:")
-        rows.extend(f"  - {item}" for item in report.unchecked)
+        rows.extend(f"  - {printable(item)}" for item in report.unchecked)
     return "\n".join(rows)

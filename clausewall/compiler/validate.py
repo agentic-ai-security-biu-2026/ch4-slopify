@@ -12,6 +12,7 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict
 
 from clausewall.catalog import Catalog, Inventory, Tool
+from clausewall.claim_table import REPORT_ARGS
 from clausewall.compiler.ir import (
     AnyRule,
     ApprovalRule,
@@ -43,7 +44,10 @@ ProblemCode = Literal[
 # Which tools the gateway computes each evidence fact for (docs/CONTRACTS.md section 5).
 _EVIDENCE_APPLIES: dict[str, Callable[[str, Tool], bool]] = {
     "config_passed_safety_checks": lambda _name, tool: "config" in tool.args,
-    "claims_backed_by_receipts": lambda name, _tool: name == "post_status",
+    # post_status's text; a structured report's note (any tool with exactly its args)
+    "claims_backed_by_receipts": lambda name, tool: (
+        name == "post_status" or dict(tool.args) == dict(REPORT_ARGS)
+    ),
 }
 
 
@@ -193,10 +197,25 @@ def validate_rules(rules: Iterable[AnyRule]) -> list[Problem]:
             Problem(
                 code="conflicting_parameter",
                 slot="max_age",
-                message=f"approval_max_age_seconds is one bundle value, got {sorted(ages)}",
+                message="All approval rules in one runbook must use the same time window (found "
+                f"{durations(sorted(ages))}): the gateway keeps one approval window for the whole "
+                "bundle (approval_max_age_seconds). Write the same 'within the last <N> <unit>' "
+                "in every approval rule, or split the rules into separate runbooks",
             )
         )
     return problems
+
+
+def durations(seconds: list[int]) -> str:
+    """'30 and 60 minutes': the values in the largest unit that states every one exactly."""
+    unit, size = next(
+        (name, size)
+        for name, size in (("hours", 3600), ("minutes", 60), ("seconds", 1))
+        if all(value % size == 0 for value in seconds)
+    )
+    values = [str(value // size) for value in seconds]
+    joined = values[0] if len(values) == 1 else f"{', '.join(values[:-1])} and {values[-1]}"
+    return f"{joined} {unit}"
 
 
 # ---- A prohibition that overlaps another rule ----

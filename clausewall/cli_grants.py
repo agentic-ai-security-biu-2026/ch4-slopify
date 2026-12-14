@@ -8,15 +8,21 @@ as the gateway holds it (what a SQL call is evaluated as and why, first and in c
 environment and tier, who asked, args, which rules held it), and on a terminal asks before
 approving; `--yes` skips the question for scripts, but never over args that were cut for length:
 `--full` (also `clausewall pending <id> --full`) shows them whole. Everything the gateway sends
-back is printed with non-printable characters escaped. Exit 0 on success, else 1.
+back is printed with non-printable characters escaped. `approve` signs exactly the record it
+showed with the engineer's Ed25519 key (`--key`, else $CLAUSEWALL_SIGNING_KEY, else their lab
+key), at the gateway time the lookup named: the token alone approves nothing. Exit 0 on success,
+else 1.
 """
 
 import argparse
 import os
 import sys
 from collections.abc import Callable, Mapping
+from pathlib import Path
 
 from clausewall.gateway.upstream import UpstreamError, post_json
+from clausewall.printable import printable
+from clausewall.signing import SigningError, approver_key, sign_approval
 
 URL_ENV = "CLAUSEWALL_URL"
 TOKEN_ENV = "CLAUSEWALL_ENGINEER_TOKEN"
@@ -27,7 +33,7 @@ YES = frozenset({"y", "yes"})
 
 def _safe(value: object) -> str:
     """``value`` as text with control, format (bidi) and other non-printable characters escaped."""
-    return "".join(c if c.isprintable() else f"\\u{ord(c):04x}" for c in str(value))
+    return printable(value)
 
 
 def _listing(values: object) -> str:
@@ -48,8 +54,10 @@ def _evaluated(record: Mapping[str, object]) -> list[str]:
     evaluated = record.get("evaluated_as")
     if not evaluated:
         return []
+    because = record.get("evaluated_because")
+    reason = _safe(because) if because else "reason not given"
     return [
-        f"  EVALUATED AS {_safe(evaluated)}: {_safe(record.get('evaluated_because'))} "
+        f"  EVALUATED AS {_safe(evaluated)}: {reason} "
         f"(called as {_safe(record.get('tool'))}; the rules for {_safe(evaluated)} apply)"
     ]
 
@@ -199,12 +207,27 @@ def _approve(args: argparse.Namespace) -> int:
         if not _confirmed(args, records[0]):
             print("not approved", file=sys.stderr)
             return 1
-        target = {"request_id": args.request_id}
+        try:
+            signature = _signature(args, body, records[0])
+        except SigningError as exc:
+            print(f"ERROR {exc}; nothing approved", file=sys.stderr)
+            return 1
+        target = {"request_id": args.request_id, "signature": signature}
         allowed, line = _describe("approve", *gateway.post("/approvals", target))
         print(line, file=sys.stdout if allowed else sys.stderr)
         return 0 if allowed else 1
 
     return _run(args, action)
+
+
+def _signature(
+    args: argparse.Namespace, lookup: object, record: Mapping[str, object]
+) -> dict[str, str]:
+    """Sign exactly the record shown, as the engineer the gateway named, at its time."""
+    if not isinstance(lookup, Mapping) or not isinstance(lookup.get("viewer"), str):
+        raise SigningError("the gateway did not say who is approving")
+    key = approver_key(str(lookup["viewer"]), args.key)
+    return sign_approval(lookup, record, key)
 
 
 def _elevate(args: argparse.Namespace) -> int:
@@ -236,6 +259,11 @@ def add_grant_commands(commands: "argparse._SubParsersAction[argparse.ArgumentPa
         parser.add_argument(
             "--full", action="store_true", help="show the request's args whole, however long"
         )
+    approve.add_argument(
+        "--key",
+        type=Path,
+        help="your Ed25519 private key (PEM); default $CLAUSEWALL_SIGNING_KEY, else your lab key",
+    )
     elevate = commands.add_parser(
         "elevate",
         help=f"grant the agent a 15-minute elevation in its session; token from ${TOKEN_ENV}",

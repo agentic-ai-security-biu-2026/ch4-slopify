@@ -159,3 +159,12 @@ def test_the_full_record_shows_the_whole_args_and_says_nothing_is_cut() -> None:
         "drop_database",
         "DELETE with no WHERE",
     )
+
+
+def test_the_whole_args_are_kept_apart_only_when_cut() -> None:
+    short = held_call(AGENT, "delete_environment", PROD, {"env": "prod-checkout"}, TIERS, HOLD, NOW)
+    assert (short.args_truncated, short.args_full) == (False, "")
+    assert held_record("r1", Pending(short), full=True)["args"] == short.args
+    long_sql = {"env": "prod-checkout", "sql": "SELECT 1 " + "x" * 3000}
+    cut = held_call(AGENT, "db_query", PROD, long_sql, TIERS, HOLD, NOW)
+    assert cut.args_truncated and json.loads(cut.args_full) == long_sql

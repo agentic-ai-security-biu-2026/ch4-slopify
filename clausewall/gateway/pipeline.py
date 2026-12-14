@@ -25,6 +25,7 @@ from clausewall.gateway.audit import (
 )
 from clausewall.gateway.config import TokenDigests, token_digest
 from clausewall.gateway.engine import Decision
+from clausewall.gateway.report_form import ReceiptStore
 from clausewall.gateway.state import StateStore
 from clausewall.gateway.upstream import Backend, Preflight
 
@@ -55,6 +56,8 @@ class Deps:
     demo_clock_token: bytes | None  # None: no demo clock, POST /demo/clock does not exist
     clock: Callable[[], datetime]  # the real clock
     tiers: Mapping[str, str] = field(default_factory=dict)  # env id -> tier, for held requests
+    # get_health receipts a structured report may cite (section 5.1); a restart forgets them
+    receipts: ReceiptStore = field(default_factory=ReceiptStore)
 
 
 @dataclass(frozen=True)
@@ -87,6 +90,10 @@ class Draft:
     request_id: str | None = None
     evaluated_as: str | None = None  # set only when Cedar evaluated another tool (SQL, §6.1)
     evaluated_because: str | None = None  # the SQL keyword(s) that decided ``evaluated_as``
+    # a tool name not in the catalog is never logged (it is the caller's text): its hash and
+    # length are, and ``tool`` stays None
+    tool_sha256: str | None = None
+    tool_length: int | None = None
 
 
 class DeniedError(Exception):
@@ -211,6 +218,8 @@ def write_decision(
             unbacked_claims=unbacked,
             evaluated_as=draft.evaluated_as,
             evaluated_because=draft.evaluated_because,
+            tool_sha256=draft.tool_sha256,
+            tool_length=draft.tool_length,
         )
     )
 

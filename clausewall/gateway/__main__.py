@@ -4,7 +4,7 @@ import os
 import sys
 
 from clausewall.gateway.app import open_gateway
-from clausewall.gateway.audit import AuditError
+from clausewall.gateway.audit import AuditError, AuditLog
 from clausewall.gateway.config import ConfigError, load_config
 from clausewall.gateway.server import make_server
 
@@ -25,6 +25,11 @@ def main() -> int:
         pass
     finally:
         server.server_close()
+        try:
+            if isinstance(deps.audit, AuditLog):
+                deps.audit.checkpoint()
+        except AuditError as exc:
+            print(f"final audit anchor failed: {exc}", file=sys.stderr)
     return 0
 
 

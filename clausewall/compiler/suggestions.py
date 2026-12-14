@@ -24,7 +24,7 @@ def action_phrase(action: str, lexicon: Lexicon) -> str:
     return action if action[:1].isupper() else f"call {action}"
 
 
-def _listed(items: Sequence[str]) -> str:
+def listed(items: Sequence[str]) -> str:
     return items[0] if len(items) == 1 else f"{', '.join(items[:-1])} or {items[-1]}"
 
 
@@ -46,9 +46,9 @@ def prohibition_sentence(
     if principal not in _WHO or not isinstance(actions, list | tuple) or not actions:
         return None
     names = [str(a) for a in actions]
-    what = _listed([action_phrase(a, lexicon) for a in names])
+    what = listed([action_phrase(a, lexicon) for a in names])
     if isinstance(resource, Mapping) and resource.get("tiers"):
-        where = f" on {_listed([str(t) for t in resource['tiers']])}"
+        where = f" on {listed([str(t) for t in resource['tiers']])}"
     elif resource == "any":
         where = " on any environment" if _targets_environment(names, catalog) else ""
     else:

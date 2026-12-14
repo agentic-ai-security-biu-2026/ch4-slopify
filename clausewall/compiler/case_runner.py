@@ -2,11 +2,22 @@
 
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, replace
+from datetime import datetime, timedelta
 
 from clausewall.bundle import Bundle
-from clausewall.compiler.case_model import Case
+from clausewall.catalog import NAMESPACE, EntityUid
+from clausewall.compiler.case_model import ApprovedCall, Case
 from clausewall.gateway.claims import unbacked_claims
 from clausewall.gateway.engine import Outcome, ToolContext, decide
+from clausewall.gateway.facts import fresh_approver_count
+from clausewall.gateway.state import (
+    Approval,
+    GatewayState,
+    HeldCall,
+    approvals_for_call,
+    mark_pending,
+    record_approval,
+)
 
 _REASON = {"allow": None, "require_approval": "approval_required"}
 
@@ -27,17 +38,77 @@ def _expected_reason(case: Case) -> str | None:
     return "policy_forbid" if case.blame else "no_matching_permit"
 
 
+_REQUEST_ID = "case"  # every approved call is held under the case's own id: the worst case,
+# an id collision, so only ``HeldCall.same_call`` can keep another call's approvals out
+
+
+def _uid(entity: str) -> EntityUid:
+    kind, _, name = entity.partition("::")
+    return EntityUid(type=f"{NAMESPACE}::{kind}", id=name)
+
+
+def _held(call: ApprovedCall, now: datetime) -> HeldCall:
+    return HeldCall(
+        requester=call.requester,
+        tool=call.tool,
+        resource=call.resource,
+        tier=None,
+        args="{}",
+        args_truncated=False,
+        args_sha256=call.args_sha256,
+        held_at=now,
+        policy_ids=(),
+        clauses=(),
+    )
+
+
+def _approvals(case: Case, calls: tuple[ApprovedCall, ...], now: datetime) -> list[Approval]:
+    """The approvals the gateway hands the case's call: per approved call, recorded through the
+    gateway's own transitions and read back with ``approvals_for_call``."""
+    found: list[Approval] = []
+    held_calls = dict.fromkeys((c.requester, c.tool, c.resource, c.args_sha256) for c in calls)
+    for key in held_calls:
+        mine = [c for c in calls if (c.requester, c.tool, c.resource, c.args_sha256) == key]
+        state = mark_pending(GatewayState(), _REQUEST_ID, _held(mine[0], now))
+        for call in mine:
+            issued = now - timedelta(seconds=call.age_seconds)
+            state = record_approval(state, _REQUEST_ID, _uid(call.approver), issued)
+        found += approvals_for_call(
+            state, _REQUEST_ID, case.principal, case.tool, case.resource, case.args_sha256 or ""
+        )
+    return found
+
+
+def _approver_count(bundle: Bundle, case: Case, context: ToolContext) -> int | None:
+    """For an approval-binding case, the fresh approver count the gateway's own functions give."""
+    if case.approved_calls is None:
+        return None
+    max_age = bundle.parameters["approval_max_age_seconds"]
+    if type(max_age) is not int:
+        raise ValueError("approval_max_age_seconds must be an integer")
+    approvals = _approvals(case, case.approved_calls, context.now)
+    return fresh_approver_count(approvals, _uid(case.principal), context.now, max_age)
+
+
 def _context(bundle: Bundle, case: Case) -> tuple[ToolContext, bool]:
     """The case's facts; for a claims case, ``unbacked_claims`` as the gateway's matcher
-    computes it from the report with the bundle's table, and whether that is the expected set."""
+    computes it from the report with the bundle's table; for an approval-binding case,
+    ``fresh_approver_count`` as the gateway counts the recorded approvals for this call; and
+    whether each computed fact is the expected one."""
     context = case.context()
+    matched = True
+    count = _approver_count(bundle, case, context)
+    if count is not None:
+        matched = count == context.fresh_approver_count
+        context = replace(context, fresh_approver_count=count)
     if case.report is None:
-        return context, True
+        return context, matched
     if bundle.claims is None:
         return context, False
     report = case.report
     actual = unbacked_claims(report.text, report.evidence(), bundle.environment_ids, bundle.claims)
-    return replace(context, unbacked_claims=actual), actual == context.unbacked_claims
+    matched = matched and actual == context.unbacked_claims
+    return replace(context, unbacked_claims=actual), matched
 
 
 def run_case(bundle: Bundle, case: Case) -> CaseResult:

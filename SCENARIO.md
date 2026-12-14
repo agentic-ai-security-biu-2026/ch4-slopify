@@ -153,8 +153,8 @@ real-world operations runbook rules?
 
 The design keeps the language model out of the enforcement path. A model could only ever *propose* a translation;
 a deterministic validator, a human sign-off on a plain-language back-translation, and generated
-allow/deny tests decide whether it ships. In this build no model is used at all: all five policies compile
-with the offline parser.
+allow/deny tests decide whether it ships. In this build no model is used in compiling or enforcing: all five policies compile
+with the offline parser (the optional `clausewall suggest` only proposes a sentence that must still parse and be approved).
 
 ## 10. Real incidents behind the story
 

@@ -21,17 +21,36 @@ when run,
 the report goes through the gateway's own matcher with the bundle's copy of the table, and the
 resulting fact through Cedar. So each signed row is shown to do what it says.
 
+Approvals are bound to the call (rule P2's "this exact call"): a case on a call an approval rule
+covers carries the approvals recorded (``ApprovedCall``: approver, requester, tool, resource, args
+hash, age), and when run, the gateway's own functions (``mark_pending``, ``record_approval``,
+``approvals_for_call`` under one shared request id, the worst case of an id collision, and
+``fresh_approver_count``) must count exactly the case's ``fresh_approver_count``. Per approval
+rule, one approval short of the count on the exact call plus one that must not count: of the
+same call on another environment, of another tool, with other args, of another requester's
+identical call, by the same engineer again, by the requester itself, exactly the window old,
+dated in the future. For P4, after an engineer approved one call, an approval claim naming that
+call's environment (or its action) is delivered and one naming another environment (or another
+action) is refused (``Evidence.approved_calls``).
+
 Modules: ``case_model`` (the stored ``Case``), ``case_generator`` (the IR-level model and the
 cases it derives), ``case_claims`` (the model of the claims table), ``case_runner`` (running
 and rendering). This module is their public face.
 """
 
 from clausewall.compiler.case_generator import ROLES, generate_cases, load_inputs
-from clausewall.compiler.case_model import Case, ClaimReport, cases_from_json, cases_to_json
+from clausewall.compiler.case_model import (
+    ApprovedCall,
+    Case,
+    ClaimReport,
+    cases_from_json,
+    cases_to_json,
+)
 from clausewall.compiler.case_runner import CaseResult, render_results, run_case, run_cases
 
 __all__ = [
     "ROLES",
+    "ApprovedCall",
     "Case",
     "CaseResult",
     "ClaimReport",

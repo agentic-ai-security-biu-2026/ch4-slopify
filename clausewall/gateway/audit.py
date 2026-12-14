@@ -12,13 +12,14 @@ import json
 import os
 import secrets
 import threading
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from types import MappingProxyType
 from typing import Literal, cast
 
 from clausewall.canonical import CanonicalJsonError, canonical_json, sha256_json
+from clausewall.gateway import anchor as anchors
 from clausewall.gateway.engine import Decision
 
 AuditLine = dict[str, object]
@@ -58,7 +59,11 @@ EXTRA_KEYS: Mapping[str, frozenset[str]] = MappingProxyType(
 # call evaluated as another tool names that tool (CONTRACTS.md 6.1). Absent everywhere else,
 # so every other line, and every log written before the key existed, is byte for byte unchanged.
 OPTIONAL_KEYS: Mapping[str, frozenset[str]] = MappingProxyType(
-    {"decision": frozenset({"unbacked_claims", "evaluated_as", "evaluated_because"})}
+    {
+        "decision": frozenset(
+            {"unbacked_claims", "evaluated_as", "evaluated_because", "tool_sha256", "tool_length"}
+        )
+    }
 )
 _SIGNED_OUT = frozenset({"hash", "sig"})
 
@@ -135,6 +140,8 @@ def decision_line(
     unbacked_claims: Sequence[Mapping[str, object]] = (),
     evaluated_as: str | None = None,
     evaluated_because: str | None = None,
+    tool_sha256: str | None = None,
+    tool_length: int | None = None,
 ) -> AuditLine:
     """Every POST, before any side effect. Pre-Cedar denies carry empty policy_ids/clauses.
     ``unbacked_claims`` (a P4 denial's claim ids and fixed texts) is added only when given;
@@ -144,6 +151,10 @@ def decision_line(
     evaluated: dict[str, str] = {} if evaluated_as is None else {"evaluated_as": evaluated_as}
     if evaluated_as is not None and evaluated_because is not None:
         evaluated["evaluated_because"] = evaluated_because
+    # a tool name outside the catalog: only its hash and length (``tool`` is None)
+    unknown: dict[str, object] = (
+        {} if tool_sha256 is None else {"tool_sha256": tool_sha256, "tool_length": tool_length}
+    )
     return _event(
         "decision",
         stamp,
@@ -161,6 +172,7 @@ def decision_line(
             "request_id": request_id,
             **unbacked,
             **evaluated,
+            **unknown,
         },
     )
 
@@ -367,9 +379,8 @@ def scan_log(path: Path, key: str) -> ChainScan:
 
     Not detectable from the file alone: removing the last N complete lines (or emptying the
     file) leaves a shorter chain that still verifies, and anyone holding the key can rewrite the
-    whole log. Detecting that needs an external anchor: record the latest (seq, hash) somewhere
-    the gateway host cannot rewrite (``clausewall audit verify`` prints the head for this) and
-    check that the anchored hash still appears in the log at that seq.
+    whole log. ``AuditLog`` therefore checkpoints its head to an anchor file (``anchor.py``) and
+    refuses to open a log behind it; ``clausewall audit verify --anchor`` checks a copy.
     """
     key_bytes = _key_bytes(key)
     try:
@@ -398,15 +409,42 @@ def _roll_back(path: Path, size: int) -> str | None:
     return None
 
 
+def is_commitment(line: Mapping[str, object]) -> bool:
+    """An allow decision (its side effect runs next) or a grant: anchored as soon as written."""
+    return line.get("event") == "grant" or (
+        line.get("event") == "decision" and line.get("decision") == "allow"
+    )
+
+
+@dataclass(frozen=True)
+class Anchoring:
+    """Where and when the writer checkpoints its head (``anchor.py``, residual R7).
+
+    ``path`` None: ``<log>.anchors`` beside the log. A checkpoint is written at open (when the
+    log has lines the newest anchor does not cover), after every line ``after`` selects, after
+    ``every`` lines without one, and by ``checkpoint()`` (at shutdown)."""
+
+    path: Path | None = None
+    every: int = 32
+    after: Callable[[Mapping[str, object]], bool] = is_commitment
+
+
+DEFAULT_ANCHORING = Anchoring()
+
+
 class AuditLog:
     """The single writer of one audit file. Thread-safe; every append is fsynced before return.
 
-    Opening verifies the whole existing chain and raises AuditError if anything is wrong. A
-    failed append is truncated away so the file and the in-memory tip stay identical; if even
-    that fails, the log refuses every later append (fail closed).
+    Opening verifies the whole existing chain and raises AuditError if anything is wrong,
+    including a log *behind its anchors* (shorter than, or different from, what an anchor
+    records: residual R7). A failed append is truncated away so the file and the in-memory tip
+    stay identical; if even that fails, or an anchor cannot be written, the log refuses every
+    later append (fail closed). ``anchoring=None`` turns checkpoints off.
     """
 
-    def __init__(self, path: Path, key: str) -> None:
+    def __init__(
+        self, path: Path, key: str, anchoring: Anchoring | None = DEFAULT_ANCHORING
+    ) -> None:
         self._path = path
         self._key = key
         self._lock = threading.Lock()
@@ -423,9 +461,81 @@ class AuditLog:
             raise AuditError(f"audit chain {path} does not verify ({shown})")
         size = sum(len(canonical_json(line)) + 1 for line in scan.lines)
         self._tip = _Tip(len(scan.lines), scan.head, size)
+        last_bundle = scan.lines[-1].get("bundle_sha256") if scan.lines else None
+        self._bundle = last_bundle if isinstance(last_bundle, str) else None
+        self._anchoring = anchoring
+        self._anchor_path = (
+            None if anchoring is None else anchoring.path or anchors.default_anchor_path(path)
+        )
+        self._anchored: anchors.Anchor | None = None
+        if self._anchor_path is not None:
+            self._anchored = self._check_anchors(scan)
+            if self._unanchored():
+                with self._lock:
+                    self._anchor()
+
+    @property
+    def anchor_path(self) -> Path | None:
+        return self._anchor_path
+
+    def latest_anchor(self) -> anchors.Anchor | None:
+        """The newest checkpoint written or verified, for an operator to record elsewhere."""
+        with self._lock:
+            return self._anchored
+
+    def checkpoint(self) -> anchors.Anchor | None:
+        """Anchor the current head now (at shutdown); None when anchoring is off."""
+        with self._lock:
+            if self._anchor_path is None:
+                return None
+            if self._failure is not None:
+                raise AuditError(f"audit log disabled after a failed write: {self._failure}")
+            if self._unanchored():
+                self._anchor()
+            return self._anchored
+
+    def _unanchored(self) -> bool:
+        """Lines on disk that no anchor covers yet."""
+        return self._tip.seq > (0 if self._anchored is None else self._anchored.line_count)
+
+    def _check_anchors(self, scan: ChainScan) -> anchors.Anchor | None:
+        assert self._anchor_path is not None
+        try:
+            found = anchors.read_anchors(self._anchor_path, _key_bytes(self._key), required=False)
+        except OSError as exc:
+            raise AuditError(f"cannot read audit anchors {self._anchor_path}: {exc}") from exc
+        heads = [str(line["hash"]) for line in scan.lines]
+        problems = (*found.problems, *anchors.behind(found.anchors, heads))
+        if problems:
+            shown = "; ".join(problems[:3])
+            raise AuditError(
+                f"audit log {self._path} is behind its anchors {self._anchor_path} ({shown})"
+            )
+        return found.newest
+
+    def _anchor(self) -> None:
+        """Write a checkpoint of the tip; on failure disable the log (lock held)."""
+        assert self._anchor_path is not None
+        tip = self._tip
+        made = anchors.Anchor(tip.seq, tip.head, anchors.now_text(), self._bundle)
+        try:
+            anchors.append_anchor(self._anchor_path, made, _key_bytes(self._key))
+        except OSError as exc:
+            self._failure = f"anchor write failed: {exc}"
+            raise AuditError(f"audit anchor write failed: {exc}; log disabled") from exc
+        self._anchored = made
+
+    def _due(self, line: AuditLine) -> bool:
+        anchoring = self._anchoring
+        if anchoring is None or self._anchor_path is None:
+            return False
+        done = 0 if self._anchored is None else self._anchored.line_count
+        return anchoring.after(line) or self._tip.seq - done >= max(anchoring.every, 1)
 
     def append(self, event: Mapping[str, object]) -> AuditLine:
-        """Assign seq and prev_hash, write one line durably and return it, or raise AuditError."""
+        """Assign seq and prev_hash, write one line durably and return it, or raise AuditError.
+        A line that is due an anchor is anchored before this returns (so before the side
+        effect of an allowed call)."""
         with self._lock:
             if self._failure is not None:
                 raise AuditError(f"audit log disabled after a failed write: {self._failure}")
@@ -434,6 +544,10 @@ class AuditLog:
             data = canonical_json(line) + b"\n"
             self._write(data, tip.size)
             self._tip = _Tip(tip.seq + 1, str(line["hash"]), tip.size + len(data))
+            bundle = line.get("bundle_sha256")
+            self._bundle = bundle if isinstance(bundle, str) else self._bundle
+            if self._due(line):
+                self._anchor()
             return line
 
     def _sealed(self, event: Mapping[str, object], tip: _Tip) -> AuditLine:

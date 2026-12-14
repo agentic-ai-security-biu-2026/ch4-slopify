@@ -12,7 +12,12 @@ import yaml
 
 from clausewall.bundle import MANIFEST, POLICIES, seal_bundle
 from clausewall.compiler.ambiguity import Refusal
-from clausewall.compiler.backtranslate import STALE, back_translate, signoff_problem
+from clausewall.compiler.backtranslate import (
+    STALE,
+    back_translate,
+    back_translation_parts,
+    signoff_problem,
+)
 from clausewall.compiler.build import compile_runbook, load_inputs
 from clausewall.compiler.clauses import ClauseError, split_clauses
 from clausewall.compiler.patterns import (
@@ -22,6 +27,7 @@ from clausewall.compiler.patterns import (
     parse_clause,
 )
 from clausewall.compiler.signoffs import load_signoffs
+from clausewall.compiler.statement import signed_statement, statement_sha256
 
 from .conftest import DEMO_BUNDLE, FREEZE, PROD, ROOT, StartRig, pin_of
 
@@ -140,26 +146,32 @@ def test_runbook__a_weakened_sentence_shows_in_its_back_translation(repo: Path) 
 # --- sign-offs and data files ----------------------------------------------------------------
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="Sign-offs are unauthenticated JSON: whoever can write policies/signoff.json can "
-    "approve a weakened clause in another engineer's name.",
-)
 def test_signoff__a_hand_written_signoff_is_refused(repo: Path) -> None:
+    """R1, closed for sign-offs: an insider who can write policies/signoff.json but holds no
+    engineer's private key weakens P2 and stores the weaker text, and even today's statement
+    hash, in carol's name. The old signature does not cover the new statement, so the build
+    refuses; writing any other signature fails against carol's pinned public key."""
     runbook = repo / RUNBOOK
     _edit(runbook, "two different engineers", "one engineer")
     _edit(runbook, "neither of whom is the requester", "other than the requester")
     inputs = load_inputs(repo, runbook, repo / "policies")
     clause = next(c for c in inputs.clauses if c.id == "P2")
-    rule = parse_clause(clause, inputs.catalog, inputs.inventory, inputs.calendars)
+    rule = parse_clause(
+        clause, inputs.catalog, inputs.inventory, inputs.calendars, lexicon=inputs.lexicon
+    )
+    assert not isinstance(rule, Refusal)
+    parts = back_translation_parts(rule, inputs.catalog, inputs.inventory, inputs.calendars)
     store_path = repo / "policies" / "signoff.json"
     store = json.loads(store_path.read_text(encoding="utf-8"))
-    store["P2"]["back_translation"] = back_translate(  # signed_by stays "carol"
-        rule,
-        inputs.catalog,
-        inputs.inventory,
-        inputs.calendars,  # type: ignore[arg-type]
-    )
+    store["P2"]["back_translation"] = parts.text  # signed_by stays "carol"
+    store["P2"]["statement_sha256"] = statement_sha256(signed_statement("P2", parts))
+    store_path.write_text(json.dumps(store), encoding="utf-8")
+    result = compile_runbook(repo, runbook, repo / "policies", repo / "out")
+    assert result.bundle_sha256 is None
+    assert [(r.rule.clause_id, r.problem) for r in result.unsigned] == [
+        ("P2", "signature invalid: the signature does not verify against carol's public key")
+    ]
+    store["P2"]["signature"]["value"] = store["P1"]["signature"]["value"]  # another of carol's
     store_path.write_text(json.dumps(store), encoding="utf-8")
     assert _compile(repo) is None
 

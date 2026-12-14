@@ -1,4 +1,14 @@
 Clause P2 (policies/slopify-runbook.md line 7, source sha256 7c88420a03359e255eb15967534c0b27cd6247cd6922931d63aec3c28d42eac5):
+Summary:
+  Who: anyone.
+  What: Destructive.
+  Where: production (prod-checkout, prod-payments).
+  When: always.
+  Unless: 2 different engineers approve this exact call, each approval less than 30 minutes old.
+  Outcome: held until approved.
+Assumed, not stated in the original clause: Who = anyone. The clause names no one, so the rule holds the calls of agents and engineers alike.
+Assumed, not stated in the original clause: the action words were read as Destructive, which today cover delete_environment, drop_database, recreate_environment; destructive SQL in db_write or db_query is evaluated as drop_database, so it is covered too.
+Detail (the gateway's exact reading, also signed):
 Who: anyone: agents (today: agent) and engineers (today: alice, bob, carol).
 What: group Destructive, which today covers these tools: delete_environment, drop_database, recreate_environment.
 Where: environments in tier production (today: prod-checkout, prod-payments).

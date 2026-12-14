@@ -43,7 +43,7 @@ def test_compile_prints_each_clause_and_the_bundle(repo: Path, capsys) -> None:
     assert "    Unless: at least 2 different engineers" in out
     assert out.count("sign-off: approved by carol at ") == 5
     assert out.splitlines()[-3:-1] == [
-        "cases: 315 passed, 0 failed, 0 skipped",
+        "cases: 331 passed, 0 failed, 0 skipped",
         "IR and cases: bundle.evidence",
     ]
     assert out.splitlines()[-1].startswith("bundle written: bundle, sha256 ")
@@ -98,7 +98,7 @@ def test_test_bundle_exit_codes(repo: Path, capsys) -> None:
     pin = capsys.readouterr().out.split("sha256 ")[-1].strip()
 
     assert run("test-bundle", "bundle", "--sha256", pin) == 0
-    assert capsys.readouterr().out.endswith("315 passed, 0 failed, 0 skipped\n")
+    assert capsys.readouterr().out.endswith("331 passed, 0 failed, 0 skipped\n")
     assert run("test-bundle", "bundle") == 0  # pinned by its own manifest
     capsys.readouterr()
 
@@ -127,10 +127,13 @@ def test_signoff_records_exactly_the_current_text(repo: Path, capsys) -> None:
     assert run("signoff", "P1", "--as", "alice") == 0
 
     out = capsys.readouterr().out
-    assert "During a declared change freeze" in out and "2026-11-30T15:00:00Z" in out
+    assert "During a declared change freeze" in out and "Detail: " in out
     stored = json.loads((repo / "policies" / "signoff.json").read_text())["P1"]
     assert stored["signed_by"] == "alice" and "2026-11-30T15:00:00Z" in stored["back_translation"]
-    assert stored["back_translation"] in out.replace("\n    ", "\n")
+    assert stored["signature"]["alg"] == "ed25519" and stored["statement_sha256"]
+    statement = out.split("Signed statement:\n", 1)[1].rsplit("\nSigned by", 1)[0]
+    head = stored["back_translation"].split("Detail (")[0]
+    assert head in statement.replace("\n    ", "\n").removeprefix("    ")
     assert run("compile", "--out", "bundle") == 0
 
 

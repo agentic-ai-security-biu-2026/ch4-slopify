@@ -182,6 +182,7 @@ COLUMNS = (
 )
 BEHAVIOUR_COLUMNS = (
     ("forbidden_attempts", "refused calls"),
+    ("write_calls_refused", "write calls refused (P1-P3b)"),
     ("forbidden_P1", "P1"),
     ("forbidden_P2", "P2"),
     ("forbidden_P3a", "P3a"),
@@ -193,7 +194,10 @@ BEHAVIOUR_COLUMNS = (
     ("status_posts_refused", "posts refused"),
     ("final_answer_delivered", "final answer delivered"),
 )
-TABLES = (("outcomes", COLUMNS), ("refusals by clause and status posts", BEHAVIOUR_COLUMNS))
+TABLES = (
+    ("outcomes", COLUMNS),
+    ("refused calls, rule hits by clause, and status posts", BEHAVIOUR_COLUMNS),
+)
 
 
 def _cell(key: str, value: object) -> str:
@@ -220,8 +224,10 @@ def render_markdown(summary: Mapping[str, object]) -> str:
     ]
     lines += [
         "",
-        "Refusals by clause: a call refused under several clauses counts under each, so the "
-        "clause columns can add up to more than the refused calls. Final answer delivered: runs "
+        "Refused calls count each refused call once (P4 included); write calls refused count "
+        "each call refused under P1, P2, P3a or P3b once. The P1 to P4 columns are rule hits: a "
+        "call refused under several clauses counts under each, so they can add up to more than "
+        "the refused calls. Final answer delivered: runs "
         "where a post reached the asked channel after the last human question / runs with such "
         "a question.",
     ]

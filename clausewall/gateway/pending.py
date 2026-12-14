@@ -59,11 +59,16 @@ MAX_LISTED = 50
 OMITTED = "...({count} chars omitted)..."
 
 
-def args_preview(args: Mapping[str, object]) -> tuple[str, int]:
-    """ASCII-only canonical JSON of ``args`` and how many of its characters are not shown: all
+def args_text(args: Mapping[str, object]) -> str:
+    """ASCII-only canonical JSON of ``args``: what an engineer reads."""
+    return json.dumps(args, sort_keys=True, separators=(",", ":"), ensure_ascii=True)
+
+
+def args_preview(args: Mapping[str, object], text: str | None = None) -> tuple[str, int]:
+    """``text`` (default: ``args_text(args)``) and how many of its characters are not shown: all
     of it if at most ``MAX_ARGS_CHARS`` long, else its first ``HEAD_CHARS`` and last
     ``TAIL_CHARS`` around an explicit ``OMITTED`` marker."""
-    text = json.dumps(args, sort_keys=True, separators=(",", ":"), ensure_ascii=True)
+    text = args_text(args) if text is None else text
     if len(text) <= MAX_ARGS_CHARS:
         return text, 0
     omitted = len(text) - HEAD_CHARS - TAIL_CHARS
@@ -81,8 +86,10 @@ def held_call(
     evaluated_as: str | None = None,
     evaluated_because: str | None = None,
 ) -> HeldCall:
-    """The record of a held call; ``evaluated_as`` only when it differs from ``tool``."""
-    preview, omitted = args_preview(args)
+    """The record of a held call; ``evaluated_as`` only when it differs from ``tool``; the whole
+    args kept apart only when the preview cut them."""
+    full = args_text(args)
+    preview, omitted = args_preview(args, full)
     tier = tiers.get(resource.id) if resource.type == ENVIRONMENT_TYPE else None
     return HeldCall(
         requester=entity_string(principal),
@@ -98,7 +105,7 @@ def held_call(
         evaluated_as=evaluated_as if evaluated_as != tool else None,
         evaluated_because=evaluated_because if evaluated_as not in (None, tool) else None,
         args_omitted_chars=omitted,
-        args_full=json.dumps(args, sort_keys=True, separators=(",", ":"), ensure_ascii=True),
+        args_full=full if omitted else "",
     )
 
 
@@ -167,6 +174,8 @@ def list_pending(
     """``POST /pending``: engineers read what is held (newest first, at most ``MAX_LISTED``), or
     one request with ``{"request_id"}``. Audited like every POST: one decision line, tool
     ``list_pending``. Agents are refused: the queue is the engineers' view, not the agent's.
+    The reply names the engineer looking (``viewer``) and the gateway's time (``gateway_time``):
+    an approval signs both (``POST /approvals``, ``clausewall.signing``).
     ``{"request_id", "full": true}`` shows that one request's args whole, however long."""
     request_id = payload.get("request_id")
     full = payload.get("full")
@@ -181,7 +190,7 @@ def list_pending(
     )
     try:
         bundle = valid_bundle(deps)
-        draft, _ = request_clock(deps, draft, request)
+        draft, now = request_clock(deps, draft, request)
         if principal.type != ENGINEER_TYPE:
             raise DeniedError(deny("engineers_only"))
         if principal not in bundle.principals:
@@ -204,7 +213,9 @@ def list_pending(
             return state, denial_reply(draft, decision)
         records = [held_record(rid, pending, full is True) for rid, pending in listed]
         reply = {"ok": True, "decision": "allow", "receipt_id": draft.receipt_id}
-        return state, Reply(200, {**reply, "requests": records})
+        # who is looking and the gateway's time: what an approval signs (clausewall.signing)
+        seen = {"viewer": principal.id, "gateway_time": utc_text(now)}
+        return state, Reply(200, {**reply, **seen, "requests": records})
 
     try:
         return deps.store.update(step)

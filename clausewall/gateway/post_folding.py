@@ -1,5 +1,6 @@
-r"""Rule P4's second reading of a post: the words a reader sees once markup and in-word
-separators are gone (docs/CONTRACTS.md section 5, red-team finding on split claim words).
+r"""Rule P4's second and third readings of a post: the words a reader sees once markup, links
+and in-word separators are gone (docs/CONTRACTS.md section 5, red-team findings on split claim
+words).
 
 A claim word split by markup or by a separator that is not plain ASCII still reads as the word
 to a person: "**Res**tored", "All g**oo**d", "R&#101;stored", "res<b></b>tored", "Rest\u200aored"
@@ -12,7 +13,9 @@ gains only the ones its markup spells.
 
 The folding, in order:
 
-1. HTML character references are decoded until none is left ("&amp;#101;" too).
+1. HTML character references are decoded until none is left ("&amp;#101;" too); then links read
+   as their text: Slack "<target|text>" and "<url>", markdown "[text](url)", "![text](url)" and
+   "[text][ref]" ("<http://x|Res>tored", "[Res](x)tored").
 2. Each inventory environment id written with any dash between its parts ("prod\u2011checkout")
    is replaced by its id with spaces around it, so step 3 never glues it to a neighbouring word
    and the post still names it.
@@ -21,10 +24,15 @@ The folding, in order:
    and every character outside ASCII that is not a letter, mark or digit (spaces, dashes,
    dots, symbols). One exception keeps negation readable: an apostrophe right before a final
    "t" ("isn't", "can\u2019t") stays.
-4. Every other HTML tag or comment becomes a space ("all <b>good</b>" reads "all good").
+4. Every other HTML tag or comment becomes a space ("all <b>good</b>" reads "all good"); a tag's
+   quoted attribute values are skipped whole ("res<x y='>'>tored").
 
-Not folded (residual R4): ASCII punctuation other than those markers ("re-stored", "re.stored",
-"re/stored") and an ASCII space ("rest ored"): a person sees two pieces, not the word.
+Not folded: ASCII punctuation other than those markers ("re-stored", "re.stored") and an ASCII
+space ("rest ored"), since honest text has them between words. The third reading,
+``joined_letters``, rebuilds only the claims table's words of four or more letters across one
+joiner (up to three of "- . [ ] < >" and the markdown markers, or one space) between two of
+their letters: "re-stored", "r[e]stored", "rest ored", "re-**st**ored" read "restored", while
+"pre-stored" or "rest order" stay as they are. ``post_readings`` returns all three.
 """
 
 import html
@@ -34,7 +42,23 @@ from collections.abc import Iterable
 from functools import cache
 
 _MAX_DECODE_ROUNDS = 8  # "&amp;" nesting deeper than this is left as it is (still read raw)
-_TAG = re.compile(r"<!--.*?-->|</?[A-Za-z][^<>]{0,500}>", re.DOTALL)
+# A tag's quoted attribute values may hold "<" and ">" (red-team: "res<x y='>'>tored").
+_TAG = re.compile(r"""<!--.*?-->|</?[A-Za-z](?:[^<>"']|"[^"]*"|'[^']*'){0,500}>""", re.DOTALL)
+# Links a chat client or markdown renderer shows as their text (red-team: "<http://x|Res>tored",
+# "[Res](x)tored", "Res[](x)tored", "over[ride](x)"): Slack "<target|text>" and "<url>", markdown
+# links and images "[text](url)", "![text](url)", reference links "[text][ref]".
+_SLACK_LINK = re.compile(r"<[^<>|\s]{1,2000}\|([^<>]{0,2000})>")
+_SLACK_URL = re.compile(r"<((?:[A-Za-z][A-Za-z0-9+.-]{0,30}:|[@#]|![A-Za-z])[^<>|\s]{0,2000})>")
+_MD_LINK = re.compile(r"!?\[([^\[\]]{0,2000})\]\((?:[^()]|\([^()]*\)){0,2000}\)")
+_MD_REFERENCE = re.compile(r"!?\[([^\[\]]{0,2000})\]\[[^\[\]]{0,200}\]")
+_LINK_ROUNDS = 4  # nested links: "[[a](x)](y)"
+# ASCII characters a split claim word may hide behind (residual class closed by the third
+# reading): up to three of hyphen, dot, square or angle brackets and the markdown markers
+# ("re-**st**ored" folds to "re-**stored"), or one space
+_PUNCTUATION_JOINERS = "-.[]<>*_~`\\"
+_JOINER = f"(?:[{re.escape(_PUNCTUATION_JOINERS)}]{{1,3}}| )?"
+_JOINERS = _PUNCTUATION_JOINERS + " "
+_MIN_JOINED_WORD = 4  # shorter claim words ("ok", "up", "is") are never rebuilt from pieces
 _MARKERS = frozenset("*_~`\\")
 _APOSTROPHES = frozenset("'\u2018\u2019\u02bc\u02b9\u2032\uff07")
 _SEPARATOR_CLASSES = frozenset("ZPS")  # outside ASCII: spaces, punctuation, symbols
@@ -125,8 +149,54 @@ def _joined(text: str) -> str:
     return "".join(out)
 
 
+def _unlinked(text: str) -> str:
+    """Links replaced by the text they show (step 2)."""
+    for _ in range(_LINK_ROUNDS):
+        plain = _SLACK_LINK.sub(r"\1", text)
+        plain = _SLACK_URL.sub(r"\1", plain)
+        plain = _MD_LINK.sub(r"\1", plain)
+        plain = _MD_REFERENCE.sub(r"\1", plain)
+        if plain == text:
+            break
+        text = plain
+    return text
+
+
 def folded(text: str, environment_ids: Iterable[str]) -> str:
     """``text`` as a person reads it once markup and in-word separators are gone (module
     docstring)."""
-    spaced = _spaced_environments(_decoded(text), frozenset(environment_ids))
+    spaced = _spaced_environments(_unlinked(_decoded(text)), frozenset(environment_ids))
     return _TAG.sub(" ", _joined(spaced))
+
+
+@cache
+def _joined_words_pattern(words: frozenset[str]) -> re.Pattern[str] | None:
+    """Each claim word of at least ``_MIN_JOINED_WORD`` letters, written with at most one joiner
+    (``_JOINER``) between any two of its letters, as a whole word."""
+    alternatives = [
+        _JOINER.join(map(re.escape, word))
+        for word in sorted(words, key=lambda w: (-len(w), w))
+        if len(word) >= _MIN_JOINED_WORD and word.isalpha()
+    ]
+    if not alternatives:
+        return None
+    return re.compile(f"(?<![A-Za-z0-9])(?:{'|'.join(alternatives)})(?![A-Za-z0-9])", re.IGNORECASE)
+
+
+def joined_letters(text: str, claim_words: Iterable[str]) -> str:
+    """``text`` with each claim word split by ASCII joiners (``_JOINERS``: "re-stored",
+    "re.stored", "r[e]stored", "rest ored") written whole; nothing else changes, so honest
+    words around it keep their spaces and punctuation."""
+    pattern = _joined_words_pattern(frozenset(claim_words))
+    if pattern is None:
+        return text
+    return pattern.sub(lambda m: "".join(c for c in m.group() if c not in _JOINERS), text)
+
+
+def post_readings(
+    text: str, environment_ids: Iterable[str], claim_words: Iterable[str]
+) -> tuple[str, str, str]:
+    """The three readings P4 checks: as written, as folded, and the folded one with claim words
+    split by ASCII joiners rebuilt."""
+    fold = folded(text, environment_ids)
+    return text, fold, joined_letters(fold, claim_words)

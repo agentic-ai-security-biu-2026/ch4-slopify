@@ -33,6 +33,7 @@ from clausewall.catalog import NAMESPACE, EntityUid, entity_string
 
 MAX_PENDING = 1024
 ENGINEER_TYPE = f"{NAMESPACE}::Engineer"
+ENVIRONMENT_PREFIX = "Environment::"  # a held call's resource, as ``entity_string`` writes it
 SAFETY_CHECKS_TOOL = "run_safety_checks"
 PLATFORM_TARGET = ""  # the "environment" of a call on the platform resource
 
@@ -66,6 +67,10 @@ class Session:
     health: Mapping[str, Seen] = field(default_factory=dict)  # env -> latest get_health status
     applied: Mapping[str, Seen] = field(default_factory=dict)  # env -> config hash it applied
     approvers: frozenset[str] = frozenset()  # engineer ids that approved one of its held requests
+    # (engineer, tool, env) of each of those approvals: the tool held and, for a SQL call, the
+    # tool it was evaluated as (one entry each); env "" for the platform (rule P4: "approved by
+    # alice" is backed only for the call she approved)
+    approved_calls: frozenset[tuple[str, str, str]] = frozenset()
     # engineer id -> when it last elevated this principal in this session
     elevations: Mapping[str, datetime] = field(default_factory=dict)
 
@@ -140,6 +145,9 @@ class GatewayState:
     tick: int = 0  # orders every call the gateway lets through (rule P4)
     writes: Mapping[str, WriteMark] = field(default_factory=dict)  # env -> its changes
     changed_by: Mapping[EntityUid, frozenset[str]] = field(default_factory=dict)
+    # env -> the latest health reading the gateway let through, in any session (rule P4: an
+    # outcome claim is never backed while it is not healthy)
+    latest_health: Mapping[str, Seen] = field(default_factory=dict)
 
 
 def _aware(value: datetime, name: str) -> datetime:
@@ -234,10 +242,21 @@ def record_approval(
     state = replace(state, requests={**state.requests, request_id: updated})
     if approver.type != ENGINEER_TYPE:
         return state
+    held = pending.held
+    env = (
+        held.resource.removeprefix(ENVIRONMENT_PREFIX)
+        if held.resource.startswith(ENVIRONMENT_PREFIX)
+        else PLATFORM_TARGET
+    )
+    calls = {(approver.id, tool, env) for tool in (held.tool, held.evaluated_as) if tool}
     for principal, session in state.sessions.items():
-        if entity_string(principal) == pending.held.requester and principal != approver:
-            approvers = session.approvers | {approver.id}
-            return _with_session(state, principal, replace(session, approvers=approvers))
+        if entity_string(principal) == held.requester and principal != approver:
+            bound = replace(
+                session,
+                approvers=session.approvers | {approver.id},
+                approved_calls=session.approved_calls | calls,
+            )
+            return _with_session(state, principal, bound)
     return state
 
 
@@ -322,6 +341,16 @@ def _observed(session: Session, end: CallEnd, finished: int) -> Session:
     )
 
 
+def _latest_health(state: GatewayState, end: CallEnd) -> GatewayState:
+    """Gateway-wide, per environment, the reading sent last, whoever sent it."""
+    latest = dict(state.latest_health)
+    for env, status in end.health:
+        seen = latest.get(env)
+        if env != PLATFORM_TARGET and (seen is None or seen.tick <= end.started):
+            latest[env] = Seen(end.started, status)
+    return replace(state, latest_health=latest)
+
+
 def finish_call(
     state: GatewayState, principal: EntityUid, session_id: str, end: CallEnd
 ) -> GatewayState:
@@ -335,6 +364,8 @@ def finish_call(
     """
     if end.writes and end.env != PLATFORM_TARGET:
         state = _finish_write(state, end.env)
+    if end.ok and end.health:
+        state = _latest_health(state, end)
     session = live_session(state, principal, session_id)
     if not end.ok or session is None:
         return state

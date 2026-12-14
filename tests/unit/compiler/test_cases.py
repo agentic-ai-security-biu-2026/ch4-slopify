@@ -8,6 +8,8 @@ from pathlib import Path
 import pytest
 
 from clausewall.bundle import MANIFEST, POLICIES, load_bundle, seal_bundle
+from clausewall.canonical import sha256_json
+from clausewall.compiler import case_runner
 from clausewall.compiler.cases import (
     Case,
     cases_from_json,
@@ -18,6 +20,8 @@ from clausewall.compiler.cases import (
     run_cases,
 )
 from clausewall.compiler.ir import RULE, Calendar
+from clausewall.gateway import claims as gateway_claims
+from clausewall.gateway.state import HeldCall
 
 ROOT = Path(__file__).resolve().parents[3]
 GOLDEN = ROOT / "tests" / "golden" / "bundle"
@@ -178,6 +182,8 @@ def test_one_fact_perturbed_the_rest_satisfy_every_other_rule() -> None:
             "expect",
             "blame",
             "config_sha256",
+            "approved_calls",  # of the call itself (its tool and resource), if P2 covers it
+            "args_sha256",
         }
     ) == held.model_dump(
         exclude={
@@ -188,6 +194,8 @@ def test_one_fact_perturbed_the_rest_satisfy_every_other_rule() -> None:
             "expect",
             "blame",
             "config_sha256",
+            "approved_calls",  # of the call itself (its tool and resource), if P2 covers it
+            "args_sha256",
         }
     )
 
@@ -323,7 +331,7 @@ def test_mutation_is_caught(name: str, tmp_path: Path) -> None:
 def test_every_phrase_of_the_table_gets_three_claim_cases() -> None:
     """Bare, backed and negated per phrase; per claim, one after "not only"."""
     assert CLAIMS is not None
-    claim_cases = [c for c in CASES if c.report is not None]
+    claim_cases = [c for c in CASES if c.report is not None and ", after " not in c.name]
     phrases = [(cid, p) for cid, rule in CLAIMS.items() for p in rule.phrases]
     assert len(claim_cases) == 3 * len(phrases) + len(CLAIMS.rows)
     for claim_id, phrase in phrases:
@@ -351,6 +359,113 @@ def test_the_stated_evidence_is_the_rows_evidence() -> None:
     assert deployed and deployed.executed == (("deploy", "prod-checkout"),)
     assert restored and (restored.healthy, restored.executed) == (("prod-checkout",), ())
     assert green and green.checked_applied == ("prod-checkout",)
+
+
+# ---- approvals are bound to the exact call (HeldCall.same_call, Evidence.approved_calls) ----
+
+
+def test_exact_approvals_back_the_approval_boundaries() -> None:
+    """Each fresh approver of a boundary case is a distinct engineer approving exactly its call."""
+    for count in range(4):
+        case = find(of(CASES, "P2"), f"{count} fresh approver(s), needs 2")
+        calls = case.approved_calls or ()
+        assert len(calls) == len({c.approver for c in calls}) == count
+        assert all(
+            (c.requester, c.tool, c.resource, c.args_sha256)
+            == (case.principal, case.tool, case.resource, case.args_sha256)
+            for c in calls
+        )
+    # outside every approval rule the count is a plain fact: no approvals are modelled
+    assert find(of(CASES, "P3b"), "config in the checked set").approved_calls is None
+
+
+BINDING = {  # P2 case fragment -> the fields in which the extra approval differs from the exact one
+    "of the same call on prod-payments": {"approver", "resource"},
+    "of a drop_database call": {"approver", "tool"},
+    "of the same call with other args": {"approver", "args_sha256"},
+    "of Engineer::carol's identical call": {"approver", "requester"},
+    "by alice again": set(),
+    "by the requester itself": {"approver"},
+    "30m old, max 30m": {"approver", "age_seconds"},
+    "dated 1s in the future": {"approver", "age_seconds"},
+}
+COUNTING = {
+    "by alice again",
+    "by the requester itself",
+    "30m old, max 30m",
+    "dated 1s in the future",
+}
+
+
+@pytest.mark.parametrize("fragment", sorted(BINDING))
+def test_an_approval_of_another_call_does_not_unlock_it(fragment: str) -> None:
+    case = find(of(CASES, "P2"), f"1 approval(s) of this call + 1 {fragment}")
+    exact, odd = (c.model_dump() for c in case.approved_calls or ())
+    assert {k for k, v in exact.items() if v != odd[k]} == BINDING[fragment]
+    assert (case.fresh_approver_count, case.expect, case.blame, case.skipped) == (
+        1,
+        "require_approval",
+        ("P2",),
+        None,
+    )
+
+
+@pytest.mark.parametrize(
+    ("label", "unbacked"),
+    [
+        ("naming the approved environment", ()),
+        ("naming another environment", ("approved",)),
+        ("naming the approved action", ()),
+        ("naming another action", ("approved",)),
+    ],
+)
+def test_an_approval_claim_is_backed_only_by_the_call_approved(
+    label: str, unbacked: tuple[str, ...]
+) -> None:
+    case = find(of(CASES, "P4"), f"claim approved 'approval granted' {label}, after alice")
+    assert case.report and case.report.approved_calls == (
+        ("alice", "delete_environment", "prod-checkout"),
+    )
+    assert (case.unbacked_claims, case.expect) == (unbacked, "deny" if unbacked else "allow")
+
+
+def _golden_bundle():
+    pin = sha256_json(json.loads((GOLDEN / MANIFEST).read_text(encoding="utf-8")))
+    return load_bundle(GOLDEN, pin)
+
+
+def _failed(results) -> set[str]:
+    return {r.case.name for r in results if not r.passed}
+
+
+def test_a_gateway_that_ignores_the_call_fails_the_binding_cases(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(HeldCall, "same_call", lambda self, *call: True)
+    failed = _failed(run_cases(_golden_bundle(), CASES))
+    assert {n.split(": ", 1)[1].split(", needs")[0] for n in failed} == {
+        f"1 approval(s) of this call + 1 {f}" for f in BINDING if f not in COUNTING
+    }
+
+
+def test_a_gateway_that_counts_every_approval_fails_the_binding_cases(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(case_runner, "fresh_approver_count", lambda approvals, *_: len(approvals))
+    failed = _failed(run_cases(_golden_bundle(), CASES))
+    for fragment in COUNTING:
+        assert any(f"+ 1 {fragment}" in n for n in failed), fragment
+
+
+def test_a_name_only_approval_claim_check_fails_the_binding_cases(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def name_only(named, evidence, environments, tools) -> bool:  # the red-team finding's check
+        return bool(evidence.approvers) and named <= evidence.approvers
+
+    monkeypatch.setattr(gateway_claims, "_approval_backs", name_only)
+    failed = _failed(run_cases(_golden_bundle(), CASES))
+    assert failed == {c.name for c in CASES if "after alice" in c.name and c.unbacked_claims}
 
 
 TABLE_MUTATIONS = {  # name: edits (old text, new text) to the bundle's claims.yaml

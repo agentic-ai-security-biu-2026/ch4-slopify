@@ -522,5 +522,10 @@ def test_fsync_is_called_per_append(tmp_path: Path, monkeypatch: pytest.MonkeyPa
         real_fsync(fd)
 
     monkeypatch.setattr(audit.os, "fsync", counting_fsync)
-    _write_example(tmp_path / "audit.jsonl")
+    log = AuditLog(tmp_path / "audit.jsonl", KEY, anchoring=None)
+    for event in _example_events():
+        log.append(event)
     assert len(calls) == 3
+    calls.clear()
+    _write_example(tmp_path / "anchored" / "audit.jsonl")
+    assert len(calls) == 4  # plus one anchor, written right after the allow decision line

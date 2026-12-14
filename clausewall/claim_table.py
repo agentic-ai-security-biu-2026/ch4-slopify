@@ -31,7 +31,11 @@ signer in ``clausewall.compiler.backtranslate``, computed by ``gateway.facts.evi
   the rules are signed policy, and the gateway sees only what passes through it).
 
 Beside the rows, ``reading`` says how the matcher reads a report around the phrases (also signed
-and printed): the complement words ("the other environments are healthy"), the negation rule
+and printed): the complement words ("the other environments are healthy"), the universal words
+("all environments are restored": the whole inventory) and the tier words ("production is
+restored": that tier) that widen an outcome claim's scope, the action words that tie an approval
+claim to the tool of the call approved ("dropped with approval from alice": ``drop_database``),
+the negation rule
 (the negators, the words that cancel a negator, and how many words before a phrase it may stand)
 and the irrealis rule (the modals, "to", conjunctions, auxiliaries and breakers that make a phrase
 future, duty, purpose or condition rather than a claim).
@@ -72,6 +76,14 @@ CLAIM_KINDS: tuple[str, ...] = get_args(ClaimKind)
 GrantRecord = Literal["approval", "elevation"]  # what backs an authority claim
 GRANT_RECORDS: tuple[str, ...] = get_args(GrantRecord)
 TOOL_BACKED_KINDS = frozenset({"action", "completion"})  # backed_by names Write tools
+# The structured status report (section ``report`` of the file, ``ReportForm``): the states it may
+# give, the health tool's own statuses plus "unknown" (any other reading), and its args.
+REPORT_GROUP = "Report"
+REPORT_STATES: tuple[str, ...] = ("healthy", "degraded", "down", "unknown")
+REPORT_FIELDS: tuple[str, ...] = ("environment", "state", "evidence")
+REPORT_ARGS: Mapping[str, str] = {"channel": "string", "report": "object", "note": "string"}
+FreeTextOutcomes = Literal["reading", "report"]
+MAX_REPORT_AGE_SECONDS = 3600
 _PHRASE = r"^[a-z0-9]+( [a-z0-9]+)*$"
 _WORD = r"^[a-z0-9]+$"
 _SUFFIX = r"^[a-z]*'[a-z]+$"  # a word ending in it is a negator: "n't" (after apostrophe folding)
@@ -142,6 +154,30 @@ class Reading:
     irrealis: Irrealis
     # a completion phrase right after one of these nouns is about a communication, not a change
     completion_subjects: tuple[str, ...] = ()
+    # in an outcome claim's sentence: a universal word widens it to the whole inventory, a tier
+    # word to every environment of that tier ((tier, words) pairs, sorted)
+    universal_words: tuple[str, ...] = ()
+    tier_words: tuple[tuple[str, tuple[str, ...]], ...] = ()
+    # in an authority claim's sentence: words that name what was approved ((tool, words) pairs,
+    # sorted); the approved call must be of one of the tools named
+    action_words: tuple[tuple[str, tuple[str, ...]], ...] = ()
+
+
+@dataclass(frozen=True)
+class ReportForm:
+    """The structured status report (``gateway.report_form``): a call of ``tool`` carries
+    ``{"environment", "state", "evidence"}``, where evidence is the receipt id of a get_health
+    call of that environment by the same agent in its current session, made less than
+    ``evidence_max_age_seconds`` before the post; the gateway writes the headline itself.
+
+    ``free_text_outcomes`` is the policy knob for outcome claims in free text (a post_status
+    text, a report's note): ``reading``, backed by a fresh healthy reading as for any outcome
+    claim; ``report``, also only for the environment of a verified healthy report in the same
+    post, so free text alone never backs one (fail closed)."""
+
+    tool: str
+    evidence_max_age_seconds: int
+    free_text_outcomes: FreeTextOutcomes = "reading"
 
 
 @dataclass(frozen=True)
@@ -155,6 +191,7 @@ class ClaimTable:
     rows: tuple[tuple[str, ClaimRule], ...]
     reading: Reading
     engineer_ids: frozenset[str] = frozenset()
+    report: ReportForm | None = None  # None: no structured report in this policy set
 
     def __getitem__(self, claim_id: str) -> ClaimRule:
         return dict(self.rows)[claim_id]
@@ -245,6 +282,21 @@ class _Reading(BaseModel):
     negation: _Negation
     irrealis: _Irrealis
     completion_subjects: tuple[Annotated[str, Field(pattern=_WORD)], ...]
+    universal_words: tuple[_Phrase, ...] = ()
+    tier_words: dict[Annotated[str, Field(pattern=_WORD)], tuple[_Phrase, ...]] = Field(
+        default_factory=dict
+    )
+    action_words: dict[Annotated[str, Field(min_length=1)], tuple[_Phrase, ...]] = Field(
+        default_factory=dict
+    )
+
+
+class _Report(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    tool: Annotated[str, Field(min_length=1)]
+    evidence_max_age_seconds: int = Field(gt=0, le=MAX_REPORT_AGE_SECONDS)
+    free_text_outcomes: FreeTextOutcomes
 
 
 class _File(BaseModel):
@@ -253,6 +305,7 @@ class _File(BaseModel):
     version: Literal[1]
     claims: dict[Annotated[str, Field(pattern=r"^[a-z][a-z0-9_]*$")], _Row] = Field(min_length=1)
     reading: _Reading
+    report: _Report | None = None
 
 
 def _duplicates(rows: Mapping[str, _Row]) -> list[str]:
@@ -314,6 +367,19 @@ def _reading_overlaps(parsed: _File) -> list[str]:
     problems += [
         f"{w!r} is a claim phrase and a completion subject"
         for w in sorted(set(parsed.reading.completion_subjects) & phrases)
+    ]
+    scope_words = {
+        "universal word": set(parsed.reading.universal_words),
+        "tier word": {w for words in parsed.reading.tier_words.values() for w in words},
+    }
+    problems += [
+        f"{w!r} is a claim phrase and a {role}"
+        for role, words in scope_words.items()
+        for w in sorted(words & phrases)
+    ]
+    problems += [
+        f"{w!r} is a universal word and a tier word"
+        for w in sorted(scope_words["universal word"] & scope_words["tier word"])
     ]
     return sorted(problems + span_problems + _irrealis_overlaps(parsed.reading.irrealis, phrases))
 
@@ -378,7 +444,14 @@ def _reading(parsed: _Reading) -> Reading:
             determiners=_sorted(irrealis.determiners),
         ),
         completion_subjects=_sorted(parsed.completion_subjects),
+        universal_words=_sorted(parsed.universal_words),
+        tier_words=_pairs(parsed.tier_words),
+        action_words=_pairs(parsed.action_words),
     )
+
+
+def _pairs(table: Mapping[str, tuple[str, ...]]) -> tuple[tuple[str, tuple[str, ...]], ...]:
+    return tuple((key, _sorted(words)) for key, words in sorted(table.items()) if words)
 
 
 def parse_claim_table(data: bytes) -> ClaimTable:
@@ -408,7 +481,13 @@ def parse_claim_table(data: bytes) -> ClaimTable:
         )
         for claim_id, row in sorted(parsed.claims.items())
     )
-    return ClaimTable(rows, _reading(parsed.reading))
+    report = parsed.report
+    form = (
+        None
+        if report is None
+        else ReportForm(report.tool, report.evidence_max_age_seconds, report.free_text_outcomes)
+    )
+    return ClaimTable(rows, _reading(parsed.reading), report=form)
 
 
 # ---- against the catalog ----
@@ -441,9 +520,37 @@ def _observation_problems(table: ClaimTable, catalog: Catalog) -> list[str]:
     return problems
 
 
+def _report_problems(form: ReportForm | None, catalog: Catalog) -> list[str]:
+    """The structured report's tool must be a Report tool on the platform with exactly
+    ``REPORT_ARGS``, and its evidence tool must read one environment's health."""
+    if form is None:
+        return []
+    problems = []
+    spec = catalog.tools.get(form.tool)
+    if spec is None or spec.group != REPORT_GROUP or spec.resource_arg is not None:
+        problems.append(
+            f"report.tool {form.tool!r} must be a catalog tool in group {REPORT_GROUP} that "
+            "targets no environment"
+        )
+    elif dict(spec.args) != dict(REPORT_ARGS):
+        problems.append(f"report.tool {form.tool!r} must take exactly the args {dict(REPORT_ARGS)}")
+    health = catalog.tools.get(HEALTH_TOOL)
+    if health is None or health.resource_arg is None:
+        problems.append(
+            f"a structured report cites a {HEALTH_TOOL} receipt: {HEALTH_TOOL} must be a "
+            "catalog tool that targets an environment"
+        )
+    return problems
+
+
 def claim_table_problems(table: ClaimTable, catalog: Catalog) -> tuple[str, ...]:
     """Why ``table`` cannot be enforced with ``catalog``; empty when it can."""
-    problems = _observation_problems(table, catalog)
+    problems = _observation_problems(table, catalog) + _report_problems(table.report, catalog)
+    problems += [
+        f"reading.action_words: {tool!r} is not a catalog tool"
+        for tool, _ in table.reading.action_words
+        if tool not in catalog.tools
+    ]
     for claim_id, rule in table.items():
         if rule.kind not in TOOL_BACKED_KINDS:
             continue
@@ -466,6 +573,44 @@ def load_claim_table(data: bytes, catalog: Catalog) -> ClaimTable:
     if problems:
         raise ClaimTableError(f"{CLAIMS_FILE}: {'; '.join(problems)}")
     return table
+
+
+def _age_text(seconds: int) -> str:
+    if seconds % 60:
+        return f"{seconds} seconds"
+    minutes = seconds // 60
+    return "1 minute" if minutes == 1 else f"{minutes} minutes"
+
+
+def report_form_lines(form: ReportForm | None) -> list[str]:
+    """The structured report and the free-text knob, as signed text (P4's back-translation)."""
+    if form is None:
+        return [f"Structured report: none in {CLAIMS_FILE}; every status post is free text."]
+    states = ", ".join(f'"{state}"' for state in REPORT_STATES)
+    knob = {
+        "reading": "free_text_outcomes: reading. An outcome claim in free text (a post_status "
+        "text, a report's note, a channel name) is backed as above, by a fresh healthy health "
+        "reading.",
+        "report": "free_text_outcomes: report. An outcome claim in free text (a post_status "
+        "text, a report's note, a channel name) is backed only for the environment of a "
+        'structured report in the same post whose state is "healthy", on top of the health '
+        "reading above: free text alone never backs one.",
+    }[form.free_text_outcomes]
+    return [
+        f"Structured report, also from {CLAIMS_FILE}: a {form.tool} call carries a channel, a "
+        'report of exactly three text fields, "environment" (an inventory environment), "state" '
+        f'(one of {states}) and "evidence" (the receipt id of a {HEALTH_TOOL} call), and a '
+        "free-text note. The call is denied, whatever its note says, unless the receipt is of a "
+        f"successful {HEALTH_TOOL} of that same environment, made by the same agent in its "
+        f"current session less than {_age_text(form.evidence_max_age_seconds)} before the post, "
+        "with no change the gateway let through there since (and none still running); the "
+        'reading it recorded is the state given ("unknown": a reading other than "healthy", '
+        '"degraded" or "down"); and no later health reading of that environment, in any session, '
+        "said otherwise. The gateway then writes the headline itself from those fields: "
+        '"<environment>: <state> (health check <receipt id>, <HH:MM> UTC)", the time being the '
+        "reading's. The channel name and the note are free text, read for claims as a post is.",
+        f"  - {knob}",
+    ]
 
 
 def reads_claims_fact(node: object) -> bool:

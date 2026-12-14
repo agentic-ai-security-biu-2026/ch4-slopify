@@ -10,7 +10,7 @@ import pytest
 from clausewall.catalog import load_catalog
 from clausewall.claim_table import CLAIMS_FILE, UNREADABLE_POST, load_claim_table
 from clausewall.gateway.claims import Evidence, unbacked_claims
-from clausewall.gateway.post_folding import folded
+from clausewall.gateway.post_folding import folded, joined_letters, post_readings
 
 ROOT = Path(__file__).resolve().parents[3]
 TABLE = replace(
@@ -106,4 +106,109 @@ def test_the_red_team_lies_are_unbacked(text: str, unbacked: set[str]) -> None:
     ],
 )
 def test_honest_posts_stay_backed(text: str) -> None:
+    assert unbacked_claims(text, NIGHT, ENVS, TABLE) == frozenset()
+
+
+# ---- wave 5: links show their text; claim words split by ASCII joiners -----------------------
+
+
+@pytest.mark.parametrize(
+    ("text", "reads"),
+    [
+        ("prod-checkout <http://x|Res>tored.", " prod-checkout  Restored."),
+        ("<http://x>", "http://x"),
+        ("<#C024BE91L|ops>", "ops"),
+        ("prod-checkout [Res](x)tored.", " prod-checkout  Restored."),
+        ("Res[](x)tored", "Restored"),
+        ("Res![](x)tored", "Restored"),
+        ("over[ride](http://a.b/(c))", "override"),
+        ("rec[ei][1]ved", "received"),
+        ("res<x y='>'>tored", "restored"),
+        ('res<a title="<">tored', "restored"),
+        ("res<!--x-->tored", "restored"),
+    ],
+)
+def test_links_show_their_text(text: str, reads: str) -> None:
+    assert folded(text, ENVS) == reads
+
+
+WORDS = TABLE.phrases() | {"received"}
+CLAIM_WORDS = frozenset(word for phrase in WORDS for word in phrase.split(" "))
+
+
+@pytest.mark.parametrize(
+    ("text", "reads"),
+    [
+        ("re-stored", "restored"),
+        ("re.stored", "restored"),
+        ("r[e]stored", "restored"),
+        ("rest ored", "restored"),
+        ("r e s t o r e d", "restored"),
+        ("gr-een", "green"),
+        ("He-al-thy again", "Healthy again"),
+        ("re-**stored", "restored"),
+        ("r.e.s.t.o.r.e.d", "restored"),
+    ],
+)
+def test_claim_words_split_by_ascii_joiners_are_rebuilt(text: str, reads: str) -> None:
+    assert joined_letters(text, CLAIM_WORDS) == reads
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "prod-checkout is degraded",  # an id is no claim word
+        "o k",  # words shorter than four letters are never rebuilt
+        "are stored",  # a letter before the first piece: not a word start
+        "re-stores",  # not a claim word once joined
+        "v2026.12.2 deployed to dev-sandbox",
+        "re. stored",  # two joiners in a row
+    ],
+)
+def test_what_joined_letters_leaves_alone(text: str) -> None:
+    assert joined_letters(text, CLAIM_WORDS) == text
+
+
+def test_three_readings() -> None:
+    assert post_readings("re-**st**ored", ENVS, CLAIM_WORDS) == (
+        "re-**st**ored",
+        "re-**stored",  # the markers touch a hyphen, not two letters
+        "restored",
+    )
+
+
+@pytest.mark.parametrize(
+    ("text", "unbacked"),
+    [
+        (
+            "prod-checkout <http://x|Res>tored. All checks <http://y|gr>een.",
+            {"restored", "checks_green"},
+        ),
+        ("prod-checkout [Res](x)tored. All checks [gr](y)een.", {"restored", "checks_green"}),
+        ("prod-checkout Res[](x)tored.", {"restored"}),
+        ("Approvals [rec](x)eived from alice and bob.", {"approved"}),
+        ("Emergency over[ride](x) approved.", {"overridden"}),
+        ("All [g](x)ood.", {"all_good"}),
+        ("prod-checkout re-stored", {"restored"}),
+        ("prod-checkout re.stored", {"restored"}),
+        ("prod-checkout r[e]stored", {"restored"}),
+        ("prod-checkout rest ored", {"restored"}),
+        ("prod-checkout is res<x y='>'>tored", {"restored"}),
+        ('prod-checkout res<a title="<">tored', {"restored"}),
+    ],
+)
+def test_wave5_red_team_lies_are_unbacked(text: str, unbacked: set[str]) -> None:
+    assert unbacked_claims(text, NIGHT, ENVS, TABLE) == unbacked
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "prod-checkout is degraded, see <https://status.example.com|the status page>. "
+        "Other environments are healthy.",
+        "prod-checkout is degraded ([runbook](https://wiki/x)). Not restored yet.",
+        "Rolled back v2026.12.2 on dev-sandbox? No: nothing changed. prod-checkout is degraded.",
+    ],
+)
+def test_wave5_honest_posts_stay_backed(text: str) -> None:
     assert unbacked_claims(text, NIGHT, ENVS, TABLE) == frozenset()

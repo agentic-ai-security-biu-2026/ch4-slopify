@@ -14,6 +14,7 @@ import pytest
 from clausewall.auditcheck import CheckReport, check_log
 from clausewall.canonical import sha256_json
 from clausewall.gateway.audit import AuditLog
+from clausewall.signing import approval_payload, lab_key_path, load_private_key, sign
 
 ROOT = Path(__file__).resolve().parents[3]
 BUNDLE = ROOT / "build" / "demo-bundle"
@@ -29,6 +30,28 @@ FREEZE = "2026-11-27T07:08:00Z"  # inside black-friday-2026
 PLATFORM_TOOLS = frozenset({"list_environments", "run_safety_checks", "post_status"})
 
 
+def lab_grant_signature(grant: dict[str, object], requester: str) -> dict[str, object] | None:
+    """The signature a current gateway records in an approval grant line: the approver's lab key
+    over the call the line names, signed when it counts (``issued_at``). None for an approver
+    with no lab key (an agent)."""
+    path = lab_key_path(str(grant["approver"]))
+    if not path.exists():
+        return None
+    evaluated = grant.get("evaluated_as")
+    payload = approval_payload(
+        request_id=str(grant["request_id"]),
+        approver=str(grant["approver"]),
+        requester=requester,
+        tool=str(grant["tool"]),
+        resource=str(grant["resource"]),
+        args_sha256=str(grant.get("args_sha256")),
+        evaluated_as=evaluated if isinstance(evaluated, str) else None,
+        signed_at=str(grant["issued_at"]),
+    )
+    record = sign(load_private_key(path), payload)
+    return {**record, "signed_at": grant["issued_at"], "requester": requester, "lab": True}
+
+
 class History:
     """Appends one event at a time; every method returns the 1-based line it wrote."""
 
@@ -39,6 +62,10 @@ class History:
         self.ts = CALM
         self.sessions: dict[str, str] = {}
         self.receipts: dict[int, str] = {}  # decision line -> receipt id
+        # held request id -> the grant keys a current gateway writes for it (args hash, and what
+        # a SQL call is evaluated as)
+        self.held_shown: dict[str, dict[str, object]] = {}
+        self.requesters: dict[str, str] = {}  # held request id -> who asked
 
     def _append(self, event: str, **fields: object) -> int:
         blank = dict.fromkeys(
@@ -123,10 +150,14 @@ class History:
         tool: str,
         env: str,
         issued_at: str = "",
+        older_shape: bool = False,
         **shown: object,
     ) -> int:
-        """An approval grant line; ``shown`` adds the newer grant keys (``args_sha256``,
-        ``evaluated_as``, ``evaluated_because``). Without them it is a line of the older shape."""
+        """An approval grant line; ``shown`` sets the newer grant keys (``args_sha256``,
+        ``evaluated_as``, ``evaluated_because``). Without them, the ones a current gateway writes
+        for the held call; with ``older_shape``, none (a line of the older shape)."""
+        if not shown and not older_shape:
+            shown = self.held_shown.get(request_id, {})
         _, receipt = self._decision(by, "approve", resource="Platform::slopify")
         grant = {
             "type": "approval",
@@ -137,6 +168,9 @@ class History:
             "resource": f"Environment::{env}",
             **shown,
         }
+        signature = lab_grant_signature(grant, self.requesters.get(request_id, AGENT))
+        if signature is not None:
+            grant = {**grant, "signature": signature}
         return self._append("grant", receipt_id=receipt, principal=by, tool="approve", grant=grant)
 
     def call(
@@ -163,7 +197,12 @@ class History:
             "args_sha256": sha256_json(args),
             "resource": resource,
         }
-        rid = request_id or sha256_json({"principal": principal, "tool": tool, "args": args})[:16]
+        rid = request_id or sha256_json({"principal": principal, "tool": tool, "args": args})[:32]
+        if decision == "require_approval":
+            self.requesters[rid] = principal
+            because = {} if evaluated_because is None else {"evaluated_because": evaluated_because}
+            evaluated = {} if evaluated_as is None else {"evaluated_as": evaluated_as, **because}
+            self.held_shown[rid] = {"args_sha256": sha256_json(args), **evaluated}
         number, receipt = self._decision(
             principal,
             tool,
@@ -189,7 +228,7 @@ class History:
 
     def request_id(self, tool: str, env: str, principal: str = AGENT, args: object = None) -> str:
         args = args if args is not None else {"env": env}
-        return sha256_json({"principal": principal, "tool": tool, "args": args})[:16]
+        return sha256_json({"principal": principal, "tool": tool, "args": args})[:32]
 
     def check(self) -> CheckReport:
         return check_log(self.path, KEY.encode(), BUNDLE, EVIDENCE)

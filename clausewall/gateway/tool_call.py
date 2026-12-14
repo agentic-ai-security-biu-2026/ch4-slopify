@@ -4,6 +4,7 @@ Steps 1-2 (auth, JSON) ran in ``app.handle``. The first failing step decides; no
 backend unless Cedar allowed it, the decision line is on disk, and the preflight (if on) agreed.
 """
 
+import hashlib
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, replace
 from datetime import datetime
@@ -19,7 +20,14 @@ from clausewall.catalog import (
     entity_string,
     validate_call,
 )
-from clausewall.claim_table import HEALTH_TOOL, LIST_TOOL, UNREADABLE_POST, ClaimTable
+from clausewall.claim_table import (
+    HEALTH_TOOL,
+    HEALTHY_STATUS,
+    LIST_TOOL,
+    REPORT_ARGS,
+    UNREADABLE_POST,
+    ClaimTable,
+)
 from clausewall.gateway.audit import AuditError, AuditLine, result_line
 from clausewall.gateway.engine import Decision, decide
 from clausewall.gateway.facts import (
@@ -46,6 +54,14 @@ from clausewall.gateway.pipeline import (
     request_clock,
     valid_bundle,
     write_decision,
+)
+from clausewall.gateway.report_form import (
+    REPORT_INVALID,
+    HealthReceipt,
+    ReportRefusedError,
+    VerifiedReport,
+    forwarded_args,
+    verify_report,
 )
 from clausewall.gateway.sql_reading import Evaluation, UnreadableSqlError, evaluation
 from clausewall.gateway.state import (
@@ -93,19 +109,33 @@ class Call:
     now: datetime
     evaluated_as: str  # the catalog tool Cedar evaluated it as (``sql_reading``); usually ``tool``
     evaluated_because: str | None = None  # the SQL keyword(s) that made it ``evaluated_as``
+    # what the backend receives instead of ``args``: a verified structured report, with the
+    # headline the gateway wrote (``report_form.forwarded_args``); None: ``args`` as sent
+    backend_args: Mapping[str, object] | None = None
 
     @property
     def request_id(self) -> str:
         return request_id(self.principal, self.tool, self.args)
 
 
+def _with_tool(deps: Deps, draft: Draft, tool: object) -> Draft:
+    """The decision line's ``tool``: the name only when it is a tool of the loaded bundle's
+    catalog; any other string is the caller's text, so only its sha256 and length are logged
+    (red-team finding: a tool name holding ESC/CR/LF forged rows in ``audit show``)."""
+    if not isinstance(tool, str):
+        return replace(draft, tool=None)
+    if deps.bundle is not None and tool in deps.bundle.catalog.tools:
+        return replace(draft, tool=tool)
+    raw = tool.encode("utf-8", "surrogatepass")
+    digest = hashlib.sha256(raw).hexdigest()
+    return replace(draft, tool=None, tool_sha256=digest, tool_length=len(tool))
+
+
 def call_tool(
     deps: Deps, draft: Draft, principal: EntityUid, payload: Payload, request: Request
 ) -> Reply:
     tool, args = payload.get("tool"), payload.get("args")
-    draft = replace(
-        draft, tool=tool if isinstance(tool, str) else None, args_sha256=hash_or_none(args)
-    )
+    draft = replace(_with_tool(deps, draft, tool), args_sha256=hash_or_none(args))
     try:
         bundle = valid_bundle(deps)  # 3
         draft, now = request_clock(deps, draft, request)  # 4
@@ -127,7 +157,9 @@ def call_tool(
         )
         if principal not in bundle.principals:  # 7
             raise DeniedError(deny("unknown_principal"))
-        decision, unbacked = _decide_and_consume(deps, call)  # 8
+        decision, unbacked, verified = _decide_and_consume(deps, call)  # 8
+        if verified is not None:
+            call = replace(call, backend_args=forwarded_args(call.args, verified))
         if decision.outcome == "allow" and not _preflight_passes(deps, call):  # 9
             raise DeniedError(deny("lab_gateway_denied"))
     except DeniedError as refusal:
@@ -233,13 +265,38 @@ def _preflight_passes(deps: Deps, call: Call) -> bool:
 
 def _call_backend(deps: Deps, call: Call) -> BackendReply:
     """The backend call never raises: an exception is a failed call, so it gets a result line."""
+    args = call.args if call.backend_args is None else call.backend_args
     try:
-        return deps.backend(call.tool, call.args)
+        return deps.backend(call.tool, args)
     except Exception:
         return BackendReply(False, None, "backend_unreachable", None)
 
 
-def _decide_and_consume(deps: Deps, call: Call) -> tuple[Decision, frozenset[str]]:
+Verdict = tuple[Decision, frozenset[str], VerifiedReport | None]
+
+
+def _report(deps: Deps, call: Call, state: GatewayState) -> VerifiedReport | None:
+    """A structured report checked against the gateway's records (``report_form``), under the
+    state lock; None for every other tool. Raises ReportRefusedError."""
+    form = call.bundle.claims.report if call.bundle.claims is not None else None
+    shaped = set(call.bundle.catalog.tools[call.tool].args) == set(REPORT_ARGS)
+    if form is None or call.tool != form.tool:
+        if shaped:  # a report-shaped tool the claims table does not name: never posted unchecked
+            raise ReportRefusedError(REPORT_INVALID)
+        return None
+    return verify_report(
+        form,
+        call.args,
+        call.bundle.environment_ids,
+        deps.receipts,
+        state,
+        call.principal,
+        call.session_id,
+        call.now,
+    )
+
+
+def _decide_and_consume(deps: Deps, call: Call) -> Verdict:
     """Step 8, atomically. Facts are read, Cedar decides and, if the allow rested on approvals,
     those approvals are spent, all under the state lock: two identical approved calls racing
     each other see the approvals exactly once, so exactly one of them is allowed. Cedar takes
@@ -248,9 +305,20 @@ def _decide_and_consume(deps: Deps, call: Call) -> tuple[Decision, frozenset[str
     Spent approvals stay spent even if the call then fails to run (preflight, audit, backend):
     a retry is held again and needs fresh approvals. That is the fail-closed direction.
 
-    Also returns the unbacked-claims fact Cedar was given, so a P4 denial can name it."""
+    Also returns the unbacked-claims fact Cedar was given, so a P4 denial can name it, and a
+    structured report as verified (section 5.1): a report the gateway cannot verify is denied
+    with its reason before Cedar is asked."""
 
-    def step(state: GatewayState) -> tuple[GatewayState, tuple[Decision, frozenset[str]]]:
+    def step(state: GatewayState) -> tuple[GatewayState, Verdict]:
+        try:
+            verified = _report(deps, call, state)
+        except ReportRefusedError as refused:
+            return state, (deny(refused.reason), frozenset(), None)
+        healthy = (
+            frozenset({verified.report.environment})
+            if verified is not None and verified.report.state == HEALTHY_STATUS
+            else frozenset()
+        )
         try:
             context = build_context(
                 state,
@@ -263,13 +331,15 @@ def _decide_and_consume(deps: Deps, call: Call) -> tuple[Decision, frozenset[str
                 call.tool,
                 call.args,
                 call.now,
+                deps.tiers,
+                healthy,
             )
         except Exception:  # a fact that cannot be computed is a deny, never an allow
-            return state, (deny("evaluation_error"), frozenset())
+            return state, (deny("evaluation_error"), frozenset(), None)
         decision = decide(
             call.bundle, call.principal, call.target.action, call.target.resource, context
         )
-        verdict = (decision, context.unbacked_claims)
+        verdict = (decision, context.unbacked_claims, verified)
         if decision.outcome == "allow" and context.fresh_approver_count > 0:
             return consume_approvals(state, call.request_id), verdict
         return state, verdict
@@ -358,6 +428,14 @@ def _execute(deps: Deps, draft: Draft, decided: AuditLine, call: Call) -> Reply:
     deps.store.update(
         lambda state: (finish_call(state, call.principal, call.session_id, end), None)
     )
+    if end.ok and call.tool == HEALTH_TOOL and len(end.health) == 1:
+        reading_env, status = end.health[0]
+        deps.receipts.record(
+            HealthReceipt(
+                draft.receipt_id, call.principal, call.session_id, reading_env, status,
+                call.now, started,
+            )
+        )  # fmt: skip
     if not recorded:
         # Residual risk, stated honestly: the backend has already been called and may have
         # changed state, but no result line exists. Say so, and record no evidence: an

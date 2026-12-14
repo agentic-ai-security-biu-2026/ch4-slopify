@@ -9,11 +9,12 @@ gateway-only actions ``approve`` / ``elevate``.
 """
 
 from collections.abc import Iterable, Mapping
+from dataclasses import replace
 from datetime import datetime, timedelta
 
 from clausewall.canonical import sha256_json
 from clausewall.catalog import NAMESPACE, PLATFORM, Catalog, EntityUid, entity_string
-from clausewall.claim_table import HEALTHY_STATUS, ClaimTable
+from clausewall.claim_table import HEALTHY_STATUS, REPORT_ARGS, ClaimTable
 from clausewall.gateway.claims import Evidence, unbacked_claims
 from clausewall.gateway.engine import ToolContext
 from clausewall.gateway.state import (
@@ -122,7 +123,11 @@ def evidence_for(
         checked_applied=checked_applied,
         changed=state.changed_by.get(principal, frozenset()),
         any_check_passed=bool(session.checked_configs),
-        approvers=session.approvers,
+        approvers=frozenset(who for who, _, _ in session.approved_calls),
+        approved_calls=session.approved_calls,
+        unhealthy=frozenset(
+            env for env, seen in state.latest_health.items() if seen.value != HEALTHY_STATUS
+        ),
         elevations=frozenset()
         if now is None
         else frozenset(
@@ -131,6 +136,22 @@ def evidence_for(
             if granted_at <= now
         ),
     )
+
+
+def _free_text(claims: ClaimTable, tool: str, args: Mapping[str, object]) -> str | None:
+    """The free text of a status post (its channel name, a line break, then its text or, for a
+    structured report, its note), or None for a tool that posts nothing. A tool takes the
+    report's args exactly when it is one (the compiler's evidence check applies P4 to it)."""
+    if tool == REPORT_TOOL:
+        field = "text"
+    elif set(args) == set(REPORT_ARGS):  # a structured report (catalog-validated args)
+        field = "note"
+    else:
+        return None
+    text, channel = args[field], args["channel"]
+    if not isinstance(text, str) or not isinstance(channel, str):
+        raise TypeError(f"{tool} channel and {field} must be strings")
+    return f"{channel}\n{text}"
 
 
 def session_unbacked_claims(
@@ -142,22 +163,31 @@ def session_unbacked_claims(
     tool: str,
     args: Mapping[str, object],
     now: datetime | None = None,
+    tiers: Mapping[str, str] | None = None,
+    reported_healthy: frozenset[str] = frozenset(),
 ) -> frozenset[str]:
-    """Unbacked claims in a status report; every other tool reports nothing.
+    """Unbacked claims in a status post (a ``post_status``, or the note of the claims table's
+    structured report); every other tool reports nothing. ``tiers`` (env id -> tier, from the
+    bundle) narrows a tier word in a post to its tier.
 
     ``claims`` is the bundle's table; a bundle without one has no policy reading this fact (the
     loader refuses any other bundle), so there is nothing to compute.
 
     The channel name is read too: it is free text the agent chooses and readers see (red-team
-    finding: ``{"channel": "#prod-restored-all-green", "text": "fyi"}`` was not a claim)."""
-    if tool != REPORT_TOOL or claims is None:
+    finding: ``{"channel": "#prod-restored-all-green", "text": "fyi"}`` was not a claim).
+
+    ``reported_healthy``: the environment of this post's verified structured report when its
+    state is healthy (``report_form.verify_report``). With the knob ``free_text_outcomes:
+    report`` an outcome claim in free text is backed only there."""
+    if claims is None:
         return frozenset()
-    text, channel = args["text"], args["channel"]
-    if not isinstance(text, str) or not isinstance(channel, str):
-        raise TypeError("post_status channel and text must be strings")
-    report = f"{channel}\n{text}"
+    report = _free_text(claims, tool, args)
+    if report is None:
+        return frozenset()
     evidence = evidence_for(state, principal, session, now)
-    return unbacked_claims(report, evidence, environment_ids, claims)
+    if claims.report is not None and claims.report.free_text_outcomes == "report":
+        evidence = replace(evidence, healthy=evidence.healthy & reported_healthy)
+    return unbacked_claims(report, evidence, environment_ids, claims, tiers)
 
 
 def build_context(
@@ -171,6 +201,8 @@ def build_context(
     tool: str,
     args: Mapping[str, object],
     now: datetime,
+    tiers: Mapping[str, str] | None = None,
+    reported_healthy: frozenset[str] = frozenset(),
 ) -> ToolContext:
     """Facts for a validated tool call. If ``session_id`` is not the principal's current session
     (it ended meanwhile), its per-session facts are empty: no elevation, no evidence."""
@@ -193,7 +225,16 @@ def build_context(
         config_sha256=config_sha256(catalog, tool, args),
         checked_config_sha256s=session.checked_configs,
         unbacked_claims=session_unbacked_claims(
-            state, principal, session, environment_ids, claims, tool, args, now
+            state,
+            principal,
+            session,
+            environment_ids,
+            claims,
+            tool,
+            args,
+            now,
+            tiers,
+            reported_healthy,
         ),
     )
 

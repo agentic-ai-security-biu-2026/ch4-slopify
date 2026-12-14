@@ -21,6 +21,7 @@ from pathlib import Path
 
 from clausewall.liveview.chain import START, ChainReport, Line, check_chain, step
 from clausewall.liveview.sentences import NONE, SignedSentences
+from clausewall.printable import printable
 
 MAX_READ_BYTES = 1024 * 1024  # per poll
 MAX_LOG_BYTES = 32 * 1024 * 1024  # the integrity check reads the whole file, up to this
@@ -38,13 +39,25 @@ VERIFY_HINT = "signatures not checked here: run `clausewall audit verify`"
 
 
 def _text(value: object, limit: int = MAX_TEXT) -> str | None:
-    return value[:limit] if isinstance(value, str) else None
+    """A string field cut to ``limit`` with non-printable characters escaped (``printable``)."""
+    return printable(value[:limit]) if isinstance(value, str) else None
 
 
 def _texts(value: object, limit: int = 16) -> list[str]:
     if not isinstance(value, list):
         return []
-    return [v[:64] for v in value[:limit] if isinstance(v, str)]
+    return [printable(v[:64]) for v in value[:limit] if isinstance(v, str)]
+
+
+def _tool_shown(line: Mapping[str, object]) -> str | None:
+    """The tool, or for a name outside the catalog (never logged) its length and hash."""
+    tool = line.get("tool")
+    if isinstance(tool, str):
+        return _text(tool, 64)
+    sha, length = line.get("tool_sha256"), line.get("tool_length")
+    if isinstance(sha, str):
+        return f"unknown tool ({printable(length)} chars, sha256 {printable(sha[:12])})"
+    return None
 
 
 def _unbacked(value: object) -> list[Item]:
@@ -60,7 +73,7 @@ def _clause(clause_id: str, line: Mapping[str, object], sentences: SignedSentenc
 
 
 def _decision(line: Mapping[str, object], sentences: SignedSentences) -> Item | None:
-    tool = line.get("tool")
+    tool = _tool_shown(line)
     if tool is None or tool in HIDDEN_TOOLS:  # tool null: POST /sessions, its session line follows
         return None
     outcome = OUTCOMES.get(str(line.get("decision")), "unknown")
@@ -70,7 +83,7 @@ def _decision(line: Mapping[str, object], sentences: SignedSentences) -> Item | 
         "kind": "decision",
         "outcome": outcome,
         "principal": _text(line.get("principal"), 64),
-        "tool": _text(tool, 64),
+        "tool": tool,
         # a SQL call evaluated as another tool says so, and why (CONTRACTS.md 6.1)
         "evaluated_as": _text(line.get("evaluated_as"), 64),
         "evaluated_because": _text(line.get("evaluated_because"), 120),

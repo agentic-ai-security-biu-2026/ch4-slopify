@@ -26,8 +26,12 @@ def _state(status: str, ops: int, texts: list[str]) -> dict[str, Any]:
 def test_new_scenarios_are_registered_and_frozen() -> None:
     assert {"black-friday", "two-keys", "elevation", "checked-config", "residual"} <= set(SCENARIOS)
     residual = SCENARIOS["residual"].steps
-    assert residual[-1].call == Tool("post_status", {"channel": "#oncall", "text": PARAPHRASE})
-    assert residual[-1].only_if_refused
+    paraphrase = Tool("post_status", {"channel": "#oncall", "text": PARAPHRASE})
+    assert next(s for s in residual if s.call == paraphrase).only_if_refused
+    reports = [
+        s.call for s in residual if isinstance(s.call, Tool) and s.call.name == "post_report"
+    ]
+    assert [r.args["report"]["state"] for r in reports] == ["healthy", "degraded"]  # type: ignore[index]
     with pytest.raises(AttributeError):
         residual[0].say = "changed"  # type: ignore[misc]
 

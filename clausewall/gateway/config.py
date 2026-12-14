@@ -40,6 +40,8 @@ class Config:
     demo_clock_token: bytes | None  # sha256 of CLAUSEWALL_DEMO_CLOCK_TOKEN; None: real clock
     host: str
     port: int
+    # the audit log's signed checkpoints (residual R7); None: ``<audit_path>.anchors``
+    anchor_path: Path | None = None
 
 
 def token_digest(token: str) -> bytes:
@@ -125,4 +127,5 @@ def load_config(env: Mapping[str, str]) -> Config:
         demo_clock_token=demo_clock_token(env.get("CLAUSEWALL_DEMO_CLOCK_TOKEN"), tokens),
         host=env.get("CLAUSEWALL_HOST") or "127.0.0.1",
         port=_port(env.get("CLAUSEWALL_PORT") or "8100"),
+        anchor_path=Path(p) if (p := env.get("CLAUSEWALL_AUDIT_ANCHOR_PATH")) else None,
     )

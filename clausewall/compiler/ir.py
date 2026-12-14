@@ -68,11 +68,23 @@ class PendingSignoff(_Frozen):
     back_translation: str | None  # rendered text awaiting a signature, if any
 
 
+class SignatureRecord(_Frozen):
+    """An Ed25519 signature (``clausewall.signing``) by the signer's pinned key."""
+
+    alg: Literal["ed25519"]
+    key_id: Name
+    value: Name  # base64
+
+
 class Signoff(_Frozen):
     status: Literal["approved", "rejected"]
-    back_translation: Name  # exactly the text that was signed
+    back_translation: Name  # exactly the text that was signed (head read, detail bound by hash)
     signed_by: Name
     signed_at: UtcTime
+    # sha256 of the signed statement (clausewall.compiler.statement) and the signature over it;
+    # optional only so an old store still parses: the compiler refuses a sign-off without them
+    statement_sha256: Sha256 | None = None
+    signature: SignatureRecord | None = None
 
 
 class Duration(_Frozen):

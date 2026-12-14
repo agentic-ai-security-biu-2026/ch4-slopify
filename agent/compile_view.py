@@ -27,6 +27,9 @@ VAGUE_RULE = "- **P5** — Big changes need approval.\n"
 STALE_CLAUSE = "P2"
 STALE_FROM = "from two different engineers, neither of whom is the requester"
 STALE_TO = "from one engineer, who is not the requester"
+READ_BACK_CLAUSE = "P2"
+READ_BACK_FALLBACK_LINES = 8
+READ_BACK_LINE_CHARS = WIDTH - 4  # one screen line each: the full text is in signoff.json
 
 Emit = Callable[[str], None]
 
@@ -94,6 +97,34 @@ def _summary_line(lines: Sequence[str], prefix: str) -> str | None:
     return next((line for line in lines if line.startswith(prefix)), None)
 
 
+def read_back(block: Sequence[str]) -> list[str]:
+    """The opening of a clause's back-translation from its compile block: the lines before a
+    ``Detail`` heading if there is one (the summary), else the first few lines. The runbook
+    sentence, the ``Clause … sha256`` provenance line and the ``sign-off:`` status are skipped."""
+    if not block:
+        return []
+    text = [
+        line.strip()
+        for line in block[1:]
+        if not line.strip().startswith(("sign-off:", f"Clause {block[0].split(' ', 1)[0]} ("))
+    ]
+    detail = next((i for i, line in enumerate(text) if line.startswith("Detail")), None)
+    shown = text[:detail] if detail is not None else text[:READ_BACK_FALLBACK_LINES]
+    return [
+        textwrap.shorten(line, READ_BACK_LINE_CHARS, placeholder=" …") for line in shown if line
+    ]
+
+
+def show_read_back(emit: Emit, lines: Sequence[str], clause: str = READ_BACK_CLAUSE) -> None:
+    shown = read_back(_block(lines, clause))
+    if not shown:
+        return
+    emit(f"{NARRATION} The read-back an engineer approved for {clause}, in the compiler's words:")
+    for line in shown:
+        for part in _wrap(line, "    ", "  "):
+            emit(part)
+
+
 def show_build(emit: Emit, tmp: Path, gateway_pin: str | None, verbose: bool) -> None:
     root = _copy_policies(tmp / "build")
     emit("$ clausewall compile --out <tmp>/bundle        (on a copy of policies/)")
@@ -128,6 +159,8 @@ def show_build(emit: Emit, tmp: Path, gateway_pin: str | None, verbose: bool) ->
     if gateway_pin:
         same = "the same pin" if gateway_pin == pin else "a DIFFERENT pin (run `make bundle`)"
         emit(f"{NARRATION} The gateway in this demo enforces sha256 {gateway_pin[:16]}…: {same}.")
+    if not verbose:
+        show_read_back(emit, run.lines)
 
 
 def show_refusal(emit: Emit, tmp: Path, verbose: bool) -> None:

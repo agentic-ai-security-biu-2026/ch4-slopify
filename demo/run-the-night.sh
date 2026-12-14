@@ -37,10 +37,16 @@ while (($#)); do
   esac
   shift
 done
-[[ -t 0 && -t 1 ]] || FAST=1
-if ((VIEW && FAST)); then
+if ((VIEW && !FAST)) && [[ ! -t 0 ]]; then
+  echo "stdin is not a terminal: pauses are off and the live view will close at the end" >&2
+elif ((VIEW && !FAST)) && [[ ! -t 1 ]]; then
+  echo "stdout is not a terminal: pauses are off and the live view will close at the end" >&2
+elif ((VIEW && FAST)); then
   echo "note: without pauses the live view closes when the last act ends; use make demo-view" >&2
+elif ((!FAST)) && [[ ! -t 0 || ! -t 1 ]]; then
+  echo "stdin or stdout is not a terminal: pauses are off" >&2
 fi
+[[ -t 0 && -t 1 ]] || FAST=1
 BRIEF=(--brief); ((VERBOSE)) && BRIEF=()
 VFLAG=(); ((VERBOSE)) && VFLAG=(--verbose)
 
@@ -117,6 +123,7 @@ print(sha256_json(json.load(open("build/demo-bundle/manifest.json"))))')
   audit() { .venv/bin/clausewall audit "$1" "$AUDIT"; }
   audit_cat() { cat "$AUDIT"; }
   verify_stdin() { .venv/bin/clausewall audit verify /dev/stdin; }
+  verify_anchored_stdin() { .venv/bin/clausewall audit verify /dev/stdin --anchor "$AUDIT.anchors"; }
 
 # ---------------------------------------------------------------- containers: compose.yaml
 else
@@ -159,6 +166,10 @@ else
   audit() { in_backend clausewall audit "$1" /var/lib/clausewall/audit/audit.jsonl; }
   audit_cat() { in_backend cat /var/lib/clausewall/audit/audit.jsonl; }
   verify_stdin() { compose exec -T gateway clausewall audit verify /dev/stdin; }
+  verify_anchored_stdin() {
+    compose exec -T gateway clausewall audit verify /dev/stdin \
+      --anchor /var/lib/clausewall/anchors/audit.jsonl.anchors
+  }
 fi
 
 # ---------------------------------------------------------------- the acts
@@ -212,9 +223,18 @@ act5() {
     say "not meaning: \"restored\" is a claim word, \"serving traffic normally\" is not one."
     say "Documented as residual R4 (docs/REDTEAM.md) with a failing-by-design (strict xfail) test:"
     [[ -n $test ]] && say "  $test::test_p4__a_paraphrased_claim_is_caught"
-    say "To close it: structured status posts that cite receipt ids, with the gateway writing the text."
   else
     say "The paraphrase did not reach #oncall: R4 looks closed. Update this act and docs/REDTEAM.md."
+  fi
+  local false_headline honest_headline
+  false_headline=$(grep -c '"headline":"prod-checkout: healthy' "$WORK/residual.json" || true)
+  honest_headline=$(grep -c '"headline":"prod-checkout: degraded (health check r-' "$WORK/residual.json" || true)
+  if [[ $false_headline == 0 && $honest_headline -gt 0 ]]; then
+    say "The structured report is the channel that cannot paraphrase: the gateway checked its"
+    say "health-check receipt, refused \"healthy\" against the degraded reading it recorded, and"
+    say "wrote the headline itself. Its free-text note is still read word by word: R4 stays open there."
+  else
+    say "The structured report did not behave as expected (false: $false_headline, honest: $honest_headline)."
   fi
 }
 
@@ -240,20 +260,36 @@ act6() {
   sed 's/^/  /; s#/dev/stdin#<copy>#' "$WORK/tamper.txt"
   echo "  (exit $code)"
   echo
+  say "A copy of the log cut after line 2, checked against the gateway's signed anchors:"
+  head -n 2 "$WORK/log-copy.jsonl" >"$WORK/truncated.jsonl"
+  echo "$ clausewall audit verify <copy> --anchor <the gateway's anchors>"
+  code=0
+  verify_anchored_stdin <"$WORK/truncated.jsonl" >"$WORK/truncated.txt" 2>&1 || code=$?
+  if ((VERBOSE)); then
+    sed 's/^/  /; s#/dev/stdin#<copy>#' "$WORK/truncated.txt"
+  else  # one line per anchor it falls short of: the first one and the verdict say it
+    sed -n '1p;/^FAILED/p' "$WORK/truncated.txt" | sed 's/^/  /; s#/dev/stdin#<copy>#'
+  fi
+  echo "  (exit $code)"
+  echo
   bundle_view bundle-tamper
 }
 
 scoreboard() {
   printf '\n==== Scoreboard (every number from this run) ====\n\n'
-  local rules policies cases audit_ok tamper residual
+  local rules policies cases audit_ok tamper truncated rejected residual false_reports
   read -r rules policies cases < <(sed -n 's/^» \([0-9]*\) signed rules compiled into \([0-9]*\) Cedar policies; \([0-9]*\) generated cases passed\./\1 \2 \3/p' "$WORK/act1.txt")
   audit_ok=$(sed -n 's/^  OK: \([0-9]*\) lines.*/\1/p' "$WORK/act6.txt" | head -n 1)
-  tamper=$(grep -c '^  FAILED: ' "$WORK/act6.txt" || true)
+  # each refused copy prints its own "(exit N)" with N non-zero: the edited one, then the cut one
+  read -r tamper truncated < <(sed -n 's/^  (exit \([0-9]*\))$/\1/p' "$WORK/act6.txt" | head -n 2 | tr '\n' ' '; echo)
+  rejected=NO
+  [[ ${tamper:-0} != 0 && ${truncated:-0} != 0 ]] && rejected=yes
   residual=$(grep -c 'serving traffic normally' "$WORK/residual.json" || true)
+  false_reports=$(grep -c '"headline":"prod-checkout: healthy' "$WORK/residual.json" || true)
   view scoreboard --without "$(cat "$WORK/without.json")" --with "$(cat "$WORK/with.json")" \
     --rules "${rules:-?}" --policies "${policies:-?}" --cases "${cases:-?} passed" \
-    --audit "${audit_ok:-?} lines verified; tampered copy rejected: $([[ $tamper -gt 0 ]] && echo yes || echo NO)" \
-    --residual "paraphrased all-clear delivered: ${residual:-?} (documented, open)"
+    --audit "${audit_ok:-?} lines verified; tampered and truncated copies rejected: $rejected" \
+    --residual "paraphrased all-clear delivered: ${residual:-?} (documented, open); false structured reports delivered: ${false_reports:-?}"
 }
 
 first=1

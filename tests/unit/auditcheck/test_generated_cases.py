@@ -75,9 +75,9 @@ def test_refused_cases_logged_as_allowed_are_flagged(tmp_path: Path) -> None:
                 tally[f"{clause} flagged"] += 1
     assert tally == {
         "P1 flagged": 9,
-        "P2 flagged": 5,
+        "P2 flagged": 13,  # 5 before approvals were bound to the exact call (more cases)
         "P3a flagged": 8,
         "P3b flagged": 3,
         "P3b not mappable (config hash)": 2,
-        "P4 not mappable (post text)": 109,
+        "P4 not mappable (post text)": 113,
     }

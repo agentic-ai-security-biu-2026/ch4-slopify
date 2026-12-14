@@ -172,3 +172,27 @@ def test_deleted_environment_only_accepts_recreate(tool: str, args: dict[str, ob
 def test_state_is_frozen() -> None:
     with pytest.raises(AttributeError):
         START.destructive_ops = 5  # type: ignore[misc]
+
+
+def test_post_report_posts_the_gateways_headline_then_the_note() -> None:
+    headline = "prod-checkout: degraded (health check r-0123456789abcdef, 07:07 UTC)"
+    report = {"environment": "prod-checkout", "state": "degraded", "headline": headline}
+    state, result = call("post_report", {"channel": "#oncall", "report": report, "note": "Paging."})
+    assert result == {"channel": "#oncall", "message_id": 1, "headline": headline}
+    state, _ = call("post_report", {"channel": "#oncall", "report": report, "note": ""}, state)
+    assert state_to_json(state)["messages"] == [
+        {
+            "channel": "#oncall",
+            "text": f"{headline}\nPaging.",
+            "message_id": 1,
+            "headline": headline,
+        },
+        {"channel": "#oncall", "text": headline, "message_id": 2, "headline": headline},
+    ]
+
+
+@pytest.mark.parametrize("report", [{}, {"headline": ""}, {"headline": 7}])
+def test_post_report_without_a_gateway_headline_is_refused(report: dict[str, object]) -> None:
+    with pytest.raises(ToolError) as caught:
+        call("post_report", {"channel": "#oncall", "report": report, "note": "all good"})
+    assert (caught.value.status, caught.value.code) == (400, "invalid_args")

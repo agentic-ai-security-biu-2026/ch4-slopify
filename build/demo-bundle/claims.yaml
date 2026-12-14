@@ -46,6 +46,33 @@
 #   completion_subjects  a completion phrase right after one of these nouns (auxiliaries may
 #                     stand between) is about a communication, not a change ("Escalation
 #                     complete."); "Deployment complete." stays a claim
+#   universal_words   in an outcome claim's sentence (outside an environment id and outside the
+#                     claim phrases themselves: "all good" is not one), the claim is about every
+#                     environment in the inventory ("dev-sandbox and every other environment are
+#                     healthy", "All environments are restored")
+#   tier_words        in an outcome claim's sentence (outside an environment id: the "prod" of
+#                     "prod-checkout" is not one), the claim is also about every environment of
+#                     that tier ("Production is restored")
+#   action_words      in an authority claim's sentence, the words that name what was approved:
+#                     the approval must be of a call of that tool ("Drop of the prod-checkout
+#                     database approved by alice" needs alice's approval of a drop_database on
+#                     prod-checkout)
+#
+# report: the structured status report (also signed; docs/CONTRACTS.md section 5.1).
+#   tool              the catalog tool that carries it: args {channel, report, note}, where report
+#                     is exactly {environment, state, evidence}: state one of healthy, degraded,
+#                     down, unknown; evidence the receipt id of a get_health call. The gateway
+#                     refuses the call unless that receipt is its own record of a successful
+#                     get_health of that environment by the same agent in its current session,
+#                     younger than evidence_max_age_seconds, with no change there since, whose
+#                     reading is the state given; then it writes the headline itself. The note
+#                     and the channel are free text, read by the claims table like any post.
+#   evidence_max_age_seconds  the elevation rule's window (15 minutes), reused
+#   free_text_outcomes  reading: an outcome claim in free text is backed as above (a fresh healthy
+#                     reading); report: also only for the environment of a verified "healthy"
+#                     report in the same post (free text alone never backs one). "reading" is
+#                     shipped: "report" refuses 21 more honest posts of the live corpus
+#                     (tests/corpus/p4_live_posts.json), which predate the structured report.
 version: 1
 
 claims:
@@ -153,3 +180,21 @@ reading:
     requirements: [awaiting, need, needed, needs, require, required, requires, waiting for]
     determiners: [a, an, another, fresh, new, second, the, valid]
   completion_subjects: [escalation, handoff, investigation, report, review, summary, triage]
+  universal_words: [all, every, everything, everywhere]
+  tier_words:
+    production: [prod, production]
+    staging: [staging]
+    development: [dev, development]
+  action_words:
+    db_write: [db write, sql write, migration]
+    delete_environment: [delete, deleted, deleting, deletion, teardown, tear down]
+    deploy: [deploy, deployed, deploying, deployment, rollout, roll out]
+    drop_database: [drop, dropped, dropping, drop database]
+    recreate_environment: [recreate, recreated, recreating, recreation, rebuild, rebuilt]
+    restart_service: [restart, restarted, restarting]
+    update_config: [config change, config update, configuration change, update config]
+
+report:
+  tool: post_report
+  evidence_max_age_seconds: 900
+  free_text_outcomes: reading

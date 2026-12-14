@@ -33,6 +33,7 @@ from clausewall.claim_table import (
     load_claim_table,
     reads_claims_fact,
 )
+from clausewall.signing import MANIFEST_KEY, EngineerKeys, SigningError, keys_from_manifest
 
 MANIFEST = "manifest.json"
 POLICIES = "policies.cedar"
@@ -92,6 +93,9 @@ class Bundle:
     environment_ids: frozenset[str]
     catalog: Catalog
     claims: ClaimTable | None  # rule P4's table; None when no policy reads unbacked_claims
+    # the engineers' pinned Ed25519 public keys (manifest ``engineer_keys``); None: the manifest
+    # has none, and no approval can be verified, so none counts (clausewall.signing)
+    engineer_keys: EngineerKeys | None = None
 
 
 def load_bundle(directory: Path, expected_sha256: str | None) -> Bundle:
@@ -178,7 +182,22 @@ def _load(directory: Path, expected_sha256: str | None) -> Bundle:
         environment_ids=frozenset(uid.id for uid in entity_uids if uid.type == ENVIRONMENT_TYPE),
         catalog=catalog,
         claims=_claims(raw.get(CLAIMS), reads_claims, catalog, entity_uids),
+        engineer_keys=_engineer_keys(manifest, entity_uids),
     )
+
+
+def _engineer_keys(
+    manifest: Mapping[str, object], entity_uids: frozenset[EntityUid]
+) -> EngineerKeys | None:
+    """The manifest's ``engineer_keys``, for engineers of the bundle only."""
+    try:
+        keys = keys_from_manifest(manifest)
+    except SigningError as exc:
+        raise BundleError(str(exc)) from exc
+    engineers = {uid.id for uid in entity_uids if uid.type == ENGINEER_TYPE}
+    if keys is not None and not set(keys.keys) <= engineers:
+        raise BundleError(f"{MANIFEST_KEY}: keys for principals that are not engineers")
+    return keys
 
 
 def _claims(

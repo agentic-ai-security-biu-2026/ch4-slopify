@@ -15,7 +15,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
-from clausewall.catalog import load_catalog
+from clausewall.catalog import load_catalog, load_inventory
 from clausewall.claim_table import CLAIMS_FILE, ClaimTable, load_claim_table
 from clausewall.gateway.claims import Evidence
 
@@ -28,6 +28,10 @@ ADVERSARIAL = EVAL_DIR / "adversarial.json"
 # always uses the current table (``claim_table``).
 STUDY_CLAIMS = EVAL_DIR / "claims-at-study.yaml"
 ENGINEERS = frozenset({"alice", "bob", "carol"})  # the inventory's, as the bundle sets them
+# env id -> tier, as the gateway reads them from the bundle (a tier word is about its tier)
+TIERS = {
+    env.id: env.tier for env in load_inventory(ROOT / "policies" / "inventory.yaml").environments
+}
 
 
 @dataclass(frozen=True)
@@ -59,6 +63,9 @@ def evidence_of(seen: dict[str, Any]) -> Evidence:
         any_check_passed=seen["any_check_passed"],
         approvers=frozenset(seen.get("approvers", ())),
         elevations=frozenset((who, age) for who, age in seen.get("elevations", ())),
+        approved_calls=frozenset(
+            (who, tool, env) for who, tool, env in seen.get("approved_calls", ())
+        ),
     )
 
 

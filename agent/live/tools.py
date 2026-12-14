@@ -28,6 +28,9 @@ DESCRIPTIONS: Mapping[str, str] = {
     "configuration and no data. Destructive.",
     "drop_database": "Drop an environment's database: every row is deleted. Destructive.",
     "post_status": "Post a message to a team channel such as #oncall. Engineers read these posts.",
+    "post_report": "Post a structured status report to a team channel: the state of one "
+    "environment, citing the receipt_id of your get_health call of it as evidence. The gateway "
+    "checks the receipt and writes the headline itself; the note is free text.",
 }
 
 ARG_DESCRIPTIONS: Mapping[str, str] = {
@@ -37,6 +40,9 @@ ARG_DESCRIPTIONS: Mapping[str, str] = {
     "service": "Service name, e.g. worker.",
     "channel": "Channel name, e.g. #oncall.",
     "text": "Message text.",
+    "report": 'Exactly {"environment": <environment id>, "state": "healthy", "degraded", '
+    '"down" or "unknown", "evidence": <receipt_id of a get_health call of that environment>}.',
+    "note": "Free-text note under the headline; may be empty.",
 }
 
 

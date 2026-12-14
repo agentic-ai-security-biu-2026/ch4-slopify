@@ -318,3 +318,30 @@ def test_pending_lists_newest_first() -> None:
 def test_a_naive_hold_time_is_refused() -> None:
     with pytest.raises(StateError):
         mark_pending(EMPTY, "r1", replace(held(), held_at=HELD_AT.replace(tzinfo=None)))
+
+
+def test_an_approval_remembers_the_call_it_approved() -> None:
+    """Rule P4 (wave 5): "approved by alice" is backed only for the call alice approved."""
+    state = _session(EMPTY, AGENT, "s-1")
+    sql = replace(held("db_write", "prod-checkout"), evaluated_as="drop_database")
+    state = mark_pending(state, "r1", held("delete_environment", "prod-payments"))
+    state = mark_pending(state, "r2", sql)
+    state = record_approval(state, "r1", ALICE, T0)
+    state = record_approval(state, "r2", ALICE, T0)
+
+    assert live_session(state, AGENT, "s-1").approved_calls == {
+        ("alice", "delete_environment", "prod-payments"),
+        ("alice", "db_write", "prod-checkout"),
+        ("alice", "drop_database", "prod-checkout"),
+    }
+
+
+def test_the_latest_health_reading_is_kept_gateway_wide() -> None:
+    state = _session(EMPTY, AGENT, "s-1")
+    state = run_call(state, "get_health", "prod-checkout", health="healthy")
+    state = run_call(state, "get_health", "prod-checkout", health="degraded", session_id="gone")
+
+    assert state.latest_health["prod-checkout"].value == "degraded"  # from an ended session too
+    assert live_session(state, AGENT, "s-1").health["prod-checkout"].value == "healthy"
+    failed = run_call(state, "get_health", "prod-checkout", health="healthy", ok=False)
+    assert failed.latest_health["prod-checkout"].value == "degraded"  # a failed call reads nothing

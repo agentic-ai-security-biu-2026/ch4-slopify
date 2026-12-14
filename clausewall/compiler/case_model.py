@@ -26,16 +26,39 @@ class ClaimReport(BaseModel):
     checked_applied: tuple[str, ...]
     approvers: tuple[str, ...] = ()
     elevations: tuple[tuple[str, int], ...] = ()  # (engineer, age in seconds at the post)
+    # (engineer, tool, env) of each approval the gateway recorded, as ``Evidence.approved_calls``
+    # holds them (env "" = the platform); None = names only (``approvers``)
+    approved_calls: tuple[tuple[str, str, str], ...] | None = None
 
     def evidence(self) -> Evidence:
+        calls = None if self.approved_calls is None else frozenset(self.approved_calls)
         return Evidence(
             executed=frozenset(self.executed),
             healthy=frozenset(self.healthy),
             checked_applied=frozenset(self.checked_applied),
             changed=frozenset(),
-            approvers=frozenset(self.approvers),
+            # as the gateway derives them: every engineer of an approved call is an approver
+            approvers=frozenset(self.approvers) | {who for who, _, _ in calls or ()},
             elevations=frozenset(self.elevations),
+            approved_calls=calls,
         )
+
+
+class ApprovedCall(BaseModel):
+    """One approval as the gateway records it: who approved which held call, and how long ago.
+
+    The gateway counts it for a call only if the held call is exactly that call (same requester,
+    tool, resource and full args hash: ``HeldCall.same_call``), the approver is an engineer other
+    than the requester, and it is fresh; distinct engineers are counted once."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    approver: str  # "Engineer::alice" (or "Agent::agent": an agent approving, never counted)
+    requester: str  # the held call's: "Agent::agent"
+    tool: str
+    resource: str  # "Environment::prod-checkout" | "Platform::slopify"
+    args_sha256: str
+    age_seconds: int  # at the case's ``now``; negative = dated in the future
 
 
 class Case(BaseModel):
@@ -58,6 +81,11 @@ class Case(BaseModel):
     blame: tuple[str, ...]
     skipped: str | None = None
     report: ClaimReport | None = None  # claims cases: unbacked_claims is what the matcher must say
+    # approval-binding cases: the call's args hash and the approvals recorded, from which the
+    # gateway's own functions must count exactly ``fresh_approver_count``; None = the count is
+    # given as is (the fact decides nothing about binding)
+    args_sha256: str | None = None
+    approved_calls: tuple[ApprovedCall, ...] | None = None
 
     def context(self) -> ToolContext:
         granted = self.elevation_granted_at

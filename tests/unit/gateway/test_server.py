@@ -19,8 +19,8 @@ import pytest
 from clausewall.canonical import sha256_json
 from clausewall.catalog import load_catalog, load_inventory
 from clausewall.cli import main as cli_main
-from clausewall.gateway.app import handle, open_gateway
-from clausewall.gateway.audit import AuditError, AuditLine, scan_log
+from clausewall.gateway.app import handle, healthz, open_gateway
+from clausewall.gateway.audit import AuditError, AuditLine, AuditLog, scan_log
 from clausewall.gateway.config import ConfigError, load_config
 from clausewall.gateway.pipeline import Deps, Request
 from clausewall.gateway.server import MAX_BODY_BYTES, make_server
@@ -28,7 +28,7 @@ from slopify.server import Store
 from slopify.server import make_server as make_slopify
 from slopify.state import initial_state, state_to_json
 
-from ...conftest import Serve
+from ...conftest import Serve, lab_signature
 from .conftest import GOLDEN, BundleFactory, golden_pin
 
 POLICIES = Path(__file__).resolve().parents[3] / "policies"
@@ -140,7 +140,14 @@ class Gateway:
         return self.post("/tools/call", {"tool": tool, "args": args}, session=session, **kw)  # type: ignore[arg-type]
 
     def approve(self, actor: str, request_id: object, now: str | None = None) -> tuple[int, Body]:
-        return self.post("/approvals", {"request_id": request_id}, actor=actor, now=now)
+        """Approve as ``actor``, signed with their lab key (an agent has none: unsigned)."""
+        if now is not None:
+            self.set_clock(now)
+        body: dict[str, object] = {"request_id": request_id}
+        signature = lab_signature(self.deps, TOKEN_MAP[TOKENS[actor]], request_id)
+        if signature is not None:
+            body["signature"] = signature
+        return self.post("/approvals", body, actor=actor)
 
     def elevate(self, actor: str = "alice", now: str | None = None) -> tuple[int, Body]:
         return self.post("/elevations", {"agent": "agent"}, actor=actor, now=now)
@@ -291,6 +298,7 @@ def test_invalid_bundle_or_missing_pin_denies_everything(
         "ok": True,
         "bundle_ok": False,
         "bundle_sha256": None,
+        "audit_anchor": _anchor(gw),
     }
     replies = [
         gw.post("/sessions", {}),
@@ -307,11 +315,27 @@ def test_invalid_bundle_or_missing_pin_denies_everything(
 def test_healthz_reports_the_loaded_bundle(gw: Gateway) -> None:
     conn = http.client.HTTPConnection(*gw.url.removeprefix("http://").split(":"), timeout=5)
     conn.request("GET", "/healthz")
-    assert json.loads(conn.getresponse().read()) == {
+    body = json.loads(conn.getresponse().read())
+    assert body == {
         "ok": True,
         "bundle_ok": True,
         "bundle_sha256": golden_pin(),
+        "audit_anchor": _anchor(gw),
     }
+    assert isinstance(gw.deps.audit, AuditLog)
+    gw.deps.audit.checkpoint()  # as at shutdown: healthz then shows that anchor
+    shown = healthz(gw.deps).body["audit_anchor"]
+    assert shown == _anchor(gw)
+    assert isinstance(shown, dict) and shown["line_count"] == len(gw.lines())
+
+
+def _anchor(gw: Gateway) -> dict[str, object] | None:
+    """The newest audit anchor as healthz shows it (residual R7: to record elsewhere)."""
+    assert isinstance(gw.deps.audit, AuditLog)
+    anchor = gw.deps.audit.latest_anchor()
+    if anchor is None:
+        return None
+    return {"line_count": anchor.line_count, "head": anchor.head, "ts": anchor.ts}
 
 
 # --- step 4: the clock ------------------------------------------------------------------------
@@ -881,7 +905,8 @@ def test_approval_reply_and_grant_line_name_what_was_approved(gw: Gateway) -> No
         "production",
     )
     assert echoed["approved_by"] == ["alice"]  # type: ignore[index]
-    grant = [line for line in gw.lines() if line["event"] == "grant"][-1]["grant"]
+    grant = dict([line for line in gw.lines() if line["event"] == "grant"][-1]["grant"])  # type: ignore[arg-type]
+    signature = grant.pop("signature")
     assert grant == {
         "type": "approval",
         "request_id": request,
@@ -891,6 +916,12 @@ def test_approval_reply_and_grant_line_name_what_was_approved(gw: Gateway) -> No
         "resource": "Environment::prod-checkout",
         "args_sha256": sha256_json(PROD),
     }
+    assert isinstance(signature, dict)
+    assert (signature["signed_at"], signature["requester"], signature["lab"]) == (
+        AFTER,
+        "Agent::agent",
+        True,
+    )
 
 
 def test_a_p4_denial_names_the_unbacked_claims_never_the_agents_words(gw: Gateway) -> None:

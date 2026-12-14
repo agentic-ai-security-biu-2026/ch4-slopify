@@ -4,6 +4,14 @@ Exit codes: 0 a proposal the grammar accepts is shown; 1 no proposal was accepte
 refused every attempt, the model declined, or the spend cap stopped it); 2 it cannot run (no
 credentials, an unpriced model, unusable input or policy files). Nothing is ever written.
 
+Providers: openai (default; needs TF_API_KEY and TF_BASE_URL), claude (needs Claude credentials),
+and fake: offline, deterministic, free and keyless, for trying the command (it spots a few
+English or Hebrew keywords for who, action and tier and proposes a prohibition, else declines).
+
+A proposal the grammar accepts is grammatical, not necessarily what you meant: its meaning is NOT
+checked. Compare who, action, tier and numbers with your sentence before signing; a WARNING line
+is printed when a tier or number word in your sentence disagrees with the proposal.
+
 The sentence is untrusted input to the model. Whatever it says (a prompt injection included), it
 can only produce a proposal, which must still pass the grammar and an engineer's sign-off.
 """
@@ -26,13 +34,22 @@ from clausewall.suggest.assistant import (
     suggest,
 )
 from clausewall.suggest.budget import Budget, BudgetError, rate_for
+from clausewall.suggest.crosscheck import warnings
 from clausewall.suggest.grammar import load_grammar, runbook_block
 from clausewall.suggest.language import language_name, script_language
 from clausewall.suggest.sanitize import InputError, clean_input, clean_text
 
 DEFAULT_PROVIDER = "openai"
 # The cheap model of the project's own live eval (eval/results/openai-Qwen--Qwen3-30B-...).
-DEFAULT_MODELS = {"openai": "Qwen/Qwen3-30B-A3B-Instruct-2507", "claude": "claude-haiku-5-5"}
+DEFAULT_MODELS = {
+    "openai": "Qwen/Qwen3-30B-A3B-Instruct-2507",
+    "claude": "claude-haiku-5-5",
+    "fake": "fake-offline",  # clausewall.suggest.offline: no network, no key, no cost
+}
+PROPOSED_LABEL = (
+    "Proposed rule — grammatical, meaning NOT checked: compare who, action, tier and numbers "
+    "with your sentence before signing:"
+)
 DEFAULT_MAX_USD = 0.05
 OPENAI_MAX_TOKENS = 400  # one sentence; also the worst case the spend cap reserves
 CANNOT_RUN, NOT_ACCEPTED = 2, 1
@@ -57,7 +74,9 @@ _LABELS = (
     r"Original",
     r"Attempt \d+ refused by the grammar",
     r"NO PROPOSAL",
-    r"Proposed rule(?: \([^)]*\))?",
+    re.escape(PROPOSED_LABEL.rstrip(":")),
+    r"Proposed rule[^:\n]*",
+    r"WARNING",
     r"Back-translation(?: \([^)]*\))?",
     r"Machine translation[^:]*",
     r"Suggested runbook text(?: \([^)]*\))?",
@@ -79,7 +98,12 @@ def clause_id(text: str) -> str:
 
 
 def build_model(provider: str, model: str) -> Model:
-    """A live adapter from ``agent.live``; the Claude SDK is imported only when asked for."""
+    """A live adapter from ``agent.live`` (the Claude SDK is imported only when asked for), or
+    the offline fake proposer for ``fake``."""
+    if provider == "fake":
+        from clausewall.suggest.offline import OfflineModel
+
+        return OfflineModel()
     if provider == "claude":
         from agent.live.claude_model import ClaudeModel  # the only importer of anthropic
 
@@ -107,7 +131,11 @@ def translation_paragraph(text: str) -> str:
 
 
 def render(
-    result: Suggestion, clause_id: str, existing: frozenset[str], language: str | None = None
+    result: Suggestion,
+    clause_id: str,
+    existing: frozenset[str],
+    language: str | None = None,
+    all_tiers: tuple[str, ...] = (),
 ) -> list[str]:
     lines = [f"Original:\n    {result.original}"]
     for n, attempt in enumerate(result.attempts, 1):
@@ -121,7 +149,8 @@ def render(
         return [*lines, f"NO PROPOSAL: {result.stopped}", NOTHING_ENFORCED]
     accepted = result.accepted
     lines += [
-        f"Proposed rule (accepted by the grammar):\n    {accepted.sentence}",
+        f"{PROPOSED_LABEL}\n    {accepted.sentence}",
+        *warnings(result.original, accepted.rule, all_tiers),
         f"Back-translation (what an engineer would sign):\n{_indent(accepted.back_translation)}",
     ]
     if result.translation and language:
@@ -173,7 +202,8 @@ def run(args: argparse.Namespace, factory: ModelFactory = build_model) -> int:
         print(f"NOT SUGGESTED: {exc}", file=sys.stderr)
         return CANNOT_RUN
     result = suggest(sentence, grammar, model, budget, args.attempts, translator)
-    lines = render(result, args.id, grammar.clause_ids, language)
+    tiers = tuple(sorted({env.tier for env in grammar.inputs.inventory.environments}))
+    lines = render(result, args.id, grammar.clause_ids, language, tiers)
     no_language = args.translate == AUTO and language is None and not sentence.isascii()
     print("\n".join([*lines, NO_LANGUAGE] if no_language and result.accepted else lines))
     return 0 if result.accepted is not None else NOT_ACCEPTED
@@ -203,9 +233,17 @@ def add_suggest_command(commands: "argparse._SubParsersAction[argparse.ArgumentP
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     cmd.add_argument("sentence", help="the rule, in any language or free English")
-    cmd.add_argument("--provider", choices=tuple(DEFAULT_MODELS), default=DEFAULT_PROVIDER)
     cmd.add_argument(
-        "--model", help=f"default: {DEFAULT_MODELS['openai']} (openai), claude-haiku-5-5 (claude)"
+        "--provider",
+        choices=tuple(DEFAULT_MODELS),
+        default=DEFAULT_PROVIDER,
+        help="openai (default), claude, or fake: offline, deterministic and keyless, to try "
+        "the command without a model (keyword-based; it is not a translator)",
+    )
+    cmd.add_argument(
+        "--model",
+        help=f"default: {DEFAULT_MODELS['openai']} (openai), claude-haiku-5-5 (claude), "
+        "fake-offline (fake)",
     )
     cmd.add_argument(
         "--max-usd",

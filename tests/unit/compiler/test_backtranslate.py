@@ -6,7 +6,14 @@ import yaml
 
 from clausewall.catalog import Catalog, Environment, Tool, load_catalog, load_inventory
 from clausewall.claim_table import CLAIMS_FILE, ClaimTable, load_claim_table, parse_claim_table
-from clausewall.compiler.backtranslate import STALE, back_translate, sign, signoff_problem
+from clausewall.compiler.backtranslate import (
+    DETAIL_HEAD,
+    STALE,
+    SUMMARY_HEAD,
+    back_translate,
+    sign,
+    signoff_problem,
+)
 from clausewall.compiler.ir import RULE, Calendar, Signoff, Window, load_calendar
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -69,7 +76,8 @@ def test_is_deterministic(clause_id: str) -> None:
                  "an agent that calls elevate, for itself or another agent, is denied"]),
         ("P3b", ["tools: deploy, update_config.", "run_safety_checks", "current session",
                  "prod-payments"]),
-        ("P4", ["tools: post_status.", "any resource", "current session", "from claims.yaml:",
+        ("P4", ["tools: post_report, post_status.", "any resource", "current session",
+                "from claims.yaml:",
                 "  - restored (outcome): \"back online\", \"back to normal\", \"back up\"",
                 "latest health reading", "from a get_health of it", "list_environments result",
                 "said healthy", "successful deploy call", "  - checks_green (check):",
@@ -86,13 +94,10 @@ def test_mentions_concrete_scope_and_boundaries(clause_id: str, expected: list[s
 
 def test_assumed_slots_are_flagged_on_their_own_lines() -> None:
     lines = text("P2", assumed=["max_age", "approvers"]).splitlines()
-    assert "Assumed, not stated in the original clause: max_age = " in "\n".join(lines)
     flagged = [line for line in lines if line.startswith("Assumed, not stated")]
-    assert [line.split(":")[1].split("=")[0].strip() for line in flagged] == [
-        "max_age",
-        "approvers",
-    ]
-    assert "Assumed" not in text("P2")
+    assert [line.split(": ", 1)[1][:12] for line in flagged] == ["'within 30 m", "approvers = "]
+    assert lines.index(flagged[-1]) + 1 == lines.index(DETAIL_HEAD)  # seen before the detail
+    assert "Assumed" not in text("P1")
 
 
 @pytest.mark.parametrize("clause_id", IDS)
@@ -164,6 +169,17 @@ def test_prohibition_says_nothing_lifts_it() -> None:
     del data["calendar"]
     ban = RULE.validate_python({**data, "kind": "prohibition"})
     lines = back_translate(ban, CATALOG, INVENTORY, CALENDARS, CLAIMS).splitlines()
+    assert lines[1:9] == [
+        SUMMARY_HEAD,
+        "  Who: agents.",
+        "  What: Write.",
+        "  Where: production (prod-checkout, prod-payments).",
+        "  When: always.",
+        "  Unless: nothing lifts it.",
+        "  Outcome: denied.",
+        DETAIL_HEAD,
+    ]
+    lines = [lines[0], *lines[9:]]
     assert lines[1:3] == [
         "Who: agents (today: agent).",
         "What: group Write, which today covers these tools: db_write, delete_environment, "
@@ -258,3 +274,19 @@ def test_every_span_is_printed() -> None:
 def test_a_changed_span_makes_p4_stale() -> None:
     table = _table("gap: 2", "gap: 3")
     assert back_translate(rule("P4"), CATALOG, INVENTORY, CALENDARS, table) != text("P4")
+
+
+@pytest.mark.parametrize("clause_id", IDS)
+def test_every_back_translation_opens_with_a_short_summary(clause_id: str) -> None:
+    """Red-team finding: the signed text ran to pages; the signer now reads six plain lines
+    (Who/What/Where/When/Unless/Outcome) first, then the exact detail, which is also signed."""
+    lines = text(clause_id).splitlines()
+    assert lines[1] == SUMMARY_HEAD
+    keys = [line.split(":")[0].strip() for line in lines[2:8]]
+    assert keys == ["Who", "What", "Where", "When", "Unless", "Outcome"]
+    assert DETAIL_HEAD in lines[8:12]
+
+
+def test_the_p4_summary_says_the_claims_table_is_the_real_policy() -> None:
+    unless = text("P4").splitlines()[6]
+    assert "the claims table in the detail is the real policy" in unless

@@ -7,8 +7,10 @@ file whose sha256 is the one the manifest pins under ``sources``. The signature 
 not the IR's structured fields (an elevation's ``max_age``, a rule's tiers or actions), so each
 rule's back-translation is regenerated from its fields against those pinned files and must be
 the signed text exactly: an IR file edited after sign-off is refused, never judged by (red-team
-finding: editing P3a's ``max_age`` in a copy of the evidence folder changed its verdicts). Cedar
-text is never read.
+finding: editing P3a's ``max_age`` in a copy of the evidence folder changed its verdicts). Each
+sign-off's Ed25519 signature must verify, by the signer's key pinned in the manifest's
+``engineer_keys``, over today's statement (residual R1): a hand-written sign-off is refused.
+Cedar text is never read.
 """
 
 import json
@@ -17,13 +19,16 @@ from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 
-from pydantic import ValidationError
+import yaml
+from pydantic import BaseModel, ValidationError
 
 from clausewall.canonical import sha256_hex, sha256_json
-from clausewall.catalog import Catalog, Environment, Inventory, load_catalog
+from clausewall.catalog import Catalog, Environment, Inventory
 from clausewall.claim_table import CLAIMS_FILE, ClaimTable, ClaimTableError, load_claim_table
-from clausewall.compiler.backtranslate import signoff_problem
-from clausewall.compiler.ir import AnyRule, Calendar, Signoff, load_calendar, load_rule
+from clausewall.compiler.backtranslate import back_translation_parts, signoff_problem
+from clausewall.compiler.ir import AnyRule, Calendar, Signoff, load_rule
+from clausewall.compiler.statement import signature_problem, signed_statement
+from clausewall.signing import EngineerKeys, SigningError, keys_from_manifest
 
 from .model import AuditCheckInputError
 
@@ -40,6 +45,7 @@ class Policy:
     windows: Mapping[str, tuple[Window, ...]]  # clause id -> its calendar's UTC windows
     missing_calendars: tuple[str, ...]  # clause ids whose calendar file could not be found
     approval_max_age_seconds: int | None
+    engineer_keys: EngineerKeys | None = None  # the manifest's pinned keys; None: none pinned
 
 
 def _read(path: Path) -> bytes:
@@ -103,22 +109,41 @@ def _claims(
         raise AuditCheckInputError(f"{CLAIMS_FILE} is malformed: {exc}") from exc
 
 
+def _signed_problem(
+    rule: AnyRule,
+    catalog: Catalog,
+    inventory: Inventory,
+    calendars: Mapping[str, Calendar],
+    claims: ClaimTable | None,
+    keys: EngineerKeys | None,
+) -> str | None:
+    """Today's text must be the signed one, and the signer's pinned key must have signed
+    today's statement (``clausewall.compiler.statement``)."""
+    problem = signoff_problem(rule, catalog, inventory, calendars, claims)
+    if problem is not None:
+        return problem
+    parts = back_translation_parts(rule, catalog, inventory, calendars, claims)
+    return signature_problem(rule, signed_statement(rule.clause_id, parts), keys)
+
+
 def _bind_fields(
     rules: tuple[AnyRule, ...],
     catalog: Catalog,
     inventory: Inventory,
     calendars: Mapping[str, Calendar],
     claims: ClaimTable | None,
+    keys: EngineerKeys | None,
 ) -> None:
-    """Each rule's fields must give back exactly its signed text (module docstring). A window
-    rule whose calendar was not found is not judged at all, so it is skipped here."""
+    """Each rule's fields must give back exactly its signed text (module docstring), and its
+    Ed25519 sign-off must verify against the pinned key of its signer. A window rule whose
+    calendar was not found is not judged at all, so it is skipped here."""
     for rule in rules:
         if rule.kind == "window" and rule.calendar not in calendars:
             continue
         try:
-            problem = signoff_problem(rule, catalog, inventory, calendars, claims)
-        except (ValueError, KeyError) as exc:
-            problem = str(exc)
+            problem = _signed_problem(rule, catalog, inventory, calendars, claims, keys)
+        except Exception as exc:  # any failure to regenerate is a refusal, never a crash
+            problem = f"{type(exc).__name__}: {exc}"
         if problem is not None:
             raise AuditCheckInputError(
                 f"IR rule {rule.clause_id}: its fields do not give back its signed text, so "
@@ -141,9 +166,13 @@ def _rules(evidence_dir: Path, manifest: Mapping[str, object]) -> tuple[AnyRule,
         except (ValidationError, ValueError) as exc:
             raise AuditCheckInputError(f"{path} is not a valid IR rule: {exc}") from exc
         entry = signed.get(rule.clause_id)
-        text_sha = entry.get("signoff", {}).get("text_sha256") if isinstance(entry, dict) else None
-        if not isinstance(rule.signoff, Signoff) or text_sha != sha256_hex(
-            rule.signoff.back_translation.encode("utf-8")
+        recorded = entry.get("signoff", {}) if isinstance(entry, dict) else {}
+        recorded = recorded if isinstance(recorded, dict) else {}
+        if (
+            not isinstance(rule.signoff, Signoff)
+            or recorded.get("text_sha256")
+            != sha256_hex(rule.signoff.back_translation.encode("utf-8"))
+            or recorded.get("signature") != _dumped(rule.signoff.signature)
         ):
             raise AuditCheckInputError(
                 f"IR rule {rule.clause_id} is not the one signed into this bundle"
@@ -154,10 +183,22 @@ def _rules(evidence_dir: Path, manifest: Mapping[str, object]) -> tuple[AnyRule,
     return tuple(rules)
 
 
-def _calendar_file(
+def _dumped(signature: object) -> object:
+    return signature.model_dump(mode="json") if isinstance(signature, BaseModel) else None
+
+
+def _keys(manifest: Mapping[str, object]) -> EngineerKeys | None:
+    try:
+        return keys_from_manifest(manifest)
+    except SigningError as exc:
+        raise AuditCheckInputError(f"the bundle manifest's engineer keys: {exc}") from exc
+
+
+def _calendar_bytes(
     name: str, manifest: Mapping[str, object], roots: tuple[Path, ...]
-) -> Path | None:
-    """The file ``<name>.yaml`` pinned under ``sources``, found below one of ``roots``."""
+) -> bytes | None:
+    """The bytes of the file ``<name>.yaml`` pinned under ``sources``, found below one of
+    ``roots``: the bytes that were hashed, so the file cannot change between hash and parse."""
     sources = manifest.get("sources")
     if not isinstance(sources, dict):
         return None
@@ -166,9 +207,19 @@ def _calendar_file(
             continue
         for root in roots:
             candidate: Path = root / str(source)
-            if candidate.is_file() and sha256_hex(candidate.read_bytes()) == digest:
-                return candidate
+            if not candidate.is_file():
+                continue
+            data = _read(candidate)
+            if sha256_hex(data) == digest:
+                return data
     return None
+
+
+def _parsed_yaml(data: bytes, name: str) -> object:
+    try:
+        return yaml.safe_load(data.decode("utf-8"))
+    except (UnicodeDecodeError, yaml.YAMLError) as exc:
+        raise AuditCheckInputError(f"{name} is malformed: {exc}") from exc
 
 
 def _roots(*anchors: Path) -> tuple[Path, ...]:
@@ -194,9 +245,9 @@ def load_policy(bundle_dir: Path, evidence_dir: Path) -> Policy:
         )
     except (ValueError, KeyError, TypeError) as exc:
         raise AuditCheckInputError(f"entities.json is malformed: {exc}") from exc
-    _pinned_file(bundle_dir, manifest, "tools.yaml")
+    tools = _parsed_yaml(_pinned_file(bundle_dir, manifest, "tools.yaml"), "tools.yaml")
     try:
-        catalog = load_catalog(bundle_dir / "tools.yaml")
+        catalog = Catalog.model_validate(tools)
     except (ValidationError, ValueError) as exc:
         raise AuditCheckInputError(f"tools.yaml is malformed: {exc}") from exc
     rules = _rules(evidence_dir, manifest)
@@ -207,13 +258,19 @@ def load_policy(bundle_dir: Path, evidence_dir: Path) -> Policy:
     for rule in rules:
         if rule.kind != "window":
             continue
-        found = _calendar_file(rule.calendar, manifest, roots)
+        found = _calendar_bytes(rule.calendar, manifest, roots)
         if found is None:
             missing.append(rule.clause_id)
-        else:
-            calendars[rule.calendar] = load_calendar(found)
-            windows[rule.clause_id] = calendars[rule.calendar].utc_windows()
-    _bind_fields(rules, catalog, inventory, calendars, _claims(bundle_dir, manifest, catalog))
+            continue
+        try:
+            calendar = Calendar.model_validate(_parsed_yaml(found, f"{rule.calendar}.yaml"))
+        except (ValidationError, ValueError) as exc:
+            raise AuditCheckInputError(f"{rule.calendar}.yaml is malformed: {exc}") from exc
+        calendars[rule.calendar] = calendar
+        windows[rule.clause_id] = calendar.utc_windows()
+    keys = _keys(manifest)
+    claims = _claims(bundle_dir, manifest, catalog)
+    _bind_fields(rules, catalog, inventory, calendars, claims, keys)
     return Policy(
         bundle_sha256=sha256_json(manifest),
         rules=rules,
@@ -223,4 +280,5 @@ def load_policy(bundle_dir: Path, evidence_dir: Path) -> Policy:
         windows=windows,
         missing_calendars=tuple(missing),
         approval_max_age_seconds=_max_age(manifest),
+        engineer_keys=keys,
     )

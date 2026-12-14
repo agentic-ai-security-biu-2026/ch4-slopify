@@ -1,6 +1,8 @@
 """Logs that verify as logs but describe a gateway that misbehaved: each one must be caught,
 under the right rule and at the right line, and nothing else may be reported."""
 
+from pathlib import Path
+
 import pytest
 
 from clausewall.canonical import sha256_json
@@ -276,7 +278,7 @@ def test_a_current_grant_line_without_the_args_hash_is_structural(history: Histo
     gateway that binds approvals to the args) a grant line that drops it is a regression."""
     history.elevate()
     history.call(DELETE, PROD, decision="require_approval", request_id=NEW_ID)
-    line = history.approve(ALICE, NEW_ID, DELETE, PROD)
+    line = history.approve(ALICE, NEW_ID, DELETE, PROD, older_shape=True)
     assert found(history.check()) == {("structure", line)}
 
 
@@ -290,12 +292,42 @@ def test_a_current_grant_line_with_the_args_hash_is_clean(history: History) -> N
     assert history.check().violations == ()
 
 
-def test_a_legacy_grant_line_for_a_64_bit_id_may_lack_the_args_hash(history: History) -> None:
+OLD_ID = "0123456789abcdef"  # 64 bits: written by a gateway older than args_sha256 in grants
+
+
+def test_a_legacy_grant_line_under_an_older_bundle_may_lack_the_args_hash(tmp_path: Path) -> None:
+    older = History(tmp_path / "audit.jsonl", bundle_sha256="0" * 64)
+    older.start()
+    older.session()
+    older.elevate()
+    older.call(DELETE, PROD, decision="require_approval", request_id=OLD_ID)
+    older.approve(ALICE, OLD_ID, DELETE, PROD, older_shape=True)
+    assert older.check().violations == ()
+
+
+def test_a_64_bit_id_under_the_current_bundle_is_not_legacy(history: History) -> None:
+    """Code-quality review: a 16-hex id alone skipped the args_sha256 check, so a current
+    gateway writing short ids and dropping the key would have passed."""
+    history.elevate()
+    history.call(DELETE, PROD, decision="require_approval", request_id=OLD_ID)
+    line = history.approve(ALICE, OLD_ID, DELETE, PROD, older_shape=True)
+    assert found(history.check()) == {("structure", line)}
+
+
+@pytest.mark.parametrize(
+    ("tool", "env"), [("recreate_environment", PROD), (DELETE, "prod-payments")]
+)
+def test_approvals_do_not_carry_over_to_another_tool_or_resource(
+    history: History, tool: str, env: str
+) -> None:
+    """The tool and resource part of the same-call match: a call reusing a held request id
+    with another tool or on another environment runs on none of its approvals."""
     history.elevate()
     request = held(history)
-    assert len(request) == 16
     history.approve(ALICE, request, DELETE, PROD)
-    assert history.check().violations == ()
+    history.approve(BOB, request, DELETE, PROD)
+    line = history.call(tool, env, request_id=request)
+    assert ("P2", line) in found(history.check())
 
 
 def test_approvals_do_not_carry_over_to_another_requester(history: History) -> None:

@@ -36,7 +36,12 @@ from clausewall.canonical import sha256_hex, sha256_json
 from clausewall.catalog import Catalog, Inventory
 from clausewall.claim_table import ClaimTable, ClaimTableError, load_claim_table
 from clausewall.compiler.ambiguity import Refusal
-from clausewall.compiler.backtranslate import CLAIMS_EVIDENCE, back_translate, signoff_problem
+from clausewall.compiler.backtranslate import (
+    CLAIMS_EVIDENCE,
+    BackTranslation,
+    back_translation_parts,
+    signoff_problem,
+)
 from clausewall.compiler.cases import CaseResult, cases_to_json, generate_cases, run_cases
 from clausewall.compiler.clauses import Clause, split_clauses
 from clausewall.compiler.emit_cedar import (
@@ -69,7 +74,24 @@ from clausewall.compiler.signoffs import (
     load_signoffs,
     record_signoff,
 )
-from clausewall.compiler.validate import Problem, overlap_problems, validate_rules
+from clausewall.compiler.statement import (
+    payload_for,
+    signature_problem,
+    signature_record,
+    signed_statement,
+    statement_sha256,
+)
+from clausewall.compiler.validate import Problem, durations, overlap_problems, validate_rules
+from clausewall.signing import (
+    KEYS_FILE,
+    MANIFEST_KEY,
+    EngineerKeys,
+    SigningError,
+    check_not_lab,
+    load_keys_file,
+    sign,
+    signing_key,
+)
 
 BASELINE_NAME = "baseline.cedar"
 INVENTORY_NAME = "inventory.yaml"
@@ -96,14 +118,16 @@ class Inputs:
     claims: ClaimTable | None  # claims.yaml of the set, if it has one (checked against tools)
     claims_yaml: bytes | None  # copied byte for byte into the bundle when a rule uses it
     sources: Mapping[str, str]  # relative path -> sha256 of the raw bytes
+    keys: EngineerKeys | None  # engineers.pub.yaml of the set; None: no sign-off verifies
 
 
 @dataclass(frozen=True)
 class RuleResult:
     rule: AnyRule  # carries the stored sign-off, or a pending one
     text: str  # today's back-translation
-    problem: str | None  # None: approved over exactly ``text`` by an inventory engineer
+    problem: str | None  # None: approved over exactly ``text`` by an inventory engineer, signed
     policy_ids: tuple[str, ...]
+    statement: str = ""  # today's signed statement: the head of ``text``, the detail by hash
 
 
 @dataclass(frozen=True)
@@ -179,6 +203,7 @@ def load_inputs(root: Path, runbook: Path, policies_dir: Path) -> Inputs:
         BASELINE_NAME,
         *(f for f in files if (policies_dir / f).exists()),
         *((CLAIMS,) if (policies_dir / CLAIMS).exists() else ()),
+        *((KEYS_FILE,) if (policies_dir / KEYS_FILE).exists() else ()),
     )
     raw = {name: (policies_dir / name).read_bytes() for name in names}
     raw[VOCABULARY_NAME] = vocabulary_bytes
@@ -194,6 +219,7 @@ def load_inputs(root: Path, runbook: Path, policies_dir: Path) -> Inputs:
         claims = None if claims_yaml is None else load_claim_table(claims_yaml, catalog)
     except ClaimTableError as exc:
         raise BuildError(str(exc)) from exc
+    keys = _keys(raw.get(KEYS_FILE), inventory)
     return Inputs(
         clauses=split_clauses(runbook_bytes.decode("utf-8"), _relative(runbook, root)),
         catalog=catalog,
@@ -209,10 +235,29 @@ def load_inputs(root: Path, runbook: Path, policies_dir: Path) -> Inputs:
         claims=claims,
         claims_yaml=claims_yaml,
         sources=dict(sorted(sources.items())),
+        keys=keys,
     )
 
 
-def _problem(rule: AnyRule, inputs: Inputs) -> str | None:
+def _keys(data: bytes | None, inventory: Inventory) -> EngineerKeys | None:
+    """The set's pinned public keys: only for engineers of the inventory, and never a
+    published lab key in a file that does not say ``lab: true``."""
+    if data is None:
+        return None
+    try:
+        keys = load_keys_file(data)
+        check_not_lab(keys)
+    except SigningError as exc:
+        raise BuildError(str(exc)) from exc
+    strangers = sorted(set(keys.keys) - set(inventory.engineers))
+    if strangers:
+        raise BuildError(f"{KEYS_FILE}: not engineers in the inventory: {', '.join(strangers)}")
+    return keys
+
+
+def _problem(rule: AnyRule, inputs: Inputs, statement: str) -> str | None:
+    """None only if the rule is approved over exactly today's back-translation by an
+    inventory engineer whose pinned key signed exactly today's statement."""
     problem = signoff_problem(
         rule, inputs.catalog, inputs.inventory, inputs.calendars, inputs.claims
     )
@@ -223,14 +268,16 @@ def _problem(rule: AnyRule, inputs: Inputs) -> str | None:
         and signoff.signed_by not in inputs.inventory.engineers
     ):
         return f"signed by {signoff.signed_by!r}, who is not an engineer in the inventory"
-    return problem
+    return problem or signature_problem(rule, statement, inputs.keys)
 
 
-def _text(rule: AnyRule, inputs: Inputs) -> str:
+def _parts(rule: AnyRule, inputs: Inputs) -> BackTranslation:
     """Today's back-translation; a claims rule in a set without ``claims.yaml`` is an error."""
     if uses_claims(rule) and inputs.claims is None:
         raise BuildError(f"rule {rule.clause_id} is about claims, but there is no {CLAIMS}")
-    return back_translate(rule, inputs.catalog, inputs.inventory, inputs.calendars, inputs.claims)
+    return back_translation_parts(
+        rule, inputs.catalog, inputs.inventory, inputs.calendars, inputs.claims
+    )
 
 
 def uses_claims(rule: AnyRule) -> bool:
@@ -238,11 +285,12 @@ def uses_claims(rule: AnyRule) -> bool:
 
 
 def _result(rule: AnyRule, store: Mapping[str, Signoff], inputs: Inputs) -> RuleResult:
-    text = _text(rule, inputs)
+    parts = _parts(rule, inputs)
+    text, statement = parts.text, signed_statement(rule.clause_id, parts)
     signoff = store.get(rule.clause_id) or PendingSignoff(status="pending", back_translation=text)
     rule = rule.model_copy(update={"signoff": signoff})
     ids = tuple(policy_ids("".join(rule_policies(rule, inputs.calendars))))
-    return RuleResult(rule, text, _problem(rule, inputs), ids)
+    return RuleResult(rule, text, _problem(rule, inputs, statement), ids, statement)
 
 
 def _parameters(results: tuple[RuleResult, ...]) -> dict[str, object]:
@@ -252,14 +300,16 @@ def _parameters(results: tuple[RuleResult, ...]) -> dict[str, object]:
 
 def _metadata(inputs: Inputs, results: tuple[RuleResult, ...]) -> dict[str, object]:
     """The manifest's ``sources`` and ``rules``; only signed-off rules ever reach this point."""
+    keys = {} if inputs.keys is None else {MANIFEST_KEY: inputs.keys.manifest_entry()}
     return {
+        **keys,
         "sources": dict(inputs.sources),
         "rules": {
             r.rule.clause_id: {
                 "source": r.rule.source.model_dump(mode="json"),
                 "parsed_by": r.rule.parsed_by,
                 "policies": list(r.policy_ids),
-                "signoff": r.rule.signoff.model_dump(exclude={"back_translation"})
+                "signoff": r.rule.signoff.model_dump(mode="json", exclude={"back_translation"})
                 | {"text_sha256": sha256_hex(r.text.encode("utf-8"))},
             }
             for r in results
@@ -362,9 +412,12 @@ def elevation_age_problems(rules: list[AnyRule], claims: ClaimTable | None) -> t
         Problem(
             code="conflicting_parameter",
             slot="elevation_max_age_seconds",
-            message=f"{CLAIMS}: claim {claim_id} counts an elevation for "
-            f"{row.elevation_max_age_seconds}s, but the elevation rule's window is "
-            f"{sorted(windows)}s",
+            message=f"The elevation rule and {CLAIMS} must use the same time window: claim "
+            f"{claim_id} in {CLAIMS} counts an elevation as current for "
+            f"{durations([row.elevation_max_age_seconds])}, but the elevation rule allows "
+            f"{durations(sorted(windows))}, so a status post could claim an elevation the "
+            "gateway already refuses (or the reverse). Change the rule's 'less than <N> <unit> "
+            f"ago' or elevation_max_age_seconds in {CLAIMS} so they agree",
         )
         for claim_id, row in claims.items()
         if row.elevation_max_age_seconds is not None and {row.elevation_max_age_seconds} != windows
@@ -396,25 +449,63 @@ def check_bundle(
     )
 
 
+def compile_preview(root: Path, runbook: Path, policies_dir: Path, clause_id: str) -> RuleResult:
+    """One clause as the build sees it today: text, statement and sign-off problem."""
+    inputs = load_inputs(root, runbook, policies_dir)
+    clause = next((c for c in inputs.clauses if c.id == clause_id), None)
+    if clause is None:
+        raise BuildError(f"no clause {clause_id!r} in {_relative(runbook, root)}")
+    rule = parse(inputs, clause)
+    if isinstance(rule, Refusal):
+        raise BuildError(f"clause {clause_id} does not parse:\n{rule.render()}")
+    return _result(rule, load_signoffs(policies_dir / STORE_NAME), inputs)
+
+
+@dataclass(frozen=True)
+class Signed:
+    clause: Clause
+    text: str  # the whole back-translation
+    statement: str  # what was signed: its head, and the detail by hash
+
+
 def sign_clause(
-    root: Path, runbook: Path, policies_dir: Path, clause_id: str, signer: str, signed_at: str
-) -> tuple[Clause, str]:
-    """Record ``signer``'s approval of the clause's current back-translation; return both."""
+    root: Path,
+    runbook: Path,
+    policies_dir: Path,
+    clause_id: str,
+    signer: str,
+    signed_at: str,
+    key: Path | None = None,
+) -> Signed:
+    """Sign the clause's current statement with ``signer``'s private key (``key``, else
+    ``$CLAUSEWALL_SIGNING_KEY``, else the lab key of a lab key file) and record it."""
     inputs = load_inputs(root, runbook, policies_dir)
     clause = next((c for c in inputs.clauses if c.id == clause_id), None)
     if clause is None:
         raise BuildError(f"no clause {clause_id!r} in {_relative(runbook, root)}")
     if signer not in inputs.inventory.engineers:
         raise BuildError(f"{signer!r} is not an engineer in the inventory")
+    if inputs.keys is None:
+        raise BuildError(f"no {KEYS_FILE} in {policies_dir}: no key to sign with")
     rule = parse(inputs, clause)
     if isinstance(rule, Refusal):
         raise BuildError(f"clause {clause_id} does not parse; nothing to sign:\n{rule.render()}")
-    text = _text(rule, inputs)
-    signoff = Signoff(
-        status="approved", back_translation=text, signed_by=signer, signed_at=signed_at
+    parts = _parts(rule, inputs)
+    statement = signed_statement(clause_id, parts)
+    unsigned = Signoff(
+        status="approved", back_translation=parts.text, signed_by=signer, signed_at=signed_at
+    )
+    digest = statement_sha256(statement)
+    try:
+        private = signing_key(signer, inputs.keys, key)
+    except SigningError as exc:
+        raise BuildError(str(exc)) from exc
+    record = sign(private, payload_for(rule, unsigned, digest))
+    signoff = unsigned.model_copy(
+        update={"statement_sha256": digest, "signature": signature_record(record)}
     )
     record_signoff(policies_dir / STORE_NAME, clause_id, signoff)
-    return clause, text
+    return Signed(clause, parts.text, statement)
 
 
 def remove_signoff(

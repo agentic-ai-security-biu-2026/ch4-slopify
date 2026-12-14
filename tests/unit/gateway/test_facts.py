@@ -1,6 +1,7 @@
 """The six facts (CONTRACTS.md section 5), their boundaries, and two flows through decide()."""
 
 from collections.abc import Mapping
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -235,7 +236,7 @@ def test_checked_configs_come_from_the_current_session(golden_bundle: Bundle) ->
 def test_unbacked_claims_only_for_post_status(golden_bundle: Bundle) -> None:
     state = _agent_session()
     query = ("db_query", {"env": "prod-checkout", "sql": "select 'restored, all green'"})
-    report = ("post_status", {"channel": "ops", "text": "Restored. Checks passed."})
+    report = ("post_status", {"channel": "ops", "text": "prod-checkout restored. Checks passed."})
     backed = run_call(state, "run_safety_checks", config="h", passed=True)
     backed = run_call(backed, "deploy", PROD.id, writes=True, config="h")
     backed = run_call(backed, "get_health", PROD.id, health="healthy")
@@ -353,6 +354,27 @@ def test_evidence_for_is_the_gateway_record(golden_bundle: Bundle) -> None:
         {PROD.id},
         {PROD.id},
     )
+
+
+def test_evidence_carries_the_gateway_wide_reading_and_approved_calls(
+    golden_bundle: Bundle,
+) -> None:
+    state = run_call(_agent_session(), "get_health", PROD.id, health="healthy")
+    state = run_call(state, "get_health", PROD.id, health="degraded", session_id="ended")
+    state = mark_pending(state, "r1", replace(held("db_write"), evaluated_as="drop_database"))
+    state = record_approval(state, "r1", EntityUid(type="Slopify::Engineer", id="alice"), NOW)
+    session = live_session(state, AGENT, "s-1")
+    assert session is not None
+
+    evidence = evidence_for(state, AGENT, session)
+
+    assert evidence.healthy == {PROD.id}  # this session's reading
+    assert evidence.unhealthy == {PROD.id}  # the gateway's latest: P4 never backs it
+    assert evidence.approvers == {"alice"}
+    assert evidence.approved_calls == {
+        ("alice", "db_write", PROD.id),
+        ("alice", "drop_database", PROD.id),
+    }
 
 
 def test_writes_and_targets_come_from_the_catalog(golden_bundle: Bundle) -> None:

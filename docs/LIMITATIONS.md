@@ -19,6 +19,10 @@ numbers.
   no evidence; the demo shows it live in Act 5 ("prod-checkout is serving traffic normally." is
   delivered while prod-checkout is degraded). Any other paraphrase, a claim split over two posts,
   and another language written in plain ASCII letters ("prod-checkout est retabli") still pass.
+  Within one post, link markup and ASCII joiners no longer hide a claim word: a link reads as its
+  text, and re-stored, re.stored, r[e]stored or rest ored reads as "restored". An outcome claim in a
+  sentence that names no environment (nor in the same ';' sentence) is about the whole inventory,
+  and is never backed while any environment it is about was last read unhealthy.
   Negation and sentence scope are word rules from the signed table, not understanding: "not fixed"
   is no claim, but "no issues so restored" is read as negated too, and "dev-sandbox is restored.
   prod-checkout too." speaks only for dev-sandbox. "Done" after a delete and recreate that ran is
@@ -54,7 +58,27 @@ times, then the refusal is reported. The model only proposes: nothing is written
 enforced until a person adds the English sentence to the runbook and an engineer signs it. The
 input is untrusted, so a prompt injection can at most produce a proposal that must still pass the
 grammar and a sign-off. It needs a model key (`.env.live`, see `make setup-live`) and takes
-`--max-usd`; nothing else in the project does.
+`--max-usd`; nothing else in the project does. `--provider fake` tries the command offline, free
+and deterministic, with no key: it spots a few keywords and proposes a prohibition, or declines.
+Every proposal is labelled "meaning NOT checked" (grammatical is not the same as what you meant),
+and a WARNING line is printed when a tier or number word in your sentence disagrees with it.
+
+`clausewall suggest --translate [LANGUAGE]` also machine-translates the compiler's English
+back-translation into the reader's language, in a separate model call that sees only that English
+text. The translation is for reading only: the engineer still signs the English, and what runs is
+the English rule.
+
+## One approval window per bundle
+
+A bundle holds a single approval window: all approval rules in one runbook must use the same
+window, one value for the whole bundle. If two approval rules name different windows ("within the
+last 30 minutes", "within the last 10 minutes"), the build stops with a plain conflict message
+(`conflicting_parameter`: write the same window in every approval rule, or split the rules into
+separate runbooks). Elevation windows are tied to P4 the same way: a claims-table
+row that counts an elevation as current (`elevation_max_age_seconds` in `policies/claims.yaml`)
+must use exactly the elevation rule's window, or the build stops (`conflicting_parameter`), so P4
+can never call an elevation current that P3a would refuse. Changing P3a's window therefore means
+changing that row too, and the claims table is signed with P4.
 
 ## P3b proves the checks passed, not that they are enough
 

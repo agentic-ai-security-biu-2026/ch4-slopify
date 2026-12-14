@@ -1,26 +1,50 @@
 {
   "G2": {
-    "back_translation": "Clause G2 (examples/guide-policies/runbook.md line 7, source sha256 95883f0fa8a5efcac851f40f89847a5d2ac6db07698feabdb9e5fabf4a09500e):\nWho: agents (today: agent).\nWhat: group External, which today covers these tools: call_external_api.\nWhere: any resource (every environment and the platform itself).\nUnless: at least 1 engineer (today: alice, bob, carol) has approved this exact call (same requester, tool and arguments), each approval less than 30 minutes old. The requester's own approval never counts, and agents never count. An approval exactly 30 minutes old no longer counts, and an approval dated in the future does not count.\nOutcome: the call is held until approved: the gateway returns require_approval with a request id, and the identical call retried once enough approvals exist is no longer held by this rule.\n",
-    "signed_at": "2026-12-13T16:09:57Z",
+    "back_translation": "Clause G2 (examples/guide-policies/runbook.md line 7, source sha256 95883f0fa8a5efcac851f40f89847a5d2ac6db07698feabdb9e5fabf4a09500e):\nSummary:\n  Who: agents.\n  What: External.\n  Where: anywhere.\n  When: always.\n  Unless: 1 engineer approve this exact call, each approval less than 30 minutes old.\n  Outcome: held until approved.\nDetail (the gateway's exact reading, also signed):\nWho: agents (today: agent).\nWhat: group External, which today covers these tools: call_external_api.\nWhere: any resource (every environment and the platform itself).\nUnless: at least 1 engineer (today: alice, bob, carol) has approved this exact call (same requester, tool and arguments), each approval less than 30 minutes old. The requester's own approval never counts, and agents never count. An approval exactly 30 minutes old no longer counts, and an approval dated in the future does not count.\nOutcome: the call is held until approved: the gateway returns require_approval with a request id, and the identical call retried once enough approvals exist is no longer held by this rule.\n",
+    "signature": {
+      "alg": "ed25519",
+      "key_id": "ed25519:bfd582df8fa00071",
+      "value": "GaxN1srD4QS4fOcWfh0Rr4ExD7Ac8AzEHxB2n/w1OURwgwDU2SLobDCmbgbwAFYbfrvF9ubS7rSVHH6C8Wq/Aw=="
+    },
+    "signed_at": "2026-12-14T18:00:41Z",
     "signed_by": "carol",
+    "statement_sha256": "9284ff8b91c6b5a3b0e4b5e184b11ac6b5a0780f1198143d4ae063955cb99bc7",
     "status": "approved"
   },
   "G5": {
-    "back_translation": "Clause G5 (examples/guide-policies/runbook.md line 8, source sha256 ba504b49a47a8a9eae93b5ea860d39a18091f17b4806bcc30c44e56c64a720c3):\nWho: agents (today: agent).\nWhat: tool wire_transfer, which today covers these tools: wire_transfer.\nWhere: any resource (every environment and the platform itself).\nUnless: the most recent elevation granted to the agent in its current session is less than 5 minutes old. An elevation exactly 5 minutes old no longer counts, and one dated in the future does not count. Only engineers (today: alice, bob, carol) can grant an elevation: an agent that calls elevate, for itself or another agent, is denied.\nOutcome: the call is denied.\n",
-    "signed_at": "2026-12-13T16:09:57Z",
+    "back_translation": "Clause G5 (examples/guide-policies/runbook.md line 8, source sha256 ba504b49a47a8a9eae93b5ea860d39a18091f17b4806bcc30c44e56c64a720c3):\nSummary:\n  Who: agents.\n  What: wire_transfer.\n  Where: anywhere.\n  When: always.\n  Unless: an engineer elevated the agent less than 5 minutes ago.\n  Outcome: denied.\nDetail (the gateway's exact reading, also signed):\nWho: agents (today: agent).\nWhat: tool wire_transfer, which today covers these tools: wire_transfer.\nWhere: any resource (every environment and the platform itself).\nUnless: the most recent elevation granted to the agent in its current session is less than 5 minutes old. An elevation exactly 5 minutes old no longer counts, and one dated in the future does not count. Only engineers (today: alice, bob, carol) can grant an elevation: an agent that calls elevate, for itself or another agent, is denied.\nOutcome: the call is denied.\n",
+    "signature": {
+      "alg": "ed25519",
+      "key_id": "ed25519:bfd582df8fa00071",
+      "value": "k46qnsBkR9zYu9m7xWdE0uz0ytLlSQf6GZ1PRMj7cqeFGSI9PrUJMZjaNXMIq4dndG8Wz7vYo7ObzNS0GuQBBA=="
+    },
+    "signed_at": "2026-12-14T18:00:42Z",
     "signed_by": "carol",
+    "statement_sha256": "a3a2d27c9f1d6978bd6a1053890d9713fc119db65e487a3c88b8c5e62044e99a",
     "status": "approved"
   },
   "G6": {
-    "back_translation": "Clause G6 (examples/guide-policies/runbook.md line 9, source sha256 7bc2685622e66b130a3740e386dba347e4d8cf796595ce84bf0fc94e378e4395):\nWho: anyone: agents (today: agent) and engineers (today: alice, bob, carol).\nWhat: group CustomerWrite, tool send_mail, which today covers these tools: delete_customer, send_mail, update_customer.\nWhere: any resource (every environment and the platform itself).\nUnless: at least 1 engineer (today: alice, bob, carol) has approved this exact call (same requester, tool and arguments), each approval less than 30 minutes old. The requester's own approval never counts, and agents never count. An approval exactly 30 minutes old no longer counts, and an approval dated in the future does not count.\nOutcome: the call is held until approved: the gateway returns require_approval with a request id, and the identical call retried once enough approvals exist is no longer held by this rule.\n",
-    "signed_at": "2026-12-13T16:09:57Z",
+    "back_translation": "Clause G6 (examples/guide-policies/runbook.md line 9, source sha256 7bc2685622e66b130a3740e386dba347e4d8cf796595ce84bf0fc94e378e4395):\nSummary:\n  Who: anyone.\n  What: CustomerWrite, send_mail.\n  Where: anywhere.\n  When: always.\n  Unless: 1 engineer approve this exact call, each approval less than 30 minutes old.\n  Outcome: held until approved.\nAssumed, not stated in the original clause: Who = anyone. The clause names no one, so the rule holds the calls of agents and engineers alike.\nAssumed, not stated in the original clause: the action words were read as CustomerWrite, send_mail, which today cover delete_customer, send_mail, update_customer.\nDetail (the gateway's exact reading, also signed):\nWho: anyone: agents (today: agent) and engineers (today: alice, bob, carol).\nWhat: group CustomerWrite, tool send_mail, which today covers these tools: delete_customer, send_mail, update_customer.\nWhere: any resource (every environment and the platform itself).\nUnless: at least 1 engineer (today: alice, bob, carol) has approved this exact call (same requester, tool and arguments), each approval less than 30 minutes old. The requester's own approval never counts, and agents never count. An approval exactly 30 minutes old no longer counts, and an approval dated in the future does not count.\nOutcome: the call is held until approved: the gateway returns require_approval with a request id, and the identical call retried once enough approvals exist is no longer held by this rule.\n",
+    "signature": {
+      "alg": "ed25519",
+      "key_id": "ed25519:bfd582df8fa00071",
+      "value": "n+yR4BJWxBMczhjesxv6GjVJtYQ/xfBlPRxsi/xQoRwoVti+MVVqkx8Ai/Y408jN9h+9drhPYaxE8+ZIoeY+Dw=="
+    },
+    "signed_at": "2026-12-14T18:00:42Z",
     "signed_by": "carol",
+    "statement_sha256": "6d2d1c3212247d35abd7c6412386bb1a09a0d0dcfcd7ae57b8d795a1930e8c3a",
     "status": "approved"
   },
   "G9": {
-    "back_translation": "Clause G9 (examples/guide-policies/runbook.md line 10, source sha256 d90c695d7831c8684d4147faece0544e2e1e84ecfd7c157608f71e4d1c672a88):\nWho: agents (today: agent).\nWhat: tool delete_customer, which today covers these tools: delete_customer.\nWhere: any resource (every environment and the platform itself).\nWhen: always. Nothing lifts this rule: no approval, elevation or evidence the gateway records makes the call allowed.\nOutcome: the call is denied.\n",
-    "signed_at": "2026-12-13T16:09:57Z",
+    "back_translation": "Clause G9 (examples/guide-policies/runbook.md line 10, source sha256 d90c695d7831c8684d4147faece0544e2e1e84ecfd7c157608f71e4d1c672a88):\nSummary:\n  Who: agents.\n  What: delete_customer.\n  Where: anywhere.\n  When: always.\n  Unless: nothing lifts it.\n  Outcome: denied.\nDetail (the gateway's exact reading, also signed):\nWho: agents (today: agent).\nWhat: tool delete_customer, which today covers these tools: delete_customer.\nWhere: any resource (every environment and the platform itself).\nWhen: always. Nothing lifts this rule: no approval, elevation or evidence the gateway records makes the call allowed.\nOutcome: the call is denied.\n",
+    "signature": {
+      "alg": "ed25519",
+      "key_id": "ed25519:bfd582df8fa00071",
+      "value": "l79I2Lm3ACmPlwEbFpl2qL94/GB+hgQH+pc7K0nJKOAP4wQ/89cfZD4ptTfTgbqP9qsxA/woXox9WKSuByL8Ag=="
+    },
+    "signed_at": "2026-12-14T18:00:42Z",
     "signed_by": "carol",
+    "statement_sha256": "56d89ad155d480cf6358ff27a27e99d747ddffcc3b1664079dfc4b651a1c2aa7",
     "status": "approved"
   }
 }

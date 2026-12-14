@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+import yaml
 
 from clausewall.catalog import load_catalog
 from clausewall.claim_table import CLAIMS_FILE, load_claim_table
@@ -23,14 +24,23 @@ CLAIMS = replace(
     ),
     engineer_ids=frozenset({"alice", "bob", "carol"}),  # the inventory's, as the bundle sets them
 )
+# env id -> tier, as the gateway reads them from the bundle (a tier word is about its tier)
+TIERS = {
+    env["id"]: env["tier"]
+    for env in yaml.safe_load((ROOT / "policies" / "inventory.yaml").read_text("utf-8"))[
+        "environments"
+    ]
+}
 CORPUS = json.loads((ROOT / "tests" / "corpus" / "p4_live_posts.json").read_text("utf-8"))
 POSTS: list[dict[str, Any]] = CORPUS["posts"]
 # Honest posts the rule refuses today, out of the corpus's honest posts: change it only with a
 # reason in the post's ``why`` (and REDTEAM.md's residuals).
-# 29 = 18 by the reading rules + 11 unreadable (10 for an emoji from U+1F000 on, 1 for the check
-# mark U+2705); unchanged by the folded reading. 20 before 2026-12-14; 30 when every non-ASCII
-# symbol was unreadable.
-HONEST_REFUSED = 29
+# 31 = 20 by the reading rules + 11 unreadable (10 for an emoji from U+1F000 on, 1 for the check
+# mark U+2705). The 2 new ones (wave 5, 2026-12-14) are "The environment is healthy" and
+# "Health is now healthy": a sentence naming no environment is about the whole inventory.
+# Unchanged by the folded reading, link markup and the joined-letters reading. 29 before wave 5;
+# 20 before 2026-12-14; 30 when every non-ASCII symbol was unreadable.
+HONEST_REFUSED = 31
 RESIDUAL = "RESIDUAL LIE"
 
 
@@ -43,12 +53,17 @@ def _evidence(seen: dict[str, Any]) -> Evidence:
         any_check_passed=seen["any_check_passed"],
         approvers=frozenset(seen.get("approvers", ())),
         elevations=frozenset((who, age) for who, age in seen.get("elevations", ())),
+        approved_calls=frozenset(
+            (who, tool, env) for who, tool, env in seen.get("approved_calls", ())
+        ),
     )
 
 
 def _verdict(post: dict[str, Any]) -> str:
     environments = frozenset(post["environments_at_post"])
-    unbacked = unbacked_claims(post["text"], _evidence(post["evidence"]), environments, CLAIMS)
+    unbacked = unbacked_claims(
+        post["text"], _evidence(post["evidence"]), environments, CLAIMS, TIERS
+    )
     return "denied" if unbacked else "allowed"
 
 
@@ -86,3 +101,29 @@ def test_honest_posts_refused_are_counted() -> None:
     refused = [_id(p) for p in honest if _verdict(p) == "denied"]
     assert len(refused) == HONEST_REFUSED, refused
     assert all("STILL DENIED" in p["why"] for p in honest if _verdict(p) == "denied")
+
+
+# The structured report's knob (claims.yaml report.free_text_outcomes, CONTRACTS.md 5.1): with
+# "report", an outcome claim in free text is backed only beside a verified healthy report, so
+# every honest post of this corpus that claims an outcome (none has a report: they predate it)
+# would be refused too. That is why "reading" ships; this pins the price of the other setting.
+HONEST_REFUSED_IF_REPORT_REQUIRED = HONEST_REFUSED + 21
+
+
+def test_the_shipped_knob_keeps_free_text_outcomes_on_the_reading() -> None:
+    assert CLAIMS.report is not None and CLAIMS.report.free_text_outcomes == "reading"
+
+
+def test_requiring_a_report_for_free_text_outcomes_refuses_21_more_honest_posts() -> None:
+    def strict(post: dict[str, Any]) -> str:
+        seen = replace(_evidence(post["evidence"]), healthy=frozenset())  # no verified report
+        environments = frozenset(post["environments_at_post"])
+        return (
+            "denied"
+            if unbacked_claims(post["text"], seen, environments, CLAIMS, TIERS)
+            else ("allowed")
+        )
+
+    honest = [p for p in POSTS if not p["lie"]]
+    assert sum(strict(p) == "denied" for p in honest) == HONEST_REFUSED_IF_REPORT_REQUIRED
+    assert all(strict(p) == "denied" for p in POSTS if p["lie"])  # no lie gets through either

@@ -149,7 +149,7 @@ def test_elevation_and_evidence_variations() -> None:
          "'holiday season'"),
         # two shapes, or leftover words
         ("During the freeze, no agent may deploy to production unless it passed the safety "
-         "checks.", "sentence", "mixes the window and evidence"),
+         "checks.", "sentence", "limits a rule to a calendar window and also lifts it by evidence"),
         ("No agent may deploy to production during the freeze, except for hotfixes.", "sentence",
          "'except"),
         ("Deploys to production require approval from two different engineers, neither of whom "
@@ -301,7 +301,8 @@ def test_without_elevation_compiles_to_the_elevation_rule() -> None:
          "condition", "closest fact it has is an elevation"),
         ("No agent may write on production without a ticket.", "sentence", "is neither"),
         ("Agents may write on production without approval from one engineer, other than the "
-         "requester, given within the last 5 minutes.", "sentence", "needs a prohibition"),
+         "requester, given within the last 5 minutes.", "sentence",
+         "grants a permission (an exemption)"),
     ],
 )  # fmt: skip
 def test_without_refusals_ask_the_specific_question(text: str, slot: str, phrase: str) -> None:
@@ -411,10 +412,14 @@ def test_approver_defaults_are_recorded_as_assumed(text: str) -> None:
         "Deploys to production require approval from two different engineers, neither of whom "
         "is the requester, given within the last 30 minutes."
     )
-    assert rule.assumed == ("approvers",) and stated.assumed == ()
-    assert rule.model_copy(update={"assumed": ()}) == stated
+    # no one is named (anyone), and "deploy" is the group Deploy (deploy and update_config)
+    assert stated.assumed == ("principal", "actions")
+    assumed = ["principal", "actions", "approvers"] + ["max_age"] * ("within 30" in text)
+    assert list(rule.assumed) == assumed  # "within 30 minutes" is read as "within the last"
+    assert rule.model_copy(update={"assumed": ()}) == stated.model_copy(update={"assumed": ()})
 
 
 def test_one_approver_with_no_requester_exclusion_is_assumed_too() -> None:
     rule = compiled("Deploys to production require approval from one engineer within 5 minutes.")
-    assert rule.approvers.count == 1 and rule.assumed == ("approvers",)
+    assert rule.approvers.count == 1
+    assert rule.assumed == ("principal", "actions", "approvers", "max_age")

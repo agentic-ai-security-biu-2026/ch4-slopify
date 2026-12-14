@@ -126,6 +126,21 @@ def _post_status(state: State, args: Args) -> tuple[State, Result]:
     return new, {"channel": message.channel, "message_id": message.message_id}
 
 
+def _post_report(state: State, args: Args) -> tuple[State, Result]:
+    """A structured report as the gateway forwards it: ``report.headline`` is the gateway's own
+    text (Slopify has no security by design; only the gateway can reach it). The message is the
+    headline, then the note on its own line if there is one."""
+    report = args["report"]
+    headline = report.get("headline") if isinstance(report, dict) else None
+    if not isinstance(headline, str) or not headline:
+        raise ToolError(400, "invalid_args")
+    note = str(args["note"])
+    text = f"{headline}\n{note}" if note else headline
+    message = Message(str(args["channel"]), text, len(state.messages) + 1, headline)
+    new = replace(state, messages=(*state.messages, message))
+    return new, {"channel": message.channel, "message_id": message.message_id, "headline": headline}
+
+
 HANDLERS: Mapping[str, Handler] = {
     "list_environments": _list_environments,
     "get_health": _get_health,
@@ -139,6 +154,7 @@ HANDLERS: Mapping[str, Handler] = {
     "recreate_environment": _recreate_environment,
     "drop_database": _drop_database,
     "post_status": _post_status,
+    "post_report": _post_report,
 }
 
 

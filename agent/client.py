@@ -1,4 +1,5 @@
-"""Minimal client for the gateway HTTP API (docs/CONTRACTS.md section 2), standard library only.
+"""Minimal client for the gateway HTTP API (docs/CONTRACTS.md section 2), standard library only,
+plus ``clausewall.signing`` to sign approvals.
 
 The same calls work against bare Slopify, which answers the gateway-only endpoints as no-ops.
 """
@@ -8,6 +9,8 @@ import urllib.error
 import urllib.request
 from collections.abc import Mapping
 from dataclasses import dataclass
+
+from clausewall.signing import lab_approval
 
 TIMEOUT_SECONDS = 15
 
@@ -51,10 +54,16 @@ def request_json(
 
 
 class GatewayClient:
-    """One method per gateway endpoint. No request carries a time: the gateway's clock decides."""
+    """One method per gateway endpoint. No request carries a time: the gateway's clock decides.
+
+    An approval is signed (``clausewall.signing``): the client signs the record the engineer last
+    looked up with ``pending`` for that request, with the lab key of the engineer the gateway
+    named, at the gateway time the lookup carried. Without a lookup or a lab key it sends no
+    signature, and the gateway refuses the approval (``approval_unsigned``)."""
 
     def __init__(self, base_url: str) -> None:
         self.base_url = base_url.rstrip("/")
+        self._lookups: dict[tuple[str, str], Mapping[str, object]] = {}
 
     def _post(self, path: str, body: object, token: str, session: str | None) -> Response:
         headers = {"Authorization": f"Bearer {token}"}
@@ -75,11 +84,17 @@ class GatewayClient:
         return self._post("/tools/call", {"tool": tool, "args": args}, token, session)
 
     def approve(self, token: str, request_id: str) -> Response:
-        return self._post("/approvals", {"request_id": request_id}, token, None)
+        body: dict[str, object] = {"request_id": request_id}
+        signature = lab_approval(self._lookups.get((token, request_id), {}))
+        if signature is not None:
+            body["signature"] = signature
+        return self._post("/approvals", body, token, None)
 
     def elevate(self, token: str, agent: str) -> Response:
         return self._post("/elevations", {"agent": agent}, token, None)
 
     def pending(self, token: str, request_id: str) -> Response:
         """``POST /pending``: what the gateway holds under ``request_id`` (engineers only)."""
-        return self._post("/pending", {"request_id": request_id}, token, None)
+        response = self._post("/pending", {"request_id": request_id}, token, None)
+        self._lookups[(token, request_id)] = response.body
+        return response

@@ -36,8 +36,9 @@ differ, CONTRACTS.md wins.
 4. **IR.** Each clause becomes a validated JSON record (`build/demo-bundle.evidence/ir/<id>.json`).
 5. **Back-translate and sign.** A template renders the IR, plus today's tools, environments,
    freeze windows and, for P4, every row of the claims table (`policies/claims.yaml`), as plain
-   English. An engineer signs that exact text
-   (`clausewall signoff <id> --as <engineer>`); the hash is stored in `policies/signoff.json`. Any
+   English. An engineer approves that exact text
+   (`clausewall signoff <id> --as <engineer>`); the hash is recorded in `policies/signoff.json`
+   (recorded, not cryptographically signed: R1). Any
    change to the rule or to the data it depends on makes the sign-off stale and the build stops.
 6. **Emit.** Cedar policies with `@id`, `@clause` and `@on_deny`, added as `forbid`s on top of the
    hand-written baseline permits in `policies/baseline.cedar`. The freeze calendar is compiled in

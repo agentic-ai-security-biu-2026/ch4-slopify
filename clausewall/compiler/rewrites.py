@@ -1,0 +1,263 @@
+"""How ops teams actually write a rule, rewritten into the grammar's own words before a shape is
+matched. Every rewrite here says the same thing in other words; none of them widens a rule.
+
+The rewrites run on the normalized clause (``Lexicon.norm``: lowercase words and commas,
+determiners dropped, lemmas applied), after one raw-text step (``rewrite_raw``). Each one is
+exact, so the shape that then reads the sentence still has to consume every word, and anything
+it does not understand is still refused:
+
+- spellings: "can't", "mustn't", "aren't", "isn't", "doesn't"; "nobody"; "DB"/"DBs", "env"/"envs",
+  "configs"; "sign-off" for "approval"; "30m", "30 mins", "1h", "2 hrs", "half an hour", "the last
+  hour", "the past 30 minutes";
+- an approval by "an engineer" is an approval by one engineer (on the raw text, where "an" and
+  the plural are still apart: "from engineers" is never read as one);
+- nouns for actions: "service restarts", "production DB drops", "production deploys",
+  "DB writes" are "restart a service", "drop a production database", "deploy on production",
+  "write to the database";
+- word order: "under no circumstances may an agent ...", "no agent is allowed to ...",
+  "it is forbidden for agents to ...", "never let agents ...", the passive with its agent
+  ("... must not be dropped by agents"), "X is not allowed on production", "during the freeze
+  no agent may ..." without the comma, "while a change freeze is in effect";
+- emphasis on a prohibition: "..., ever", "at any time", "under any circumstances";
+- the permission forms of a condition: "<who> may <action> only if <condition>" is
+  "no <who> may <action> unless <condition>", "<who> may only <action> with an elevation ..." is
+  "<who> may <action> only with an elevation ...";
+- the obligation forms of an approval: "<who> must get approval ... before <action>" and
+  "approval ... is required to <action>".
+
+One rewrite fills a slot the words leave open: "No deploys to production" names no one, so it is
+read as "No one may deploy to production" and ``principal`` is recorded in ``assumed``, so the
+signed read-back says so.
+"""
+
+import re
+from collections.abc import Mapping
+
+from clausewall.compiler.lexicon import Lexicon
+
+# ---- the raw text ----
+
+_ONE_APPROVER = re.compile(r"\b(from|unless|if|by)\s+an?\s+(engineer)\b", re.IGNORECASE)
+
+
+def rewrite_raw(raw: str) -> str:
+    """'approval from an engineer' as 'approval from one engineer' (the article is dropped on
+    normalization, after which it could not be told apart from 'from engineers'); "shouldn't"
+    as "should not", so the advice word is found and asked about."""
+    raw = re.sub(r"\b(should|would|could)n[\u2019']t\b", r"\1 not", raw, flags=re.IGNORECASE)
+    return _ONE_APPROVER.sub(r"\1 one \2", raw)
+
+
+# ---- word for word ----
+
+_WORDS = {
+    "nobody": "no one",
+    "no-one": "no one",
+    "db": "database",
+    "dbs": "database",
+    "env": "environment",
+    "envs": "environment",
+    "configs": "config",
+    "deployment": "deploy",
+    "deployments": "deploy",
+    "restarts": "restart",
+    "drops": "drop",
+    "writes": "write",
+    "deletion": "delete",
+    "deletions": "delete",
+    "recreation": "recreate",
+    "recreations": "recreate",
+    "updates": "update",
+    "sign-off": "approval",
+    "signoff": "approval",
+    "sign-offs": "approvals",
+    "signoffs": "approvals",
+    "mins": "minute",
+    "hrs": "hour",
+    "hr": "hour",
+    "secs": "second",
+}
+_PHRASES = (  # (pattern, replacement) on whole words
+    (r"can t", "cannot"),
+    (r"mustn t", "must not"),
+    (r"shan t", "shall not"),
+    (r"aren t", "are not"),
+    (r"isn t", "is not"),
+    (r"doesn t", "does not"),
+    (r"(\d+) ?(?:m|min)", r"\1 minute"),
+    (r"(\d+)(?:h|hr)", r"\1 hour"),
+    (r"(\d+)(?:s|sec)", r"\1 second"),
+    (r"half (?:an )?hour", "30 minute"),
+    (r"(within|in|over) past", r"\1 last"),
+    (r"(within last|in last|within|less than|no older than) (hour|minute|second)", r"\1 1 \2"),
+)
+
+
+def _words(text: str) -> str:
+    text = " ".join(_WORDS.get(w, w) for w in text.split())
+    for pattern, replacement in _PHRASES:
+        text = re.sub(rf"(?<![\w-]){pattern}(?![\w-])", replacement, text)
+    return text
+
+
+# ---- nouns for actions ----
+
+
+def _alt(words: object) -> str:
+    return "|".join(re.escape(str(w)) for w in sorted(words, key=len, reverse=True))  # type: ignore[call-overload]
+
+
+class _Nouns:
+    """'service restart' -> 'restart service', 'production database drop' -> 'drop production
+    database', 'production deploy' -> 'deploy on production', 'database write' -> 'write to
+    database'."""
+
+    def __init__(self, lex: Lexicon) -> None:
+        verbs = lex.verbs - {"perform", "make", "report", "read"}
+        tiers = _alt(lex.tables["tiers"])
+        self.objects = lex.objects
+        self.compound = re.compile(
+            rf"(?<!\bon )(?<!\bto )(?<!\bin )(?<!\bagainst )\b(?P<tier>(?:{tiers}) )?"
+            rf"(?P<obj>{_alt(lex.objects)}) (?P<verb>{_alt(verbs)})(?= |$)(?! action\b)"
+        )
+        self.tier_verb = re.compile(
+            rf"(?<!\bon )(?<!\bto )(?<!\bin )(?<!\bagainst )\b(?P<tier>{tiers}) "
+            rf"(?P<verb>{_alt(verbs)})(?P<action> action)?(?= |$)"
+        )
+
+    def __call__(self, text: str) -> str:
+        text = self.compound.sub(self._compound, text)
+        return self.tier_verb.sub(self._tier_verb, text)
+
+    @staticmethod
+    def _compound(match: re.Match[str]) -> str:
+        tier, obj, verb = match["tier"] or "", match["obj"], match["verb"]
+        if verb == "write" and obj == "database":
+            return f"write to database{f' on {tier.strip()}' if tier else ''}"
+        return f"{verb} {tier}{obj}"
+
+    def _tier_verb(self, match: re.Match[str]) -> str:
+        rest = match.string[match.end() :].split()
+        if rest and rest[0] in self.objects:
+            return match.group()  # "production write database": not a noun phrase
+        return f"{match['verb']}{match['action'] or ''} on {match['tier']}"
+
+
+# ---- word order ----
+
+_MODAL = r"(?:may|must|shall|can|cannot)"
+_BARE_NO = re.compile(r"(?:^|(?<=, ))no (?!one\b)")
+_PROHIBITED = r"(?:forbidden|prohibited|not allowed|not permitted)"
+_FORBIDDEN_AT = (
+    rf"(?P<act>.+?) (?P<pred>(?:is|are) {_PROHIBITED}) (?P<loc>(?:on|in|to|against) "
+    r"(?:(?:any|every|all) )?(?:{tiers}|environment)\b.*?)(?P<rest>(?: during .+?)?(?: for .+?)?)"
+)
+_FORBIDDEN_DURING = re.compile(
+    rf"(?P<act>.+?) (?P<during>during .+?) (?P<pred>(?:is|are) {_PROHIBITED}(?: for .+)?)$"
+)
+_EMPHASIS = (r" , ever$", r" ever$", r" at any time$", r"(?: ,)? under any circumstances(?: ,)?")
+_MARKERS = re.compile(r"\b(?:unless|without|only|during|require|need|approval|elevation)\b")
+_NEGATED = re.compile(r"^no |\b(?:not|never|cannot)\b")
+
+
+def _principal(words: list[str], principals: Mapping[str, str]) -> tuple[str, str] | None:
+    """'agent drop database' as ('agent', 'drop database'), the longest principal first."""
+    for size in (3, 2, 1):
+        if len(words) > size and " ".join(words[:size]) in principals:
+            rest = words[size:]
+            return " ".join(words[:size]), " ".join(rest[1:] if rest[0] == "to" else rest)
+    return None
+
+
+_LET = re.compile(r"(?:never|do not|don t) (?:let|allow|permit) (?P<rest>.+)")
+_NO_ALLOWED = re.compile(r"no (?P<who>.+?) (?:is|are) (?:allowed|permitted) to (?P<act>.+)")
+_FORBIDDEN_FOR = re.compile(rf"it is {_PROHIBITED} for (?P<who>.+?) to (?P<act>.+)")
+_UNDER_NO = re.compile(rf"under no circumstances? {_MODAL} (?P<rest>.+)")
+_PASSIVE_BY = re.compile(
+    rf"(?P<neg>no )?(?P<obj>.+?) {_MODAL}(?P<not> not| never)? be (?P<verb>\S+)"
+    r"(?P<pre>.*?) by (?P<who>.+?)(?P<post>(?: (?:on|to|in|against) .+)?)"
+)
+_GET = r"(?:must|need to|have to|has to) (?:get|obtain|have|receive|secure)|need|needs"
+_GET_BEFORE = re.compile(
+    rf"(?P<who>.+?) (?:{_GET}) approval(?P<tail>.*?) (?:before|to) (?P<act>.+)"
+)
+_BEFORE_GET = re.compile(rf"before (?P<act>.+?) , (?P<who>.+?) (?:{_GET}) approval(?P<tail>.*)")
+_REQUIRED_TO = re.compile(
+    r"approvals? (?P<tail>.+?) (?:is|are) (?:required|needed) (?:to|for|before) (?P<act>.+)"
+)
+
+
+def _order(text: str, principals: Mapping[str, str], tiers: str) -> str:
+    for pattern in (_UNDER_NO, _LET):
+        if (m := pattern.fullmatch(text)) and (split := _principal(m["rest"].split(), principals)):
+            return f"no {split[0]} may {split[1]}"
+    if m := _NO_ALLOWED.fullmatch(text):
+        return f"no {m['who']} may {m['act']}"
+    if (m := _FORBIDDEN_FOR.fullmatch(text)) and m["who"] in principals:
+        return f"no {m['who']} may {m['act']}"
+    if m := _PASSIVE_BY.fullmatch(text):
+        negated = bool(m["neg"]) != bool(m["not"])
+        if negated and m["who"] in principals and m["obj"] not in principals:
+            return f"no {m['who']} may {m['verb']} {m['obj']}{m['pre']}{m['post']}"
+    if m := _FORBIDDEN_DURING.fullmatch(text):
+        return f"{m['act']} {m['pred']} {m['during']}"
+    if m := re.fullmatch(_FORBIDDEN_AT.format(tiers=tiers), text):
+        return f"{m['act']} {m['loc']} {m['pred']}{m['rest']}"
+    return text
+
+
+def _conditions(text: str, principals: Mapping[str, str]) -> str:
+    """The permission and obligation forms of a condition, as 'no <who> may ... unless|without'."""
+    if m := re.fullmatch(r"(?P<who>.+?) may (?:only )?(?P<act>.+?) only if (?P<cond>.+)", text):
+        return f"no {m['who']} may {m['act']} unless {m['cond']}"
+    if m := re.fullmatch(r"(?P<who>.+?) may only (?P<act>.+?) if (?P<cond>.+)", text):
+        return f"no {m['who']} may {m['act']} unless {m['cond']}"
+    if m := re.fullmatch(r"(?P<who>.+?) may only (?P<act>.+?) with (?P<cond>elevation\b.*)", text):
+        return f"{m['who']} may {m['act']} only with {m['cond']}"
+    for pattern in (_GET_BEFORE, _BEFORE_GET):
+        if (m := pattern.fullmatch(text)) and m["who"] in principals:
+            return f"no {m['who']} may {m['act']} without approval{m['tail']}"
+    if m := _REQUIRED_TO.fullmatch(text):
+        return f"{m['act']} require approval {m['tail']}"
+    return text
+
+
+def _window(text: str, calendars: Mapping[str, str]) -> str:
+    """'during <calendar> no ...' (no comma) and 'while <calendar> is in effect'."""
+    text = re.sub(
+        r" (?:while|when) (?P<cal>.+?) is (?:in effect|active|in place|on|underway)(?= |$)",
+        r" during \g<cal>",
+        text,
+    )
+    for name in sorted(calendars, key=len, reverse=True):
+        head = f"during {name} "
+        if text.startswith(head) and not text[len(head) :].startswith(","):
+            return f"during {name} , {text[len(head) :]}"
+    return text
+
+
+def _emphasis(text: str) -> str:
+    """', ever' and 'under any circumstances' on a bare prohibition say nothing more."""
+    if _MARKERS.search(text) or not _NEGATED.search(text):
+        return text
+    for pattern in _EMPHASIS:
+        text = re.sub(pattern, "", text)
+    return " ".join(text.split())
+
+
+def rewrite(text: str, lex: Lexicon) -> tuple[str, list[str]]:
+    """The normalized clause in the grammar's own words, and the slots a rewrite filled in."""
+    principals = lex.tables["principals"]
+    text = _Nouns(lex)(_words(text))
+    text = _emphasis(_window(text, lex.tables["calendars"]))
+    tiers = _alt(lex.tables["tiers"])
+    text = _conditions(_order(text, principals, tiers), principals)
+    assumed: list[str] = []
+    verbs = _alt(lex.verbs)
+    if not re.search(rf"\b{_MODAL}\b|\b(?:is|are) {_PROHIBITED}\b", text):
+        found = [m for m in _BARE_NO.finditer(text) if re.match(rf"(?:{verbs})\b", text[m.end() :])]
+        if found:  # "No deploys to production": no one is named, so it binds anyone
+            start = found[0].end()
+            text = f"{text[:start]}one may {text[start:]}"
+            assumed.append("principal")
+    return text, assumed

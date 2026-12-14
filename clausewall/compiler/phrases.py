@@ -10,14 +10,25 @@ or drop a database" = delete database, drop database); and piece by piece ("depl
 database" = deploy, drop database). An entry for the whole phrase wins, since its author defined
 exactly that coordination. Otherwise the readings that resolve completely must agree, else the
 parser asks which one is meant.
+
+A location is read once, for the whole action list, only when it is written after the last action
+("drop a database or delete an environment on production"); the read-back then says it was
+applied to every action (``resource`` in ``ASSUMED``). A location attached to an earlier action
+("delete an environment on production or drop a database") is asked about, never distributed.
+Other widenings are recorded the same way: an action word read as a group of several tools
+("deploy" is the group Deploy: deploy and update_config) or a database deletion that also covers
+destructive SQL (``actions``), and "within <N> <unit>" read as "within the last ..." (``max_age``).
 """
 
 import re
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 
 from clausewall.catalog import GRANT_GROUP, Catalog
 from clausewall.compiler.ambiguity import QuestionList
 from clausewall.compiler.lexicon import ActionKey, Lexicon, conjuncts, verb_object_shape
+from clausewall.compiler.spelling import did_you_mean, typos
+from clausewall.compiler.suggestions import action_phrase, listed
+from clausewall.sql_statements import DESTRUCTIVE_TOOL
 
 Slots = dict[str, object]
 ASSUMED = "assumed"  # the slot names a phrase filled with a default, not with its own words
@@ -30,6 +41,26 @@ AGE += r"(?P<num>\S+) (?P<unit>\S+)(?: ago| old)?"
 # "delete any environment", "recreate all environments": the object itself is every tier
 _EVERY_ENVIRONMENT = re.compile(r"(?:^| )(?:any|every|all) environment(?= |$)")
 _FROM = r"\bfrom (?P<who>.+?)(?= ,| given | within | in last | less than |$)"
+_COORDINATORS = frozenset({",", "or", "and"})
+# "on prod-payments", "in non-production": a location the scope patterns did not read
+_PLACE = re.compile(
+    r"(?:^| )(?:on|to|in|against) (?P<loc>[a-z0-9_-]+)(?: environment| tier)?(?= |$)"
+)
+# Words a slot table spells differently: "that exact config passed the safety checks"
+_SYNONYMS = {"config": "configuration"}
+
+
+def merge(*parts: Mapping[str, object]) -> Slots:
+    """Slots of several phrases as one; their ``ASSUMED`` lists are joined, never overwritten."""
+    out: Slots = {}
+    assumed: list[str] = []
+    for part in parts:
+        out |= part
+        more = part.get(ASSUMED)
+        assumed += [str(a) for a in (more if isinstance(more, list) else []) if a not in assumed]
+    if assumed:
+        out[ASSUMED] = assumed
+    return out
 
 
 def take(pattern: str, tail: str) -> tuple[re.Match[str] | None, str]:
@@ -55,10 +86,13 @@ class SlotReader:
         catalog: Catalog,
         questions: QuestionList,
         all_tiers: tuple[str, ...] = (),
+        environments: Mapping[str, str] | None = None,
     ) -> None:
-        """``all_tiers``: the inventory's tiers, for "delete any environment" (all of them)."""
+        """``all_tiers``: the inventory's tiers, for "delete any environment" (all of them);
+        ``environments``: environment id -> tier, to explain "on prod-payments"."""
         self.lex, self.catalog, self.q = lexicon, catalog, questions
         self.all_tiers = all_tiers
+        self.environments = dict(environments or {})
         self.table = lexicon.tables
         self.literal = {g.lower(): g for g in catalog.groups if g != GRANT_GROUP}
         self.literal |= {tool: tool for tool in catalog.tools}
@@ -66,7 +100,8 @@ class SlotReader:
         tiers = rf"(?P<tiers>{self.tier}(?:(?: ,)?(?: or| and)? {self.tier})*)"
         nouns = alternation({"environment", *lexicon.objects})
         self.scopes = (  # prepositional before adjectival, so a tier is never read twice
-            rf"(?:^| )(?:on|to|in|against) {tiers}(?: environment| tier)?(?= |$)",
+            rf"(?:^| )(?:on|to|in|against) (?:(?:any|every|all) )?{tiers}"
+            r"(?: environment| tier)?(?= |$)",
             r"(?:^| )(?:on|to|in|against) (?:any|every|all) (?:environment|tier)(?= |$)"
             r"|(?:^| )anywhere(?= |$)",
             rf"(?:^| ){tiers}(?= (?:{nouns})\b)",
@@ -75,9 +110,15 @@ class SlotReader:
     # ---- lookups ----
 
     def lookup(self, slot: str, section: str, phrase: str, what: str) -> Slots:
-        value = self.table[section].get(phrase)
+        table = self.table[section]
+        value = table.get(phrase)
         if value is None:
-            self.q.ask(slot, f"'{phrase}' is not {what} I know. Which one is meant?")
+            value = table.get(" ".join(_SYNONYMS.get(w, w) for w in phrase.split()))
+        if value is None:
+            known = {w for p in table for w in p.split()}
+            hint = did_you_mean(typos(phrase.split(), known))
+            question = f"'{phrase}' is not {what} I know. {hint or 'Which one is meant?'}"
+            self.q.ask(slot, question, **({"hint": ()} if hint else {}))
             return {}
         return {slot: value}
 
@@ -93,20 +134,154 @@ class SlotReader:
     # ---- actions and scope ----
 
     def action_scope(self, phrase: str) -> Slots:
+        early = self._early_location(phrase)
+        if early is not None:
+            return early
+        phrase = self._unknown_tier_in_list(phrase)
         phrase, resource = self.scope(phrase)
         if resource is None and self.all_tiers and _EVERY_ENVIRONMENT.search(phrase):
             resource = {"tiers": list(self.all_tiers)}  # the object names every environment
+        if resource is None:
+            phrase = self._unread_location(phrase)
         actions = self.actions(phrase)
         slots: Slots = {}
         if actions:
             slots["actions"] = actions
+        elif resource is None and (named := self._tier_words(phrase)):
+            resource = named  # the actions are asked about; the tier is not the cause
         if resource is None and not self._targets_environment(
             actions or list(self.literal.values())
         ):
             resource = "any"  # nothing to scope: these tools never take an environment
         if resource is not None:
             slots["resource"] = resource
-        return slots
+        assumed = ["actions"] if actions and self._widened(phrase, actions) else []
+        if actions and len(actions) > 1 and isinstance(resource, dict):
+            assumed.append("resource")  # one location, written after the last action, for all
+        return {**slots, ASSUMED: assumed} if assumed else slots
+
+    # ---- where a location stands ----
+
+    def _quiet_actions(self, phrase: str) -> list[str] | None:
+        reader = SlotReader(self.lex, self.catalog, QuestionList({}), self.all_tiers)
+        return reader.actions(" ".join(phrase.split()))
+
+    def _early_location(self, phrase: str) -> Slots | None:
+        """A location attached to one action of several, not after the last one: asked.
+
+        "delete an environment on production or drop a database" may mean production for both
+        actions or for the first only; "delete or recreate a production environment or database"
+        (one verb list, one object list) and a location after the last action are read for all.
+        """
+        verbs = self.lex.verbs | self.lex.call_verbs
+        for index, pattern in enumerate(self.scopes):
+            for match in re.finditer(pattern, phrase):
+                after = phrase[match.end() :].split()
+                rest = " ".join(phrase[: match.start()].split() + after)
+                if index < 2:  # "on production" followed by another action
+                    tail = [w for w in after if w not in _COORDINATORS]
+                    early = bool(after) and after[0] in _COORDINATORS and bool(tail)
+                    early = early and (tail[0] in verbs or tail[0] in self.lex.objects)
+                else:  # "a production database" inside one of several verb phrases
+                    pieces = conjuncts(rest) or []
+                    early = sum(len(p.split()) > 1 and p.split()[0] in verbs for p in pieces) > 1
+                if early:
+                    return self._ask_early(match.group().strip(), index, rest)
+        return None
+
+    def _ask_early(self, place: str, index: int, rest: str) -> Slots:
+        where = place if index < 2 else f"on {place}"
+        actions = self._quiet_actions(rest)
+        listed_actions = (
+            listed([action_phrase(a, self.lex) for a in actions]) if actions else "<actions>"
+        )
+        many = "both" if actions is None or len(actions) == 2 else "all the"
+        self.q.ask(
+            "resource",
+            f"Does '{where}' apply to {many} actions? Write it once at the end ('... "
+            f"{listed_actions} {where}') or as two bullets.",
+            hint=(),
+        )
+        return {"actions": actions} if actions else {}
+
+    def _unread_location(self, phrase: str) -> str:
+        """A location no scope pattern read ("on prod-payments", "on prodution"): asked about,
+        and cut out when the rest is a known action, so the actions are not blamed for it."""
+        for match in _PLACE.finditer(phrase):
+            loc = match["loc"]
+            if loc in self.lex.objects or loc in self.literal:
+                continue
+            rest = f"{phrase[: match.start()]} {phrase[match.end() :]}"
+            if loc not in self.environments and self._quiet_actions(rest) is None:
+                continue
+            self.q.ask("resource", self._location_question(loc), hint=())
+            return " ".join(rest.split())
+        return phrase
+
+    def _unknown_tier_in_list(self, phrase: str) -> str:
+        """'on prod or pre-prod': a word coordinated with a tier that is no tier is a location
+        the author meant, so it is asked about as one, never read as a further action."""
+        tiers = rf"{self.tier}(?:(?: ,)?(?: or| and)? {self.tier})*"
+        pattern = (
+            rf"(?:^| )(?:on|to|in|against) (?:(?:any|every|all) )?{tiers}"
+            r"(?P<extra>(?: ,)?(?: or| and) (?P<word>[a-z0-9_-]+))(?: environment| tier)?(?= |$)"
+        )
+        for match in re.finditer(pattern, phrase):
+            word = match["word"]
+            known = self.lex.verbs | self.lex.objects | self.lex.call_verbs | QUANTIFIERS
+            if word in self.table["tiers"] or word in known or word in self.literal:
+                continue
+            self.q.ask("resource", self._location_question(word), hint=())
+            cut = phrase[: match.start("extra")] + phrase[match.end() :]
+            return " ".join(cut.replace(f" {word} environment", "").split())
+        return phrase
+
+    def _location_question(self, loc: str) -> str:
+        tiers = ", ".join(self.all_tiers) or "production, staging, development"
+        if loc in self.environments:
+            return (
+                f"'{loc}' is one environment, but rules name tiers ({tiers}), not single "
+                f"environments: '{loc}' is in tier {self.environments[loc]}, so write "
+                f"'on {self.environments[loc]}' (every {self.environments[loc]} environment)."
+            )
+        if loc.startswith("non-") and loc[4:] in self.table["tiers"]:
+            others = [t for t in self.all_tiers if t != self.table["tiers"][loc[4:]]]
+            name = " or ".join(others) or "<tiers>"
+            return (
+                f"'{loc}' names tiers by exclusion, which is never guessed at. "
+                f"Name them: 'on {name}'."
+            )
+        hint = did_you_mean(typos([loc], self.table["tiers"]))
+        return f"'{loc}' is not an environment tier I know ({tiers}). {hint}".rstrip()
+
+    def _tier_words(self, phrase: str) -> Slots | None:
+        names = [self.table["tiers"][t] for t in re.findall(self.tier, phrase)]
+        return {"tiers": list(dict.fromkeys(names))} if names else None
+
+    def _widened(self, phrase: str, actions: list[str]) -> bool:
+        """Did the words cover more than they name? An action word read as a group of several
+        tools ("deploy" is Deploy: deploy and update_config; "perform a write action" names its
+        group, and a vocabulary entry for a whole coordination is exactly what it lists), or a
+        database deletion that also covers destructive SQL."""
+        words = phrase.split()
+        tools = {t for a in actions for t in self._tools(a)}
+        if "database" in words and DESTRUCTIVE_TOOL in tools:
+            return True
+        whole = len(conjuncts(phrase) or ()) > 1 and self.action(phrase) is not None
+        return (
+            not whole
+            and "action" not in words
+            and any(a in self.catalog.groups and len(self._tools(a)) > 1 for a in actions)
+        )
+
+    def _tools(self, action: str) -> set[str]:
+        if action in self.catalog.tools:
+            return {action}
+        return {
+            name
+            for name, tool in self.catalog.tools.items()
+            if action in self.catalog.group_closure(tool.group)
+        }
 
     def scope(self, phrase: str) -> tuple[str, object]:
         found: list[re.Match[str]] = []
@@ -125,7 +300,7 @@ class SlotReader:
         if not found:
             unknown = re.search(r"(?:^| )(?:on|to|in) (\S+) environment(?= |$)", phrase)
             if unknown:
-                self.q.ask("resource", f"'{unknown[1]}' is not an environment tier I know.")
+                self.q.ask("resource", self._location_question(unknown[1]), hint=())
             return phrase, None
         tiers = found[0].groupdict().get("tiers")
         if not tiers:
@@ -178,10 +353,38 @@ class SlotReader:
         return self.literal.get(piece)
 
     def _unknown(self, pieces: list[str]) -> None:
+        bare = [p for p in pieces if p in self.lex.verbs]
+        if len(pieces) == 1 and bare:
+            meant = [
+                str(phrase)
+                for phrases in self.lex.raw.get("actions", {}).values()
+                for phrase in phrases
+                if self.lex.norm(str(phrase)).split()[0] == bare[0]
+                and len(self.lex.norm(str(phrase)).split()) > 1
+                and conjuncts(self.lex.norm(str(phrase))) == [self.lex.norm(str(phrase))]
+            ]
+            if meant:
+                self.q.ask(
+                    "actions",
+                    f"'{bare[0]}' alone does not say what is acted on. Which is meant: "
+                    f"{', '.join(repr(m) for m in meant)}?",
+                    hint=tuple(meant),
+                )
+                return
+        hint = did_you_mean(typos(" ".join(pieces).split(), self._known_words()))
+        what = hint or "Which action group or tool is meant?"
         self.q.ask(
             "actions",
-            f"{_quoted(pieces)} is not an action I know. Which action group or tool is meant?",
+            f"{_quoted(pieces)} is not an action I know. {what}",
+            **({"hint": ()} if hint else {}),
         )
+
+    def _known_words(self) -> set[str]:
+        """Every word an action or a location may be spelt with: the targets of did-you-mean."""
+        phrases = [p for ps in self.lex.raw.get("actions", {}).values() for p in ps]
+        words = {w for p in phrases for w in self.lex.norm(str(p)).split()}
+        words |= self.lex.verbs | self.lex.objects | self.lex.call_verbs
+        return words | set(self.table["tiers"]) | {w for n in self.literal for w in n.split("_")}
 
     def _targets_environment(self, actions: list[str]) -> bool:
         return any(
@@ -198,7 +401,7 @@ class SlotReader:
         exclusion, tail = take(rf"\b(?:{alternation(self.lex.requester_exclusion)})\b", tail)
         who, tail = take(_FROM, tail)
         slots = self.approvers(who["who"], exclusion is not None) if who is not None else {}
-        slots |= self.age(tail)
+        slots = merge(slots, self.age(tail))
         self.leftover(re.sub(AGE, " ", tail, count=1), "after 'approval'")
         return slots
 
@@ -248,7 +451,10 @@ class SlotReader:
                 "Give a number and a unit (seconds, minutes or hours).",
             )
             return {}
-        return {"max_age": {"value": number, "unit": unit}}
+        slots: Slots = {"max_age": {"value": number, "unit": unit}}
+        if re.match(r"(?:given )?within (?!last )", match.group()):
+            slots[ASSUMED] = ["max_age"]  # "within 30 minutes" read as "within the last 30"
+        return slots
 
     def elevation_tail(self, tail: str) -> Slots:
         slots = self.age(tail)

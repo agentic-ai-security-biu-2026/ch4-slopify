@@ -32,6 +32,9 @@ class Message:
     channel: str
     text: str
     message_id: int
+    # a structured report's headline, written by the gateway from verified fields (the text then
+    # starts with it); None for a plain post
+    headline: str | None = None
 
 
 @dataclass(frozen=True)
@@ -60,6 +63,15 @@ def initial_state(inventory: Inventory) -> State:
     )
 
 
+def _message_json(message: Message) -> dict[str, object]:
+    plain: dict[str, object] = {
+        "channel": message.channel,
+        "text": message.text,
+        "message_id": message.message_id,
+    }
+    return plain if message.headline is None else {**plain, "headline": message.headline}
+
+
 def state_to_json(state: State) -> dict[str, object]:
     return {
         "environments": {
@@ -72,9 +84,6 @@ def state_to_json(state: State) -> dict[str, object]:
             }
             for env_id, env in state.environments.items()
         },
-        "messages": [
-            {"channel": m.channel, "text": m.text, "message_id": m.message_id}
-            for m in state.messages
-        ],
+        "messages": [_message_json(m) for m in state.messages],
         "destructive_ops": state.destructive_ops,
     }

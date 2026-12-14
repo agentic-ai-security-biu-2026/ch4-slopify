@@ -51,7 +51,13 @@ class _Recorder:
         self.sent.append((path, dict(payload)))
         if path == "/pending":
             full = payload.get("full") is True
-            return 200, {"decision": "allow", "receipt_id": "r", "requests": [_record(full)]}
+            seen = {"viewer": "alice", "gateway_time": "2026-12-01T15:01:00Z"}
+            return 200, {
+                "decision": "allow",
+                "receipt_id": "r",
+                **seen,
+                "requests": [_record(full)],
+            }
         return 200, {
             "decision": "allow",
             "receipt_id": "r",
@@ -105,10 +111,12 @@ def test_yes_with_full_shows_the_whole_sql_then_approves(
     assert cli_main(["approve", REQUEST, "--yes", "--full"]) == 0
     out = capsys.readouterr().out
     assert "DELETE FROM orders" in out and "EVALUATED AS drop_database" in out
-    assert gateway.sent == [
-        ("/pending", {"request_id": REQUEST, "full": True}),
-        ("/approvals", {"request_id": REQUEST}),
-    ]
+    assert gateway.sent[0] == ("/pending", {"request_id": REQUEST, "full": True})
+    path, sent = gateway.sent[1]
+    assert (path, sent["request_id"], len(gateway.sent)) == ("/approvals", REQUEST, 2)
+    signature = sent["signature"]
+    assert isinstance(signature, dict) and signature["signed_at"] == "2026-12-01T15:01:00Z"
+    assert signature["alg"] == "ed25519" and signature["value"]
 
 
 def test_on_a_terminal_a_cut_call_is_approved_only_after_a_warning(

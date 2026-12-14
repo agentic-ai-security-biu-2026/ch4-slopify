@@ -541,6 +541,34 @@
       "title": "ProhibitionRule",
       "type": "object"
     },
+    "SignatureRecord": {
+      "additionalProperties": false,
+      "description": "An Ed25519 signature (``clausewall.signing``) by the signer's pinned key.",
+      "properties": {
+        "alg": {
+          "const": "ed25519",
+          "title": "Alg",
+          "type": "string"
+        },
+        "key_id": {
+          "minLength": 1,
+          "title": "Key Id",
+          "type": "string"
+        },
+        "value": {
+          "minLength": 1,
+          "title": "Value",
+          "type": "string"
+        }
+      },
+      "required": [
+        "alg",
+        "key_id",
+        "value"
+      ],
+      "title": "SignatureRecord",
+      "type": "object"
+    },
     "Signoff": {
       "additionalProperties": false,
       "properties": {
@@ -548,6 +576,17 @@
           "minLength": 1,
           "title": "Back Translation",
           "type": "string"
+        },
+        "signature": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SignatureRecord"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
         },
         "signed_at": {
           "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}Z$",
@@ -558,6 +597,19 @@
           "minLength": 1,
           "title": "Signed By",
           "type": "string"
+        },
+        "statement_sha256": {
+          "anyOf": [
+            {
+              "pattern": "^[0-9a-f]{64}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Statement Sha256"
         },
         "status": {
           "enum": [

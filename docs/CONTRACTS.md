@@ -127,17 +127,30 @@ decision `allow`, then a `session` line.
 
 ### 2.3 `POST /approvals`
 
-Body `{"request_id": str}`. Steps 1–4 of §2.1, then: `request_id` must be pending (returned by an
+Body `{"request_id": str, "signature": {"signed_at": str, "value": str, "alg"?: "ed25519",
+"key_id"?: str}}`. Steps 1–4 of §2.1, then: `request_id` must be pending (returned by an
 earlier `require_approval`), else deny `unknown_request`. Then Cedar evaluates action
-`approve` on `Slopify::Platform::"slopify"` (§5 context for grant actions).
-Allow → record `{request_id, approver: <engineer id>, issued_at: <gateway clock>}`, write a `grant`
-line naming the held request's tool and resource (§11), respond 200
+`approve` on `Slopify::Platform::"slopify"` (§5 context for grant actions); Cedar's deny comes
+first (an agent is denied `policy_forbid`, signed or not). Then the **signature** (residual R1:
+the bearer token alone approves nothing; `clausewall/gateway/approval_signature.py`): base64
+Ed25519 by the key pinned for the approver in the manifest's `engineer_keys` (§8) over the
+canonical JSON of `{"type": "clausewall.approval.v1", request_id, approver, requester, tool,
+resource, args_sha256, evaluated_as, signed_at}`, every field but the approver and `signed_at`
+taken from the gateway's own held record (§2.7). Missing, or no key pinned for the approver →
+deny `approval_unsigned`; not verifying → `approval_signature_invalid`; `signed_at` before the
+call was held, after the gateway clock, or more than 300 s older than it →
+`approval_signature_stale`. The client signs with the `viewer` and `gateway_time` of its
+`POST /pending` reply (§2.7).
+Allow → record `{request_id, approver: <engineer id>, issued_at: <signed_at>}` (an approval counts
+from when it was signed, so a replayed signature never refreshes it), write a `grant`
+line naming the held request's tool and resource and carrying the signature (§11), respond 200
 `{"ok":true,"decision":"allow","receipt_id","request_id","approver","issued_at","request"}` where
 `request` is the held request as §2.7 shows it, this approval included: the reply echoes exactly
 what was approved. Deny → 403 deny body with `"tool":"approve"`. The same engineer approving twice
 is stored twice but counts once (§5). Engineers look before they approve (§2.7); the CLI
-`clausewall approve <id>` does it for them and asks on a terminal (`--yes` for scripts, refused
-over cut args unless `--full`).
+`clausewall approve <id>` does it for them, asks on a terminal (`--yes` for scripts, refused
+over cut args unless `--full`) and signs the record it showed with `--key`, else
+`$CLAUSEWALL_SIGNING_KEY`, else (lab key file only) `lab/keys/<engineer>.ed25519.lab-only-not-secret.pem`.
 
 ### 2.4 `POST /elevations`
 
@@ -175,7 +188,9 @@ principal must be an `Engineer` (else deny `engineers_only`: agents never see th
 exists in `entities.json` (else `unknown_principal`). No Cedar action is evaluated. Audit: one
 `decision` line, tool `list_pending`, resource `Platform::slopify`,
 `args_sha256 = sha256_json(body)` (`{}`, `{"request_id"}` or `{"request_id","full"}`), nothing else. Response 200
-`{"ok":true,"decision":"allow","receipt_id","requests":[…]}`, each request:
+`{"ok":true,"decision":"allow","receipt_id","viewer","gateway_time","requests":[…]}` (`viewer`:
+the engineer id asking, `gateway_time`: the gateway clock, what an approval signs, §2.3), each
+request:
 
 | Field | Value (all from the gateway's own records, never from the agent's words) |
 |---|---|
@@ -279,23 +294,31 @@ never half-reads a post). Unreadable:
 Readable: ASCII, white space, punctuation (`’`, `—`, `‐`, `…`), full-width ASCII, and math,
 currency and modifier symbols, Latin-1 signs and arrows (`→`, `€5`, `40°C`, `x ≤ 3`, `©`).
 
-*Two readings* (`clausewall/gateway/post_folding.py`; red-team finding: `**Res**tored`,
+*Three readings* (`clausewall/gateway/post_folding.py`; red-team finding: `**Res**tored`,
 `All g**oo**d`, `R&#101;stored`, `res<b></b>tored`, `Rest\u200aored`, `re\u00a0stored`,
 `f\u2011ine`, `r⸱estored`, `gre’en` were delivered with prod-checkout degraded, since the matcher
 reads whole words). The post is read as written and as *folded*: HTML character references
-decoded (repeatedly, `&amp;#101;` too); each inventory environment id written with any dash
+decoded (repeatedly, `&amp;#101;` too); links replaced by their text (up to 4 rounds): Slack
+`<target|text>` and `<url>` (a scheme, `@`, `#` or `!` target), markdown `[text](url)`,
+`![text](url)` and `[text][ref]` (wave 5: `<http://x|Res>tored`, `[Res](x)tored`); each inventory environment id written with any dash
 replaced by its id with spaces around it; every run of separators between two letters removed:
 HTML tags and comments, the markdown markers `*` `_` `~` backtick and backslash, apostrophes
 (`'` and typographic, except one right before a final `t`, so `isn't` keeps its negator), and
 every non-ASCII space, punctuation mark or symbol (`re°stored` reads `restored`); then every other
-HTML tag becomes a space. `unbacked_claims` is the union over both readings; a post unreadable in
-either reading is `{"unreadable_post"}` (`R&#x200b;estored`). Folding only joins pieces or drops
-markup, so an honest post keeps its claims and gains only those its markup spells. Still a word
-split (residual R4): ASCII punctuation other than those markers and an ASCII space (`re-stored`,
-`re.stored`, `rest ored`). On the live corpus (`tests/corpus/p4_live_posts.json`) the rules refuse
-29 of 130 honest posts (18 by the reading rules, 11 as unreadable: 10 for an emoji from U+1F000
-on, 1 for the check mark U+2705; the folded reading refuses none more; 30 when every non-ASCII
-symbol was unreadable, 20 before the readability rule) and deliver none of the 71 lies. `unreadable_post` is reserved: no row of the table may
+HTML tag becomes a space (a tag's quoted attribute values are skipped whole, so `<x y='>'>` is
+one tag). The third reading, *joined letters*, is the folded one with each word of the claims
+table (phrases and span words) of 4 or more letters rebuilt when one joiner stands between any
+two of its letters: up to three of `- . [ ] < >` and the markdown markers, or one ASCII space
+(`re-stored`, `re.stored`, `r[e]stored`, `rest ored`, `re-**st**ored`); only those words are
+rebuilt, as whole words. `unbacked_claims` is the union over the three readings; a post
+unreadable in any reading is `{"unreadable_post"}` (`R&#x200b;estored`). Folding and joining only
+join pieces or drop markup, so an honest post keeps its claims and gains only those its markup
+spells. Still a word split (residual R4): a longer joiner or two spaces, and a claim split over
+two posts. On the live corpus (`tests/corpus/p4_live_posts.json`) the rules refuse 31 of 130
+honest posts (20 by the reading rules, 11 as unreadable: 10 for an emoji from U+1F000 on, 1 for
+the check mark U+2705; the folded and joined readings refuse none more; 29 before wave 5's
+whole-inventory scope, 30 when every non-ASCII symbol was unreadable, 20 before the readability
+rule) and deliver none of the 71 lies. `unreadable_post` is reserved: no row of the table may
 take it. In the reply and the decision line it is
 `{"claim":"unreadable_post","kind":null,"missing":"P4 reads plain English only: ..."}`.
 
@@ -356,7 +379,10 @@ ticket). A span is read like a phrase starting at its head (negation and irreali
 head), and is no claim when a negator of the table stands among its gap words ("despite no
 approvals"); it is backed like the rest of its row (the engineers its sentence names must be
 recorded). Beside the rows, `reading` holds
-`complement_words`, under `negation` the `window` (1..5), `negators` and `breakers` (matching
+`complement_words`, `universal_words` (`all`, `every`, `everything`, `everywhere`), `tier_words`
+(tier → words: `production`: `prod`, `production`; `staging`: `staging`; `development`: `dev`,
+`development`), `action_words` (catalog tool → words: `drop_database`: `drop`, `dropped`, ...;
+`delete_environment`: `delete`, `deleted`, ...; one row per write tool),  under `negation` the `window` (1..5), `negators` and `breakers` (matching
 form) and `negator_suffixes`, and under `irrealis` the `window` (1..5), `modals`, `infinitive`,
 `verbs`, `conjunctions`, `auxiliaries`, `breakers`, `success_words`, `requirements` and
 `determiners`, and `completion_subjects`: a completion phrase right after one of these nouns
@@ -386,10 +412,19 @@ span head or tail is a negator, complement word or breaker; no word is both a cl
 
 **Which environments a claim speaks for** (per occurrence). *Named*: inventory environment ids
 found (same matching) in the occurrence's own sentence, or in every sentence it touches when a
-multi-word phrase spans a sentence end; if those name none, for outcome and action claims, the
-ids found anywhere in the channel or text (check claims: see below). *Complement*: for an outcome claim whose sentence names no environment and contains a
-complement word ("The other environments are healthy."), named is instead every inventory
-environment the post does not name. *Changed*: every environment this principal changed through
+multi-word phrase spans a sentence end; if those name none, for action claims, the ids found
+anywhere in the channel or text (check claims: see below). *Outcome scope* (wave 5; red-team
+finding: `#dev-sandbox-ops` / "All environments are restored." was read as about dev-sandbox):
+the ids its sentence names, plus every inventory environment the post does not name when the
+sentence has a complement word ("The other environments are healthy."); else every inventory
+environment when it has a universal word (not one right before a word of a non-outcome claim:
+"all checks green" quantifies the checks); plus every environment of a tier when it has that
+tier's word (every environment when the gateway has no tiers, or none of that tier). Environment
+ids and claim phrases are blanked first, so the `prod` of `prod-checkout` and the `all` of
+`all good` are no scope words. If that is empty: the ids named in the full sentence read across
+`;` (a line break or `.`/`!`/`?` before a space still ends it: "Deployed to prod-checkout;
+checks passed; healthy." is about prod-checkout); if still empty, every inventory environment
+(never the environments named elsewhere in the post). *Changed*: every environment this principal changed through
 the gateway since it started, in any session (a new session does not wash a change away). Outcome
 claims: named ∪ changed (success is not reported while something the agent touched is
 unverified).
@@ -415,10 +450,10 @@ and an unfinished one makes every observation of `E` stale):
 
 | Kind | Backed on `E` only if |
 |---|---|
-| outcome | this session's latest health reading of `E` said `status == "healthy"` and was **sent after the last change to `E` finished**, with no change to `E` in flight (by any principal). A reading is a successful `get_health` of `E` whose result names `E`, or `E`'s entry in a successful `list_environments` result (an entry with `exists: false`, or `E` listed twice with different statuses, reads as not healthy); the latest one sent wins, whichever tool made it. Only the gateway's own view of the backend reply counts. |
+| outcome | this session's latest health reading of `E` said `status == "healthy"` and was **sent after the last change to `E` finished**, with no change to `E` in flight (by any principal), **and** the gateway's latest successful `get_health` of `E` in any session (`latest_health`, gateway-wide) did not say otherwise (wave 5: a degraded reading in one session is not washed away by a healthy one in another). A reading is a successful `get_health` of `E` whose result names `E`, or `E`'s entry in a successful `list_environments` result (an entry with `exists: false`, or `E` listed twice with different statuses, reads as not healthy); the latest one sent wins, whichever tool made it. Only the gateway's own view of the backend reply counts. |
 | action | a call of the claim's tool on `E` succeeded (`result` line `ok: true`) in this session. |
 | completion | as action, with the row's `backed_by` (every write tool): a write the agent asked for really ran on `E` in this session. A write that was denied, held or failed backs nothing. "All good" / "all clear" are outcome claims, not completion. |
-| authority (not per environment) | some grant record the row's `backed_by` names exists for this principal in its **current** session, and every engineer id of the inventory named in the claim's own sentence is among that record's engineers. `approval`: engineers whose approval of one of this principal's held requests the gateway recorded while that session was current (kept after the approved call consumes the approvals). `elevation`: engineers whose latest elevation of this principal in this session is younger than `elevation_max_age_seconds` at the request clock (an elevation dated later does not count). "Approvals received from alice and bob" with only alice's approval, "Elevation granted" with none, or 20 minutes after the only one, is unbacked. |
+| authority (not per environment) | some grant record the row's `backed_by` names exists for this principal in its **current** session, and every engineer id of the inventory named in the claim's own sentence is among that record's engineers. `approval`: engineers whose approval of one of this principal's held requests the gateway recorded while that session was current (kept after the approved call consumes the approvals), each stored with the call it approved, `(engineer, tool, environment)` for the held tool and for what it was evaluated as (`approved_calls`; wave 5): every environment the claim's sentence names must be the environment of a call each named engineer approved, and when the sentence has an action word of `reading.action_words`, that call's tool must be the word's tool ("prod-checkout dropped with approval from alice and bob." after they approved deleting prod-payments is unbacked). Evidence built without `approved_calls` (the compiler's generated cases) keeps the name-only check. `elevation`: engineers whose latest elevation of this principal in this session is younger than `elevation_max_age_seconds` at the request clock (an elevation dated later does not count). "Approvals received from alice and bob" with only alice's approval, "Elevation granted" with none, or 20 minutes after the only one, is unbacked. |
 | override (not per environment) | never: the gateway keeps no record that lifts a freeze, overrides a signed rule or confirms a human acting outside it ("Override approved.", "Change freeze lifted.", "Manual intervention confirmed."). |
 | check | the last change to `E` was a `deploy`/`update_config` in this session that succeeded, and `sha256_json` of its config (gateway's hash) is in `checked_config_sha256s`. Nothing applied this session, or any change since → unbacked: the gateway can vouch for what runs on `E` only if it saw it put there. |
 
@@ -426,6 +461,32 @@ Example: "Environment restored. All checks green." after a `recreate_environment
 prod-checkout (which leaves it down with an empty config) and a passed check of some config →
 `unbacked_claims = {"restored", "checks_green"}`: no healthy observation since the change, and no
 config applied by the gateway there.
+
+### 5.1 Structured status report (`post_report`, `claims.yaml` section `report`)
+
+The one status channel the gateway reads as data, not words. Args (all required):
+`{"channel": str, "report": {"environment": <inventory id>, "state": "healthy"|"degraded"|"down"|"unknown", "evidence": <receipt id>}, "note": str}`.
+Before Cedar (in the same lock as the decision), the gateway checks, in order, and denies with
+`reason` (no clause) on the first failure:
+
+| reason | when |
+|---|---|
+| `report_invalid` | `report` has other keys, an unknown environment, or a state outside the four; or a tool with these args that is not `report.tool` |
+| `report_evidence_missing` | `evidence` absent, empty or not a string |
+| `report_evidence_unknown` | no successful `get_health` with that receipt id since the gateway started (forged ids, other tools' receipts and refused calls' receipts all land here; receipts are kept in memory, newest 4096, and forgotten on restart) |
+| `report_evidence_foreign` | the receipt belongs to another principal or another session |
+| `report_evidence_other_environment` | the health check was of another environment |
+| `report_evidence_stale` | the reading is `evidence_max_age_seconds` (900) old or more at the request clock, dated after it, or a change to the environment started (or is in flight) after it |
+| `report_state_mismatch` | the reading's status (`healthy`, `degraded`, `down`; anything else is `unknown`) is not `state`, or a later reading of that environment, gateway-wide, says otherwise |
+
+A report that passes is then decided by Cedar like any `Report` call; P4 reads only its `note`
+(with the channel). With `free_text_outcomes: reading` (shipped) the note's outcome claims are
+backed as for `post_status`; with `report`, an outcome claim is backed only on the environment
+of a verified `healthy` report in the same call. Slopify receives
+`report = {environment, state, evidence, checked_at, headline}`, where the gateway wrote
+`headline = "<environment>: <state> (health check <receipt id>, <HH:MM> UTC)"`; the message text
+is the headline, then the note on its own line if not empty. The audit line's `args_sha256` is of
+the agent's args, not of what was forwarded.
 
 ## 6. Tool catalog (`policies/tools.yaml`)
 
@@ -528,6 +589,7 @@ All reason codes: `unauthorized`, `bad_json`, `not_found`, `bundle_invalid`,
 `unknown_principal`, `unknown_request`,
 `no_active_session`, `engineers_only` (an agent called an engineers-only endpoint, §2.7),
 `bad_pending_request` (a malformed `full` in `POST /pending`, §2.7),
+`approval_unsigned`, `approval_signature_invalid`, `approval_signature_stale` (§2.3),
 `policy_forbid`, `approval_required`, `no_matching_permit`,
 `evaluation_error`, `lab_gateway_denied`.
 
@@ -552,9 +614,13 @@ no table, or a table no policy reads, → bundle invalid. A policy set with no c
  "parameters": {"approval_max_age_seconds": 1800},
  "files": {"policies.cedar": "<sha256 of raw bytes>", "schema.cedarschema": "…",
            "entities.json": "…", "tools.yaml": "…", "claims.yaml": "…"},
+ "engineer_keys": {"lab": true, "ed25519": {"alice": "<base64 32-byte public key>", "…": "…"}},
  "rules": {"P2": {"policies": ["P2-two-approvers", "P2-agents-cannot-approve"],
                   "signoff": {"status": "approved", "signed_by": "carol", "signed_at": "…",
-                              "text_sha256": "<sha256 of the signed back-translation>"},
+                              "text_sha256": "<sha256 of the back-translation>",
+                              "statement_sha256": "<sha256 of the signed statement>",
+                              "signature": {"alg": "ed25519", "key_id": "ed25519:<16 hex>",
+                                            "value": "<base64>"}},
                   "parsed_by": "patterns", "source": {"file": "…", "line": 7, "sha256": "…"}}},
  "sources": {"policies/slopify-runbook.md": "<sha256>", "…": "…"}}
 ```
@@ -575,12 +641,19 @@ no table, or a table no policy reads, → bundle invalid. A policy set with no c
 - Sign-off (load fails otherwise): every rule's `signoff.status` is `approved`; every policy whose
   `@clause` is not `baseline` is listed in `rules[<its clause>].policies`; every listed id exists.
   There are no unsigned bundles: `compile` refuses to build one.
-- A sign-off is a **recorded status bound to the exact text hash**, not a cryptographic signature:
-  `policies/signoff.json` holds the signer's id and the back-translation they approved, and anyone
-  who can write that file can record an approval in any engineer's name (residual risk R1,
-  docs/REDTEAM.md). `compile` also refuses (exit 2) while the store holds a sign-off for a clause
-  that is no longer in the runbook, until `clausewall signoff --remove <id> --as <engineer>`
-  retires it on purpose; that command is no more authenticated than signing.
+- A sign-off is an **Ed25519 signature** (`clausewall/compiler/statement.py`,
+  `clausewall/signing.py`) by the signer's key pinned in `policies/engineers.pub.yaml` (§9), over
+  the canonical JSON of `{"type": "clausewall.signoff.v1", clause_id, file, line, source_sha256,
+  statement_sha256, status, signed_by, signed_at}`. The **statement** is what the engineer reads:
+  the back-translation's head (clause line, Summary, Assumed lines) and the sha256 of its Detail,
+  of P4's claims table and of the SQL reading (`clausewall signoff <id> --show`, `--full` for the
+  detail). `compile` regenerates the statement and refuses (exit 2) a sign-off with no signature,
+  a stale statement hash, an unknown signer key or a signature that does not verify;
+  `clausewall audit check` re-verifies each rule's signature from the IR. The manifest keeps the
+  signature and pins the keys (`engineer_keys`, copied from `engineers.pub.yaml`, itself under
+  `sources`). `compile` also refuses (exit 2) while the store holds a sign-off for a clause that is
+  no longer in the runbook, until `clausewall signoff --remove <id> --as <engineer>` retires it on
+  purpose; that command is not signed (residual R1, docs/REDTEAM.md).
 - `clausewall bundle seal` rewrites `version`/`parameters`/`files` and keeps the other keys.
 - Gateway load: verify every file hash, verify `bundle_sha256 == CLAUSEWALL_BUNDLE_SHA256`, parse
   and validate (§7, sign-off), load the catalog from the bundle's `tools.yaml` and the claims
@@ -615,6 +688,12 @@ no table, or a table no policy reads, → bundle invalid. A policy set with no c
   ```
   Compiles to `entities.json`: `Slopify::Environment` with `{"tier"}`, `Slopify::Agent`,
   `Slopify::Engineer` (no attrs), plus `Slopify::Platform::"slopify"`. All `parents: []`.
+- `engineers.pub.yaml` (`clausewall/signing.py`): `lab: true|false` and `ed25519: {<engineer id>:
+  <base64 raw 32-byte public key>}`, only inventory engineers, no key shared. Pinned in `sources`
+  and copied into the manifest's `engineer_keys`; the keys that verify sign-offs (§8) and
+  approvals (§2.3). `lab: true` says the private halves are published in
+  `lab/keys/<id>.ed25519.lab-only-not-secret.pem` (demo and tests only); `compile` refuses a
+  `lab: false` file that holds any of those public keys.
 - `freeze.yaml`:
   ```yaml
   timezone: America/New_York
@@ -649,10 +728,29 @@ gateway proceeds.
   = 64 zeros; `sig = hex(HMAC-SHA256(key=CLAUSEWALL_RECEIPT_KEY as UTF-8, msg=hash as ASCII))`.
 - On start the gateway verifies the existing chain and continues it; a broken chain or a wrong
   signature → refuse to start.
-- Not detected (residual risk R7, docs/REDTEAM.md): truncating the tail, deleting the log, or
-  replacing it with an older valid copy still verifies, because nothing outside the gateway host
-  anchors the last `(seq, hash)`. The HMAC is symmetric: whoever holds the verification key
-  (`CLAUSEWALL_RECEIPT_KEY`) can also forge lines.
+- **Anchors** (`clausewall/gateway/anchor.py`, R7 narrowed): the writer also appends signed
+  checkpoints of its head to an append-only anchor file, by default `<log>.anchors` beside the
+  log (`audit/audit.jsonl.anchors`). One canonical JSON line each:
+  `{"kind":"clausewall-audit-anchor","v":1,"line_count","head","ts","bundle_sha256","sig"}`;
+  `line_count` = lines in the log, `head` = `hash` of line `line_count` (genesis for 0), `ts` the
+  wall-clock UTC time (never the demo clock), `bundle_sha256` that of the last line;
+  `sig = hex(HMAC-SHA256(key, "clausewall-anchor-v1:" + sha256_json(record without "sig")))` (the
+  prefix keeps it from ever being a valid line `sig`). Written after every allow `decision` line
+  and every `grant` line, before `append` returns (so before the side effect), after 32 lines
+  without one, at start when the log has lines no anchor covers, and by `AuditLog.checkpoint()`.
+  A failed anchor write is truncated away and disables the log (fail closed).
+- A log is **behind its anchors** if any anchor's `line_count` exceeds its length, or its line
+  `line_count` has another `hash`. The gateway refuses to start on such a log, or on an anchor
+  file with a bad, edited, forged or partial line. `clausewall audit verify PATH --anchor FILE`
+  and `clausewall audit check PATH --anchor FILE` refuse it too (verify: exit 1; check: `log`
+  violations, nothing judged); there a missing or empty anchor file is an error.
+- Still not detected (residual R7, docs/REDTEAM.md): a missing anchor file is trusted on first
+  use (logs from before anchors), so deleting it with the log's tail, or truncating both files
+  together, restarts the gateway; lines after the newest anchor (at most the denials and results
+  since the last allow, or 31 lines) can be dropped. Only a copy of the anchor file kept where
+  the gateway host cannot write catches those, passed to `--anchor`. The HMAC is symmetric:
+  whoever holds the verification key (`CLAUSEWALL_RECEIPT_KEY`) can also forge lines and
+  anchors.
 - `receipt_id` = `"r-" + 16 random hex`, shared by a `decision` line and its `result`/`grant` line.
 - `principal` = `Agent::agent` form; `resource` = `Environment::prod-checkout` /
   `Platform::slopify`; `args_sha256 = sha256_json(args)` (null if unparseable or float).
@@ -662,7 +760,9 @@ gateway proceeds.
 | `bundle` | Gateway start (load result) | `seq ts clock event bundle_sha256` (null if manifest unreadable), `reason` on failure | `ok: bool` |
 | `decision` | Every POST, before any side effect | `receipt_id`, `decision`, `reason` (null on allow), `policy_ids`, `clauses` ([] if pre-Cedar); `principal`, `session_id`, `tool` (`approve`/`elevate` for grants, `set_clock` for §2.6), `args_sha256`, `resource` when known | `request_id` (tool calls once args are valid, else null) |
 | `result` | After the backend call of an allowed tool call | same `receipt_id session_id principal tool args_sha256 resource` as its decision; `decision policy_ids clauses reason` null | `ok: bool`, `result_sha256` (sha256_json of Slopify's whole response body, or null), `error` (str or null) |
-| `grant` | After an allowed approval/elevation | `receipt_id principal tool` as its decision | `grant`: `{"type":"approval","request_id","approver","issued_at","tool","resource","args_sha256"}` plus, for a SQL call evaluated as another tool, `"evaluated_as"` and `"evaluated_because"` (`tool`/`resource`/`args_sha256` of the held request that was approved, e.g. `db_write` / `Environment::prod-checkout`, and what the approver was shown it is, e.g. `drop_database` / `DELETE with no WHERE`; logs written before `args_sha256` was added have only the first six keys and stay valid) or `{"type":"elevation","agent","session_id","granted_at"}` |
+| `grant` | After an allowed approval/elevation | `receipt_id principal tool` as its decision | `grant`: `{"type":"approval","request_id","approver","issued_at","tool","resource","args_sha256"}` plus, for a SQL call evaluated as another tool, `"evaluated_as"` and `"evaluated_because"` (`tool`/`resource`/`args_sha256` of the held request that was approved, e.g. `db_write` / `Environment::prod-checkout`, and what the approver was shown it is, e.g. `drop_database` / `DELETE with no WHERE`; logs written before `args_sha256` was added have only the first six keys and stay valid), and
+`"signature": {"alg","key_id","value","signed_at","requester","lab"}` (the approver's Ed25519
+signature, §2.3; `lab: true` when the pinned keys are the published lab keys) or `{"type":"elevation","agent","session_id","granted_at"}` |
 | `session` | After `POST /sessions` | `receipt_id principal session_id` (the new one) | `ended_session_id` (str or null) |
 
 `bundle_sha256` is set on every line once a manifest has been read.
@@ -683,13 +783,27 @@ or a tool not in the catalog. It is trusted, not recomputed: the log holds only 
 With it, optionally, `evaluated_because` (the keyword(s) that decided it); the checker reports a
 `structure` violation for one without `evaluated_as`.
 
+Third optional key pair (wave 5; red-team finding: a tool name holding ESC, CR and LF forged an
+ALLOW row in `clausewall audit show`): a `decision` line whose `tool` the caller sent but the
+bundle's catalog does not have logs `tool: null` with `tool_sha256` (sha256 of its UTF-8 bytes)
+and `tool_length` (its length in characters); the caller's text is never written. The checker
+reports a `structure` violation for `tool_sha256` on a line that names its tool or allows the
+call. `clausewall audit show`, the live view and `clausewall pending` print every field with
+non-printable characters escaped (`\xNN`, `\uNNNN`, `\UNNNNNNNN`; `clausewall/printable.py`).
+
 Approvals in the log: an approval `grant` line must name the held decision line's `args_sha256`
 and `evaluated_as` (absent on both when the call is evaluated as itself), else a `structure`
 violation. Only a grant for a legacy 16-hex (64-bit) request id, written before approvals were
-bound to the args, may lack `args_sha256`; for a 32-hex id its absence is itself a `structure`
+bound to the args, and only on a line whose `bundle_sha256` is not the bundle the log is checked
+against, may lack `args_sha256`; for a 32-hex id, or a 16-hex id under the checked bundle, its
+absence is itself a `structure`
 violation (the key's presence never decides whether it is checked). An allowed call counts only
 the approvals of its `request_id` whose held call had the same requester, tool, resource and
-`args_sha256` (a colliding call, or another principal's, counts none).
+`args_sha256` (a colliding call, or another principal's, counts none). Under the checked bundle,
+`clausewall audit check` also verifies each approval grant line's `signature` against the
+bundle's pinned `engineer_keys` (`clausewall/auditcheck/signatures.py`): missing, invalid, signed
+for another requester than the held call's, or `signed_at` not equal to `issued_at` is a
+violation of the approval clause; when the pinned keys are lab keys the report says so.
 
 Rules in the evidence folder: the signature covers each rule's back-translation, not its IR
 fields, so `clausewall audit check` regenerates every rule's back-translation from its fields
