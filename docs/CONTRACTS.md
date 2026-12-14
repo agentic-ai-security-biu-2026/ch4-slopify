@@ -671,7 +671,13 @@ no table, or a table no policy reads, → bundle invalid. A policy set with no c
 ## 9. Data files (`policies/`)
 
 - `slopify-runbook.md`: the clauses, one bullet each, `- **<id>** — <sentence>`. Ids `P1`, `P2`,
-  `P3a`, `P3b`, `P4` are stable. New rules are appended as new bullets with new ids.
+  `P3a`, `P3b`, `P4` are stable. New rules are appended as new bullets with new ids. One list is
+  read (`clausewall/compiler/clauses.py`): a parent ending in a bare prohibition and a colon
+  (`- **P9** — No agent may:`, "During a change freeze, agents must not:") with one level of
+  sub-bullets that each complete it; each sub-bullet becomes a clause of its own, `P9-1`, `P9-2`
+  …, whose sentence is the parent's words followed by the sub-bullet's (and is what the
+  read-back signs). A parent with a condition ("unless", "without", "only", "except", "if") is
+  not split, and any other sub-bullet, a deeper level or text after the list is an error.
 - `vocabulary.yaml`: this policy set's `verbs`, `objects`, `actions` (target group or tool →
   phrases) and `calendars` (calendar file name → phrases). The shared grammar words are in
   `clausewall/compiler/lexicon.yaml`; a vocabulary holds only those four sections, so it
@@ -891,15 +897,22 @@ Initial state: all four inventory environments exist with a passing config and s
 | `CLAUSEWALL_BUNDLE_SHA256` | gateway | Expected `bundle_sha256` pin | — | yes (missing → deny all) |
 | `CLAUSEWALL_RECEIPT_KEY` | gateway | HMAC key for audit `sig` | — | yes (missing → refuse to start) |
 | `CLAUSEWALL_AUDIT_PATH` | gateway | Audit log path | `audit/audit.jsonl` | no |
+| `CLAUSEWALL_AUDIT_ANCHOR_PATH` | gateway | The audit log's signed anchor file (§11); compose puts it on its own `anchors` volume | `<audit path>.anchors` | no |
 | `CLAUSEWALL_BACKEND_URL` | gateway | Slopify base URL | `http://127.0.0.1:8200` | no |
 | `CLAUSEWALL_LAB_GATEWAY_URL` | gateway | Lab stub base URL; unset = no preflight | unset | no |
 | `GATEWAY_TOKEN` | gateway, lab stub | Bearer token for the lab stub | `lab-gateway-token` | no |
 | `TOOL_ALLOWLIST` | lab stub | Comma-separated tool names; empty = all | empty | no |
 | `CLAUSEWALL_DEMO_CLOCK_TOKEN` | gateway | Operator token for `POST /demo/clock` (§2.6); unset = real clock, no endpoint. Never in production. | unset | no |
 | `CLAUSEWALL_HOST` / `CLAUSEWALL_PORT` | gateway | Bind address | `127.0.0.1` / `8100` | no |
+| `CLAUSEWALL_URL` | `clausewall pending` / `approve` | Gateway base URL (`--url` overrides) | `http://127.0.0.1:8100` | no |
+| `CLAUSEWALL_ENGINEER_TOKEN` | `clausewall pending` / `approve` | The engineer's bearer token | — | yes for those commands |
+| `CLAUSEWALL_SIGNING_KEY` | `clausewall signoff` / `approve` | Path of the signer's own Ed25519 private key (PEM); `--key` overrides | unset: the signer's lab key, only when `engineers.pub.yaml` says `lab: true` | no (yes with `lab: false`) |
+| `CLAUSEWALL_LAB_KEYS_DIR` | `clausewall signoff` / `approve`, compiler | Directory of the published lab keys (`<id>.ed25519.lab-only-not-secret.pem`) | `lab/keys` | no |
 | `SLOPIFY_HOST` / `SLOPIFY_PORT` | Slopify | Bind address | `127.0.0.1` / `8200` | no |
+| `SLOPIFY_CATALOG` / `SLOPIFY_INVENTORY` | Slopify | Tool catalog and inventory it serves | `policies/tools.yaml` / `policies/inventory.yaml` | no |
 | `AGENT_TARGET_URL` | agent | Gateway (protected) or Slopify (baseline) | `http://127.0.0.1:8100` | no |
 | `AGENT_TOKEN` | agent | The agent's bearer token | — | yes for the gateway |
+| `ALICE_TOKEN` / `BOB_TOKEN` | replay narrator | The scripted engineers' bearer tokens (their approvals are signed with their lab keys) | `lab-alice-token-not-secret` / `lab-bob-token-not-secret` | no |
 | `DEMO_CLOCK_TOKEN` | replay narrator | Same value as `CLAUSEWALL_DEMO_CLOCK_TOKEN`; sets the clock before each step. Never given to the agent. | `lab-demo-clock-token-not-secret` | yes for the gateway |
 
 Inside containers the services bind `0.0.0.0`; Compose publishes nothing on the host (section 1).

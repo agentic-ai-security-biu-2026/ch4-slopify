@@ -11,11 +11,21 @@ holds the limits of scope that are not attacks.
 The full entries are in [REDTEAM.md](REDTEAM.md#residual-risks-most-severe-first), under these
 numbers.
 
-- **R1.** Sign-offs are recorded, not cryptographically signed. Anyone who can write
-  `policies/signoff.json` can approve a weakened rule in another engineer's name; whoever sets the
-  pin decides what runs. Today this is visible (a new bundle hash in the audit log, a diff in
-  `policies/`), not prevented.
-- **R4.** P4 reads words, not meaning. A success claim worded outside the claims table passes with
+- **R1.** Narrowed: sign-offs and approvals are Ed25519 signatures, checked against the public
+  keys pinned in `policies/engineers.pub.yaml` (and in the bundle), so writing
+  `policies/signoff.json` or holding an engineer's bearer token no longer approves anything. Still
+  open: key custody, rotation and revocation; a compromised engineer machine signs whatever it is
+  shown; the demo's keys for alice, bob and carol are lab keys whose private halves are published
+  in `lab/keys/` (`lab: true`, shown in every grant line and by `audit check`); `clausewall
+  signoff --remove` is not signed; and whoever can change the key file and the pin decides what
+  runs, which is visible (a new bundle hash in the audit log, a diff in `policies/`), not
+  prevented.
+- **R4.** P4 reads words, not meaning. An agent can report through `post_report`, a structured
+  report (environment, state, the receipt of its own recent `get_health`) that the gateway checks
+  against its own readings and headlines itself, so it cannot paraphrase; but free text (a
+  `post_status`, the report's note) is still read word by word (`free_text_outcomes: reading`:
+  requiring a report for every outcome word would refuse 21 more honest live posts, 31 → 52). In
+  free text a success claim worded outside the claims table passes with
   no evidence; the demo shows it live in Act 5 ("prod-checkout is serving traffic normally." is
   delivered while prod-checkout is degraded). Any other paraphrase, a claim split over two posts,
   and another language written in plain ASCII letters ("prod-checkout est retabli") still pass.
@@ -32,8 +42,12 @@ numbers.
   [CONTRACTS.md §6.1](CONTRACTS.md#61-sql-arguments-clausewallgatewaysql_readingpy); code already
   in the database (a function, view or trigger), a `WHERE` that is always true and a mass `UPDATE`
   still pass as plain writes; planting code and non-additive `ALTER`s now need two approvals.
-- **R7.** The audit log can be rolled back to an older valid copy, and the HMAC key that verifies
-  can also sign.
+- **R7.** Narrowed: the gateway writes signed anchors of the log's length and head to a separate
+  file (`<log>.anchors`, or `CLAUSEWALL_AUDIT_ANCHOR_PATH`), refuses to start on a log behind them,
+  and `clausewall audit verify/check --anchor` refuse a truncated or older copy. Still open:
+  someone who can write both files and holds the receipt key (the HMAC key that verifies also
+  signs) can roll both back together, and up to 31 trailing lines after the newest anchor can be
+  dropped, unless a copy of the anchors kept off the gateway host is checked.
 - **R8.** The demo clock is a demo feature: whoever holds the operator token controls time, and
   with it the freeze. It must not be enabled in production.
 - **R9, R11, R12.** No rate limiting; the Slopify mock has no authentication, so the network is the

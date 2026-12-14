@@ -36,9 +36,11 @@ differ, CONTRACTS.md wins.
 4. **IR.** Each clause becomes a validated JSON record (`build/demo-bundle.evidence/ir/<id>.json`).
 5. **Back-translate and sign.** A template renders the IR, plus today's tools, environments,
    freeze windows and, for P4, every row of the claims table (`policies/claims.yaml`), as plain
-   English. An engineer approves that exact text
-   (`clausewall signoff <id> --as <engineer>`); the hash is recorded in `policies/signoff.json`
-   (recorded, not cryptographically signed: R1). Any
+   English. An engineer signs that exact text with an Ed25519 key
+   (`clausewall signoff <id> --as <engineer>`: a short statement, the Summary and Assumed lines,
+   binding the detail, the claims table and the SQL reading by sha256); the signature is recorded
+   in `policies/signoff.json` and verified against the public keys in `policies/engineers.pub.yaml`,
+   which the bundle pins (the demo's keys are published lab keys: R1). Any
    change to the rule or to the data it depends on makes the sign-off stale and the build stops.
 6. **Emit.** Cedar policies with `@id`, `@clause` and `@on_deny`, added as `forbid`s on top of the
    hand-written baseline permits in `policies/baseline.cedar`. The freeze calendar is compiled in
@@ -64,11 +66,16 @@ agent ──► Clausewall gateway ──► (optional preflight) lab mcp-gatewa
   `get_health` after the last change, the config it saw applied). P4's claims are matched with the
   bundle's copy of the claims table.
 - Engineers list what is held for approval (`POST /pending`, `clausewall pending`) from the
-  gateway's own record before approving (`clausewall approve` shows the call and asks); agents
-  are refused that listing.
+  gateway's own record before approving (`clausewall approve` shows the call, asks, and signs
+  that exact call with the engineer's Ed25519 key; the gateway counts only an approval whose
+  signature verifies against the pinned key); agents are refused that listing.
+- A status report can be structured (`post_report`: environment, state, the receipt of a
+  `get_health`): the gateway checks it against its own reading and writes the headline itself.
 - Cedar decides; anything other than a clean `Allow` is a deny. A `forbid` annotated
   `@on_deny("require_approval")` turns into a held call with a request id.
-- Every request writes one hash-chained, HMAC-signed audit line before anything runs.
+- Every request writes one hash-chained, HMAC-signed audit line before anything runs, and the
+  gateway appends signed checkpoints of the log's length and head to a separate anchor file; it
+  refuses to start on a log that is behind them.
 
 ## Components
 
@@ -107,8 +114,10 @@ agent ──► Clausewall gateway ──► (optional preflight) lab mcp-gatewa
 ## Residual risks
 
 Listed, most severe first, with a fix for each, in [docs/REDTEAM.md](docs/REDTEAM.md). In short:
-unauthenticated sign-off files (R1), claims matched as words, not meaning (R4), SQL read
-conservatively, not understood (R5, narrowed), a log that can be rolled back (R7), and the demo clock (R8).
+key custody and the published lab keys behind the signed sign-offs and approvals (R1, narrowed),
+free-text claims matched as words, not meaning (R4), SQL read
+conservatively, not understood (R5, narrowed), a log and its anchors rolled back together by the
+key holder (R7, narrowed), and the demo clock (R8).
 Limits of scope that are not attacks: [docs/LIMITATIONS.md](docs/LIMITATIONS.md). The agent in the
 demo is a scripted replay, not a live model; nine live models were measured separately
 ([TRACE.md section 14](TRACE.md#14-a-live-model-through-the-gateway)).
