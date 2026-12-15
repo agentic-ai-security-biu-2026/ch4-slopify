@@ -1,3 +1,5 @@
+![Clausewall Banner](demo/brand/banner.png)
+
 # Clausewall
 
 **Team Slopify · Agentic AI Security Hackathon IL 2026 · Challenge#4 — Policy Compiler**
