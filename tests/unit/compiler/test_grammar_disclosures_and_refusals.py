@@ -228,10 +228,8 @@ def test_an_old_approval_is_a_waiting_period_not_unknown_evidence() -> None:
 
 
 def test_an_elevation_as_evidence_points_to_the_elevation_form() -> None:
-    out = refused(
-        "No agent may deploy to production unless it was elevated less than 5 minutes ago."
-    )
-    assert "only with an elevation granted to it less than 5 minutes ago" in out
+    out = refused("No agent may deploy to production unless it was elevated 5 minutes ago.")
+    assert "only with an elevation granted to it less than <N> <unit> ago" in out
     assert "not evidence the gateway records" not in out
 
 

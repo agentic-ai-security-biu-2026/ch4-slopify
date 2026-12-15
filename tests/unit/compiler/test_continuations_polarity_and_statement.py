@@ -171,6 +171,10 @@ def test_an_age_is_never_marked_assumed(age: str) -> None:
         ("No agent may ever deploy to production.", "prohibition"),
         ("Agents must not ever deploy to production.", "prohibition"),
         ("Agents mustnt deploy to production.", "prohibition"),
+        ("No agent may deploy to production unless it has an elevation granted less than 15 "
+         "minutes ago in its current session.", "elevation"),
+        ("An agent may deploy to production only if they have an elevation granted less than "
+         "15 minutes ago.", "elevation"),
     ],
 )  # fmt: skip
 def test_phrasings_once_refused_with_the_wrong_reason_now_compile(text: str, kind: str) -> None:
@@ -193,12 +197,8 @@ def test_each_new_phrasing_compiles_to_its_canonical_rule() -> None:
 @pytest.mark.parametrize(
     ("text", "said"),
     [
-        ("No agent may deploy to production unless it has an elevation granted less than 15 "
-         "minutes ago in its current session.", "only with an elevation granted to it"),
-        ("An agent may deploy to production only if they have an elevation granted less than "
-         "15 minutes ago.", "only with an elevation granted to it"),
-        ("An agent may deploy to production only with approval from two engineers within the "
-         "last 30 minutes.", "without approval from two engineers within the last 30 minutes"),
+        ("Contractors may deploy to production only with approval from two engineers within the "
+         "last 30 minutes.", "'No <who> may <action> on <tiers> without approval from <N>"),
         ("No agent may drop production databases, only if approved by two engineers within "
          "the last 30 minutes.", "unless <condition>"),
         ("Agnets must not deploy to production.", "'agents' for 'agnets'"),
@@ -214,7 +214,7 @@ def test_a_refusal_points_at_the_form_that_compiles(text: str, said: str) -> Non
 
 
 def test_only_with_approval_asks_nothing_about_an_elevation() -> None:
-    rule = read("An agent may deploy to production only with approval from two engineers "
+    rule = read("Contractors may deploy to production only with approval from two engineers "
                 "within the last 30 minutes.")  # fmt: skip
     assert isinstance(rule, Refusal) and [q.slot for q in rule.questions] == ["sentence"]
 

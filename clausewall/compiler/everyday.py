@@ -102,7 +102,6 @@ _FORBIDDEN_TO = re.compile(
     r"(?P<cond>(?: (?:during|unless|without) .+)?)"
 )
 _EITHER = re.compile(r"(?<=\S )either (?=(?:[a-z_-]+ ){1,3}or )")
-_ACTIVE = r"(?:in effect|in force|active|in place|on|underway)"
 
 
 def plain_words(text: str) -> str:
@@ -114,7 +113,7 @@ def plain_words(text: str) -> str:
     return _EITHER.sub("", text)
 
 
-def calendar_words(text: str, calendars: Mapping[str, str]) -> str:
+def calendar_words(text: str, calendars: Mapping[str, str], active: str) -> str:
     """'throughout <calendar>', 'whenever <calendar> is active', ... as 'during <calendar>'."""
     if not calendars:
         return text
@@ -122,22 +121,27 @@ def calendar_words(text: str, calendars: Mapping[str, str]) -> str:
     names = _alt([*calendars, *many])
     end = r"(?= ,| no |$)"
     text = re.sub(
-        rf"(?:^|(?<= ))(?:throughout|for (?:whole )?duration of|within|in|during) "
+        rf"(?:^|(?<= ))(?:throughout|for (?:(?:whole|entire|full) )?(?:duration|length|whole) of"
+        rf"|in (?:event|case) of|within|in|during) "
         rf"(?:any )?(?P<cal>{names}){end}",
         lambda m: f"during {many.get(m['cal'], m['cal'])}",
         text,
     )
-    whenever = r"(?:whenever|when|while|if|as long as|so long as)"
+    whenever = r"(?:whenever|when|while|if|as long as|so long as|for as long as)"
     for said in (
-        rf"{whenever} (?P<cal>{names}) (?:is|are) {_ACTIVE}",
-        rf"{whenever} (?:there is|we are in|we are during) (?P<cal>{names})",
+        rf"{whenever} (?P<cal>{names}) (?:is|are|(?:has|have) been) (?:{active})",
+        rf"{whenever} (?:there is|we are in|we are during|we (?:have |ve )?(?:declare|declared)) "
+        rf"(?:active )?(?P<cal>{names})",
     ):
         text = re.sub(
             rf"(?:^|(?<= ))(?<!only ){said}(?= |$)",
             lambda m: f"during {many.get(m['cal'], m['cal'])}",
             text,
         )
-    return text
+    # "a change freeze means no deploys to production": the rule of its windows
+    return re.sub(
+        rf"^(?:any )?(?P<cal>{_alt(calendars)}) (?:means|mean) (?=no )", r"during \g<cal> , ", text
+    )
 
 
 def from_tier(text: str, lex: Lexicon) -> str:

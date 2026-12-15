@@ -101,6 +101,11 @@ ONLY_FORMS = (
     "Agents are allowed to deploy to production only {word} {condition}.",
     "Agents are permitted to only deploy to production {word} {condition}.",
 )
+# "only" at the condition, after the whole action: without the approval the action is denied
+STATED_CONDITION = (
+    "Agents may deploy to production only {word} {condition}.",
+    "Agents can deploy to production only {word} {condition}.",
+)
 
 
 @pytest.mark.parametrize("word", ["if", "when", "after", "once"])
@@ -111,7 +116,12 @@ ONLY_FORMS = (
 def test_a_permission_with_an_only_condition_is_refused_with_the_rule_that_compiles(
     condition: str, kind: str, form: str, word: str
 ) -> None:
-    ((slot, question),) = questions(SLOPIFY, form.format(word=word, condition=condition))
+    said = form.format(word=word, condition=condition)
+    if kind == "approval" and form in STATED_CONDITION:
+        rule = read(SLOPIFY, said)
+        assert not isinstance(rule, Refusal) and rule.kind == "approval"
+        return
+    ((slot, question),) = questions(SLOPIFY, said)
     assert slot == "sentence" and "never guessed" in question
     assert "must not <action> on <tiers> unless <condition>" in question
     fixed = f"Agents must not deploy to production unless {condition}."
@@ -128,7 +138,6 @@ def test_a_permission_with_an_only_condition_is_refused_with_the_rule_that_compi
         f"Only if {CHECKED} may agents deploy to production.",
         f"Agents may deploy to production if and only if {CHECKED}.",
         f"Configurations may only be deployed to production if {CHECKED}.",
-        f"Production databases may be dropped only if {APPROVED}.",
         f"Production databases may only be dropped by agents if {APPROVED}.",
         f"Production databases may be dropped by agents only after {APPROVED}.",
         f"Deploys to production are allowed only if {CHECKED}.",

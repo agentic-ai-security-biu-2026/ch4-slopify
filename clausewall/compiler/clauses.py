@@ -9,8 +9,10 @@ next heading of the same or a higher level) or the lines between ``<!-- clausewa
 ignored, except what a reader would take for a rule (a rule-shaped bullet or bold id, or a line
 with a rule word that names an agent, a tier, an operation or a clause id), and text that names a
 clause and sets it aside ("P2 is waived"): that is refused. Text outside a rule that only names a
-clause, speaks of waiving or lifting, or forbids something ("Nobody touches prod on Fridays") is
-listed in ``Split.ignored``, so the author is told it is not enforced. A runbook with no marker is
+clause, speaks of waiving or lifting, forbids something ("Nobody touches prod on Fridays"), or has
+a sentence that names both someone (an agent, an engineer, anyone) and a tier, an environment, a
+tool or an operation ("Agents stay off prod at lunch") is listed in ``Split.ignored``, so the
+author is told it is not enforced. A runbook with no marker is
 all rules section. A heading that only resembles one ("Rules for agents", "Policy") does not mark
 it: when such a runbook is refused, the first problem says to rename it.
 
@@ -25,7 +27,12 @@ alone. What is refused there, because rendering it and compiling it would not sa
 - a list item without a bold id and an em dash, an empty sentence, a duplicate or reserved id;
 - a nested list item (it may be a qualifier or an exception), except a list that completes a bare
   prohibition (``clause_text.py``);
-- control, separator, zero-width and bidi characters, anywhere in the file.
+- control, separator, zero-width and bidi characters, anywhere in the file;
+- a rule id in letters that only look like ASCII, anywhere but in code (``lookalikes.py``).
+
+An HTML comment is read as the same words outside it are: one that reads as a rule or waives one
+is refused, and any other in the rules section is listed in ``Split.ignored``, except a note to
+self ("TODO: spellcheck") that says nothing of a rule.
 
 Every problem is reported in one ``ClauseError``, a ``file:line: message`` line each, in order.
 """

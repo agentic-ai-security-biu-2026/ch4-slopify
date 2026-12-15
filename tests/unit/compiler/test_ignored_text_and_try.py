@@ -28,7 +28,8 @@ def test_a_paragraph_is_reported_once_and_headings_are_not() -> None:
 
 
 def test_nothing_is_reported_outside_the_rules_section_or_in_a_comment() -> None:
-    text = f"# Book\n\nIntro words.\n\n## Rules\n\n{RULE}\n<!-- a note -->\n\n## Notes\n\nOther.\n"
+    note = "<!-- TODO: spellcheck -->"
+    text = f"# Book\n\nIntro words.\n\n## Rules\n\n{RULE}\n{note}\n\n## Notes\n\nOther.\n"
     assert ignored(text) == ()
 
 

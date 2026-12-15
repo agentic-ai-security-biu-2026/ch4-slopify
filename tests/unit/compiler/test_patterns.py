@@ -301,7 +301,7 @@ def test_without_elevation_compiles_to_the_elevation_rule() -> None:
         ("No agent may write on production without an elevation in its current session.",
          "max_age", "how recent"),
         ("No agent may write on production without an elevation granted 5 minutes ago.",
-         "session_bound", "current session"),
+         "max_age", "how recent"),
         ("No agent may write on production without step-up auth in the last 5 minutes.",
          "condition", "closest fact it has is an elevation"),
         ("No agent may write on production without a ticket.", "sentence", "is neither"),

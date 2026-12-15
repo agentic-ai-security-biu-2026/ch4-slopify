@@ -139,7 +139,7 @@ class ApprovalReader(SlotTables):
         slots = self.age(tail)
         tail = re.sub(AGE, " ", tail, count=1)
         session, tail = take(rf"\b(?:{alternation(self.lex.session_binding)})\b", tail)
-        if session is not None:
-            slots["session_bound"] = True
         self.leftover(tail, "about the elevation")
-        return slots
+        if session is None:  # the gateway honours no other: filled in, and the read-back says so
+            return merge(slots, {"session_bound": True, ASSUMED: ["session_bound"]})
+        return slots | {"session_bound": True}

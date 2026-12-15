@@ -5,7 +5,12 @@ The rewrites run on the normalized clause (``Lexicon.norm``: lowercase words and
 determiners dropped, lemmas applied), after one raw-text step (``rewrite_raw``). Each one is
 exact, so the shape that then reads the sentence still has to consume every word, and anything
 it does not understand is still refused. The everyday forms (the passive, "can", "throughout the
-freeze", "must get approval before", "must pass the safety checks before") are in ``everyday``:
+freeze", "must get approval before", "must pass the safety checks before") are in ``everyday``,
+and further ways to state a ban ("keep agents from", "neither ... nor", "off limits", "only with
+approval") in ``stated_bans``. Words that stand for a word of the grammar are in ``synonyms``;
+what an action needs, said from any side ("an agent needs an elevation ... to", "two engineers
+must approve ... before"), in ``requirements``; bans said as an order ("reject any request to",
+"hold all deploys") in ``orders``:
 
 - spellings: "can't", "mustn't", "aren't", "isn't", "doesn't" (also without the apostrophe:
   "mustnt", "dont", ...); "nobody"; "DB"/"DBs", "env"/"envs",
@@ -49,7 +54,8 @@ signed read-back says so.
 """
 
 import re
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping
+from typing import NamedTuple
 
 from clausewall.compiler.everyday import (
     Obligations,
@@ -62,6 +68,10 @@ from clausewall.compiler.everyday import (
     safety_checks,
 )
 from clausewall.compiler.lexicon import REWRITTEN_WORDS, Lexicon
+from clausewall.compiler.orders import Orders
+from clausewall.compiler.requirements import Requirements
+from clausewall.compiler.stated_bans import StatedBans
+from clausewall.compiler.synonyms import Synonyms
 
 # ---- the raw text ----
 
@@ -92,6 +102,24 @@ _SIGN_OFF = re.compile(
 _SIGNED_OFF = re.compile(rf"\bsigned[- ]off\s+by{_APPROVERS_FOLLOW}", re.IGNORECASE)
 _ONE_APPROVER = re.compile(r"\b(from|unless|if|by)\s+an?\s+(engineer)\b", re.IGNORECASE)
 
+# "once an engineer has approved it", "an engineer must have approved it": one engineer
+_ONE_APPROVES = re.compile(
+    r"\ban?\s+engineer(?=\s+(?:(?:must|has\s+to|needs\s+to)\s+)?(?:has\s+|have\s+)?(?:first\s+)?"
+    r"(?:approved?|approves)\b)",
+    re.IGNORECASE,
+)
+# "two engineers signed off (on it)": they approved it
+_ENGINEERS_SIGNED = re.compile(
+    r"\b(?P<who>engineers?(?:\s+(?:have|has))?)\s+signed[- ]off"
+    r"(?:\s+on\s+(?:it|them))?\b(?!\s+on\b)",
+    re.IGNORECASE,
+)
+
+# "within the last minutes": how many is not said, and the plural is gone once normalized
+_SOME_TIME = re.compile(
+    r"\b(last|past|previous|preceding|within)\s+(?=(?:seconds|minutes|hours)\b)", re.IGNORECASE
+)
+
 
 def rewrite_raw(raw: str) -> str:
     """'approval from an engineer' as 'approval from one engineer' (the article is dropped on
@@ -102,12 +130,15 @@ def rewrite_raw(raw: str) -> str:
         raw = pattern.sub(plain, raw)
     raw = _SIGN_OFF.sub(r"approval from", _SIGNED_OFF.sub("approved by", raw))
     raw = _MUST_BE_APPROVED.sub("requires approval from", everyday_raw(raw))
-    return _ONE_APPROVER.sub(r"\1 one \2", raw)
+    raw = _SOME_TIME.sub(r"\1 few ", raw)
+    raw = _ONE_APPROVER.sub(r"\1 one \2", raw)
+    return _ONE_APPROVES.sub("one engineer", _ENGINEERS_SIGNED.sub(r"\g<who> approved", raw))
 
 
 # ---- word for word ----
 
-_PHRASES = (  # (pattern, replacement) on whole words
+_CONTRACTIONS = (  # (pattern, replacement) on whole words
+    (r"(it|there) s", r"\1 is"),
     (r"can t", "cannot"),
     (r"mustn t", "must not"),
     (r"shan t", "shall not"),
@@ -121,6 +152,8 @@ _PHRASES = (  # (pattern, replacement) on whole words
     (r"isnt", "is not"),
     (r"doesnt", "does not"),
     (r"dont", "do not"),
+)
+_PHRASES = (
     (r"(\d+) ?(?:m|min)", r"\1 minute"),
     (r"(\d+)(?:h|hr)", r"\1 hour"),
     (r"(\d+)(?:s|sec)", r"\1 second"),
@@ -130,8 +163,11 @@ _PHRASES = (  # (pattern, replacement) on whole words
 )
 
 
-def _words(text: str) -> str:
+def _words(text: str, synonyms: Synonyms) -> str:
     text = " ".join(REWRITTEN_WORDS.get(w, w) for w in text.split())
+    for pattern, replacement in _CONTRACTIONS:
+        text = re.sub(rf"(?<![\w-]){pattern}(?![\w-])", replacement, text)
+    text = synonyms(text)
     for pattern, replacement in _PHRASES:
         text = re.sub(rf"(?<![\w-]){pattern}(?![\w-])", replacement, text)
     return text
@@ -287,11 +323,20 @@ def _emphasis(text: str) -> str:
     return " ".join(text.split())
 
 
-_CACHE: dict[int, tuple[Lexicon, tuple[_Nouns, Obligations]]] = {}
+class _Rewrites(NamedTuple):
+    nouns: _Nouns
+    synonyms: Synonyms
+    requirements: Requirements
+    obligations: Obligations
+    bans: StatedBans
+    orders: Orders
+
+
+_CACHE: dict[int, tuple[Lexicon, _Rewrites]] = {}
 _CACHE_SIZE = 8  # a few policy sets per process; a lexicon is never edited once loaded
 
 
-def _compiled(lex: Lexicon) -> tuple[_Nouns, Obligations]:
+def _compiled(lex: Lexicon) -> _Rewrites:
     """The patterns of a lexicon, compiled once per object, not once per clause. Keyed by
     identity (a lexicon holds mappings, so it has no hash); the entry keeps the lexicon
     alive, so its id is not reused while cached."""
@@ -300,7 +345,14 @@ def _compiled(lex: Lexicon) -> tuple[_Nouns, Obligations]:
         return hit[1]
     if len(_CACHE) >= _CACHE_SIZE:
         _CACHE.pop(next(iter(_CACHE)))
-    compiled = (_Nouns(lex), Obligations(lex))
+    compiled = _Rewrites(
+        _Nouns(lex),
+        Synonyms(lex),
+        Requirements(lex),
+        Obligations(lex),
+        StatedBans(lex),
+        Orders(lex),
+    )
     _CACHE[id(lex)] = (lex, compiled)
     return compiled
 
@@ -321,15 +373,17 @@ _CONDITION_AT = re.compile(
 )
 
 
-def _fronted(text: str, tiers: str) -> str:
+def _fronted(text: str, tiers: str, plain: Callable[[str], str]) -> str:
     """'In production, no agent may X' as 'no agent may X in production'; 'Unless two engineers
     approve, no agent may X' as 'no agent may X unless two engineers approve'. The same words in
     the order the shapes read: a location goes before the rule's condition, a condition after the
-    rule (where it is read, or asked about, as any other condition)."""
+    rule (where it is read, or asked about, as any other condition). ``plain``: the rule after
+    the phrase, with its own everyday forms put plainly."""
     match = re.fullmatch(_FRONTED.pattern.format(tiers=tiers), text)
-    if match is None or not _RULE_START.match(match["core"]):
+    core = plain(match["core"]) if match else ""
+    if match is None or not _RULE_START.match(core):
         return text
-    lead, core = re.sub(r"^for ", "on ", match["lead"]), match["core"]
+    lead = re.sub(r"^for ", "on ", match["lead"])
     if lead.split()[0] in ("on", "in", "to", "against"):
         at = _CONDITION_AT.search(core)
         cut = at.start() if at else len(core)
@@ -367,7 +421,7 @@ def _neither(text: str, principals: Mapping[str, str]) -> str:
 
 # "until (before) two engineers approve": the approval that lifts the rule, as "unless" says it
 _UNTIL_APPROVED = re.compile(
-    r" (?:until|before) (?=(?:\S+ ){1,3}?(?:approve|approves|have approved)\b)"
+    r" (?:until|before) (?=(?:\S+ ){1,3}?(?:approve|approves|(?:have |has )?approved)\b)"
 )
 
 
@@ -385,29 +439,36 @@ def _bare_no(text: str, verbs: str) -> str | None:
     return None
 
 
-def _rule_words(text: str, lex: Lexicon, obligations: Obligations) -> tuple[str, list[str]]:
+def _rule_words(text: str, lex: Lexicon, said: _Rewrites, window: bool) -> tuple[str, list[str]]:
     """The rule itself (no calendar before it) in the order the shapes read, and what it names
-    no one for: "No deploys to production" and "Databases must not be dropped" bind anyone."""
+    no one for: "No deploys to production" and "Databases must not be dropped" bind anyone; "only
+    engineers may", in a window, binds agents."""
     principals = lex.tables["principals"]
     tiers, verbs = _alt(lex.tables["tiers"]), _alt(lex.verbs)
-    text = _UNTIL_APPROVED.sub(" unless ", _neither(_fronted(text, tiers), principals))
+    text, filled = said.orders(text, window)
+    text, worked_out = said.bans(text, window)
+    text = _fronted(text, tiers, lambda core: said.bans(said.orders(core, False)[0], False)[0])
+    text, more = said.requirements(text)
+    filled = [*filled, *more, *(["principal"] if worked_out else [])]
+    text = _UNTIL_APPROVED.sub(" unless ", _neither(text, principals))
     text = present_tense(text, verbs)
     if (active := passive(text, lex)) is not None:
-        return safety_checks(active[0]), ["principal"] if active[1] else []
-    text = _conditions(_order(text, principals, tiers), obligations)
+        return safety_checks(active[0]), [*filled, *(["principal"] if active[1] else [])]
+    text = _conditions(_order(text, principals, tiers), said.obligations)
     if (bare := _bare_no(text, verbs)) is not None:
-        return bare, ["principal"]
-    return text, []
+        return bare, [*filled, "principal"]
+    return text, filled
 
 
 def rewrite(text: str, lex: Lexicon) -> tuple[str, list[str]]:
     """The normalized clause in the grammar's own words, and the slots a rewrite filled in."""
-    nouns, obligations = _compiled(lex)
+    said = _compiled(lex)
     calendars = lex.tables["calendars"]
-    text = _CONDITION_COMMA.sub(" ", nouns(plain_words(_words(text))))
-    text = _emphasis(_window(calendar_words(text, calendars), calendars))
+    text = _CONDITION_COMMA.sub(" ", said.nouns(plain_words(_words(text, said.synonyms))))
+    text = _emphasis(_window(calendar_words(text, calendars, said.synonyms.active), calendars))
     text = from_tier(text, lex)
     lead = re.match(rf"during (?:{_alt(calendars)}) , ", text) if calendars else None
     start = lead.group() if lead else ""
-    rule, assumed = _rule_words(text[len(start) :], lex, obligations)
+    window = bool(calendars) and re.search(rf"(?:^| )during (?:{_alt(calendars)})(?= |$)", text)
+    rule, assumed = _rule_words(text[len(start) :], lex, said, bool(window))
     return f"{start}{rule}", assumed

@@ -8,17 +8,22 @@ line the reviewer would take for a rule, or for part of one, is never skipped wi
 import re
 
 from clausewall.compiler.clause_text import (
+    ACTOR,
     AGENT,
     ANY_ITEM,
     FORBIDS,
+    GENERIC_VERBS,
     HEAD,
     ITEM,
     NESTED_ITEM,
+    NOTE_TO_SELF,
+    PLACE_OR_TOOL,
     RESERVED_IDS,
     RULE_SHAPED,
     RULE_WORDS,
     STRAY_HEAD,
     SUB_ITEM,
+    TOOL_NOTE,
     WAIVES,
     Clause,
     LineRefusal,
@@ -27,6 +32,7 @@ from clausewall.compiler.clause_text import (
     list_stem,
     make,
 )
+from clausewall.compiler.lookalikes import lookalike_head, lookalike_reference
 from clausewall.compiler.markdown_blocks import (
     Fence,
     content_column,
@@ -88,6 +94,8 @@ class Splitter:
         self.code: int | None = None  # the indent of an open indented code block
         self.doc_content = 0  # outside the rules: where a documentation list item's text starts
         self.comment = 0  # line of an open multi-line HTML comment (0: none)
+        self.hidden: list[tuple[int, str]] = []  # the text lines of the comment being read
+        self.shown: list[tuple[int, str]] = []  # every line that is not code, for its ids
         self.after_comment = ""  # id of the clause a one-line comment just ended
         self.near_heading: tuple[int, str] | None = None  # "## Policy": not a rules heading
 
@@ -140,12 +148,14 @@ class Splitter:
                 return  # a line inside a fence is code, never a rule; the author is told
             self.fence = None  # the list item holding the fence ended, and the fence with it
         if self.comment:
+            self.shown.append((number, raw))
             self.in_comment(number, raw)
             return
         if self.code is not None:
             if not raw.strip() or indent >= self.code:
                 return  # a line of an indented code block
             self.code = None
+        self.shown.append((number, raw))
         try:
             self.block(number, raw, indent)
         except LineRefusal as refusal:
@@ -185,6 +195,7 @@ class Splitter:
         if self.open_item is not None:
             if not (self.blank and indent >= self.content + 4):
                 return False
+            self.shown.pop()
             self.fail(
                 number,
                 f"a code block (indented four columns past the bullet's text) inside clause "
@@ -197,6 +208,7 @@ class Splitter:
         if indent < base + 4:
             return False
         self.code = base + 4
+        self.shown.pop()  # code shows an id, it does not name a rule
         return True
 
     def fence_line(self, number: int, raw: str, indent: int) -> bool:
@@ -239,8 +251,11 @@ class Splitter:
         else:
             self.close()
         if whole:
-            self.in_comment(number, raw, opened=number)
-            if (kind := region_marker(raw)) is not None:
+            kind = region_marker(raw)
+            if kind is None or not self.regions:
+                said = raw.strip().removeprefix("<!--").removesuffix("-->")
+                self.in_comment(number, f"{said}-->", opened=number)
+            if kind is not None:
                 self.marker(number, kind)
             return True  # a one-line comment is never rendered, so never read as a rule
         self.comment, self.closed = number, False
@@ -269,6 +284,11 @@ class Splitter:
                 "not rendered, so a reviewer cannot see it; delete it or take it out of the "
                 "comment",
             )
+            self.hidden = []
+        elif text.strip():
+            self.hidden.append((number, text))
+        if end or not text.strip():
+            self.check_hidden()  # a blank line ends a paragraph, as it does in the text
         if opened or not end:
             return
         if rest.strip():
@@ -278,6 +298,34 @@ class Splitter:
                 " of its own",
             )
         self.comment = 0
+
+    def check_hidden(self) -> None:
+        """A paragraph of an HTML comment, read as the same words outside it are: what reads as a
+        rule or waives one stops the build, and in the rules section anything but a note to self
+        is reported, since the author may take it for part of the rules."""
+        lines, self.hidden = self.hidden, []
+        if not lines:
+            return
+        number, text = lines[0][0], " ".join(" ".join(line for _, line in lines).split())
+        word = RULE_WORDS.search(text)
+        agent = AGENT.search(text)
+        subject = agent.group() if agent else names_rule_subject(text, self.ids)
+        if RULE_SHAPED.search(text) or (word and (self.in_region or subject)):
+            said = word.group() if word else "a bold rule id"
+            self.fail(
+                number,
+                f"this HTML comment reads as a rule ('{said}'), but a comment is not rendered "
+                "and never enforced. Make it a bullet "
+                f"{'' if self.in_region else _WHERE_RULES_GO + ' '}('- **<id>** — <sentence>'), "
+                "or delete it or reword it so it states no rule",
+            )
+            return
+        if self.in_region and NOTE_TO_SELF.match(text) is None:
+            self.ignored.append((number, f"<!-- {text} -->"))
+        else:  # reported only if it says something of a rule (``unenforced``)
+            note = TOOL_NOTE.sub("", text, count=1) if TOOL_NOTE.match(text) else text
+            self.documentation.append((number, f"<!-- {note.strip()} -->"))
+            self.doc_line = 0  # the next paragraph of documentation is one of its own
 
     def underline(self, number: int, raw: str, indent: int, para: bool) -> bool:
         """A setext heading underline or a thematic break; ``False`` if ``raw`` is neither."""
@@ -326,7 +374,9 @@ class Splitter:
         elif self.in_region and STRAY_HEAD.search(raw):
             self.fail(number, "clause-like '**<id>** —' outside a top-level bullet")
         elif self.in_region:
-            self.check_prose(number, raw, "a heading")
+            if self.check_prose(number, raw, "a heading"):
+                self.documentation.append((number, " ".join(raw.split())))
+                self.doc_line = 0
         else:
             self.check_doc(number, raw)
 
@@ -337,6 +387,9 @@ class Splitter:
             raise LineRefusal(number, "clause-like '**<id>** —' outside a top-level bullet")
         if item := ITEM.match(raw):
             self.close()
+            if lookalike_head(item["body"]):  # ``check_ids`` names the letter
+                self.closed = False
+                return
             self.open_item = (number, item["body"], [])
             self.content = content_column(raw, item.start("body"))
             self.closed = False
@@ -417,9 +470,29 @@ class Splitter:
                 AGENT.search(text) or names_rule_subject(text, set())
             )
             documentation = (number, text) in self.documentation
-            if named or waives or forbids or not (documentation or number < start):
+            policy = forbids or self.may_be_policy(text)
+            if named or waives or policy or not (documentation or number < start):
                 kept.append((number, text))
         self.ignored = kept
+
+    def may_be_policy(self, text: str) -> bool:
+        """A sentence that names someone a rule may bind and a place, a tool or an operation:
+        told apart by what it is about, not by how it forbids."""
+        for sentence in re.split(r"(?<=[.!?;])\s+", text):
+            if ACTOR.search(sentence) is None:
+                continue
+            if names_rule_subject(sentence, set()) or PLACE_OR_TOOL.search(sentence):
+                return True
+            words = (w.lower() for w in re.findall(r"[A-Za-z]+", sentence))
+            if any(w in self.verbs and not GENERIC_VERBS.fullmatch(w) for w in words):
+                return True
+        return False
+
+    def check_ids(self) -> None:
+        """Ids spelt with letters that only look like ASCII: each is an error, with the letter."""
+        for number, raw in self.shown:
+            if found := lookalike_head(raw) or lookalike_reference(raw, self.ids):
+                self.fail(number, found)
 
     @staticmethod
     def names(clause_id: str, text: str) -> bool:
@@ -548,4 +621,5 @@ class Splitter:
             if clause.id in seen or clause.id in RESERVED_IDS:
                 self.fail(clause.line, f"duplicate or reserved id {clause.id!r}")
             seen.add(clause.id)
+        self.check_ids()
         self.unenforced()

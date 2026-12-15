@@ -17,12 +17,17 @@ from clausewall.sql_statements import DESTRUCTIVE_TOOL
 
 
 class ActionReader(AfterAction):
+    # a reader whose questions are thrown away does not work out what an unknown phrase is close
+    # to: each such search reads shorter phrases, and nesting them doubled the work per word
+    explains = True
+
     def action_scope(self, phrase: str) -> Slots:
         """The actions and the location of ``phrase`` (``locations.LocationReader``)."""
         raise NotImplementedError
 
     def quiet_actions(self, phrase: str) -> list[str] | None:
         reader = type(self)(self.lex, self.catalog, QuestionList({}), self.all_tiers)
+        reader.explains = False
         return reader.actions(" ".join(phrase.split()))
 
     def _quiet_scoped_actions(self, phrase: str) -> list[str] | None:
@@ -30,6 +35,7 @@ class ActionReader(AfterAction):
         no question asked; ``None`` if they are not all known."""
         quiet = QuestionList({})
         reader = type(self)(self.lex, self.catalog, quiet, self.all_tiers, self.environments)
+        reader.explains = False
         actions = reader.action_scope(" ".join(phrase.split())).get("actions")
         return list(actions) if isinstance(actions, list) and not quiet.questions else None
 
@@ -87,6 +93,9 @@ class ActionReader(AfterAction):
 
     def _unknown(self, pieces: list[str]) -> None:
         said = " ".join(pieces)
+        if not self.explains:
+            self.q.ask("actions", f"{quoted(pieces)} is not an action I know.", hint=())
+            return
         if (question := self._not_an_action(said)) is not None:
             self.q.ask("condition", question, hint=())
             return

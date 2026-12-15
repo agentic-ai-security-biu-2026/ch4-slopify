@@ -26,9 +26,13 @@ STRAY_HEAD = re.compile(r"\*\*[A-Za-z0-9][A-Za-z0-9_-]*\*\*\s+—")
 # what a reader takes for a rule's head: a bold id, then an em or en dash; or a bold id with a
 # digit (P1, PAY-2), then a colon or hyphen. "**Owner**: alice" is a label, not a rule.
 RULE_SHAPED = re.compile(
-    r"(?:\*\*|__)[A-Za-z0-9][A-Za-z0-9_-]*(?:\*\*|__)\s*[\u2014\u2013]"
-    r"|(?:\*\*|__)(?=[A-Za-z_-]*\d)[A-Za-z0-9][A-Za-z0-9_-]*(?:\*\*|__)\s*[:-]"
+    r"(?:\*\*|__)[A-Za-z0-9][A-Za-z0-9_-]*(?:\*\*|__)\s*[\u2012-\u2015\u2212]"
+    r"|(?:\*\*|__)(?=[A-Za-z_-]*\d)[A-Za-z0-9][A-Za-z0-9_-]*(?:\*\*|__)\s*[:\uff1a\u2010\u2011-]"
 )
+# an HTML comment that says what it is and claims nothing ("TODO: spellcheck"), or that speaks to
+# a Markdown tool; it is still read for what else it says
+TOOL_NOTE = re.compile(r"(?:markdownlint|prettier)-[\w-]+", re.IGNORECASE)
+NOTE_TO_SELF = re.compile(rf"(?:todo|fixme|xxx)\b|{TOOL_NOTE.pattern}", re.IGNORECASE)
 SUB_ITEM = re.compile(r"^(?P<indent>[ \t]+)(?:[-*+]|\d+[.)])[ \t]+(?P<body>.*)$")
 AGENT = re.compile(r"\bagents?\b", re.IGNORECASE)
 
@@ -52,6 +56,18 @@ WAIVES = re.compile(
 FORBIDS = re.compile(
     r"\b(?:nobody|no[- ]one|no (?:ai )?agents?|do not|don['\u2019]t|off[- ]limits|frozen)\b",
     re.IGNORECASE,
+)
+# who a rule may be about, and what it may hold: a sentence of the documentation with one of each
+# may be policy whatever verb joins them ("Agents stay off prod at lunch")
+ACTOR = re.compile(
+    r"\b(?:agents?|engineers?|bots?|any(?:one|body)|every(?:one|body)|nobody|no[- ]one)\b",
+    re.IGNORECASE,
+)
+PLACE_OR_TOOL = re.compile(
+    r"\b(?:environments?|envs?|databases?|dbs?|[a-z]+(?:_[a-z]+)+)\b", re.IGNORECASE
+)
+GENERIC_VERBS = re.compile(  # verbs of a vocabulary that any prose uses ("Agents read this page")
+    r"(?:perform|mak|make|report|read|us|use|call|invok|invoke|updat|update)(?:s|es|d|ed|ing)?"
 )
 # a parent a list completes: a bare prohibition, then a colon
 _LIST_STEM = re.compile(

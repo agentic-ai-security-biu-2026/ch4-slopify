@@ -27,7 +27,7 @@ FILE = ROOT / "tests" / "corpus" / "held_out.yaml"
 FROZEN = "c05645d8dbcf03eea368b627125984eb545516446562706de4e67ad8dd086bca"
 HELD_OUT: list[tuple[str, str]] = [(s, m) for s, m in yaml.safe_load(FILE.read_text("utf-8"))]
 CLEAR = [entry for entry in HELD_OUT if not entry[1].startswith("refuse")]
-ACCEPTED = 82  # of the 92 clear ones; 18 were read before the everyday forms were added
+ACCEPTED = 92  # of the 92 clear ones; 18 before the everyday forms, 82 before ``stated_bans``
 
 
 def parse(text: str) -> AnyRule | Refusal:

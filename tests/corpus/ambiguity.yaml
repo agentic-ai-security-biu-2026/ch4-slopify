@@ -48,8 +48,8 @@
   expect: refuse
   slots: [actions]
 - text: An agent may perform a write action on production only with an elevation granted to it recently.
-  expect: refuse
-  slots: [max_age, session_bound]
+  expect: refuse  # the session is filled in and disclosed; how recent never is
+  slots: [max_age]
 # ---- the unconditional prohibition ----
 - text: No agent may drop databases on production.
   expect: compile
@@ -98,11 +98,11 @@
   expect: refuse
   slots: [max_age]
 - text: No agent may perform a write action on production without an elevation granted to it less than 15 minutes ago.
-  expect: refuse
-  slots: [session_bound]
+  expect: compile  # the current session is the gateway's only reading; recorded in `assumed`
+  kind: elevation
 - text: No agent may perform a write action on production without an elevation.
   expect: refuse
-  slots: [max_age, session_bound]
+  slots: [max_age]
 - text: No agent may perform a write action on production without step-up auth in the last 5 minutes.
   expect: refuse
   slots: [condition, sentence]
@@ -250,8 +250,8 @@
   expect: compile
   kind: window
 - text: Agents may write to the database on production only if two engineers approved it within the last 15 minutes.
-  expect: refuse
-  slots: [sentence]
+  expect: compile  # 'only' stands at the condition: without the approval, no write
+  kind: approval
 - text: Agents may deploy to production only if that exact config passed the safety checks.
   expect: refuse
   slots: [sentence]
@@ -434,11 +434,14 @@
   expect: refuse
   slots: [sentence]
 - text: An agent may deploy to production only with approval from two engineers within the last 30 minutes.
-  expect: refuse
+  expect: compile
+  kind: approval
+- text: An agent may only deploy to production with approval from two engineers within the last 30 minutes.
+  expect: refuse  # 'only' before the action may limit the action too
   slots: [sentence]
 - text: No agent may deploy to production unless it has an elevation granted less than 15 minutes ago in its current session.
-  expect: refuse
-  slots: [sentence]
+  expect: compile
+  kind: elevation
 # no silent reading: tiers with no conjunction, passives, disclosed assumptions
 - text: No agent may deploy to production staging.
   expect: refuse  # two tiers with no 'or': never read as a list

@@ -147,7 +147,7 @@ def _elevation_problems(rule: ElevationRule) -> list[Problem]:
             "the gateway only honours elevations of the current session",
         ),
         *_require(
-            rule.principal == "agent",
+            rule.principal != "engineer",
             "unsupported",
             "principal",
             "elevations are granted to agents only",

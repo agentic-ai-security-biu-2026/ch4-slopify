@@ -19,6 +19,7 @@ sentence, read back by this parser before it is offered.
 
 import re
 from collections.abc import Mapping
+from dataclasses import replace
 
 from clausewall.catalog import Catalog, Inventory
 from clausewall.compiler.advice import (
@@ -57,6 +58,7 @@ from clausewall.compiler.recurring import recurring_windows
 from clausewall.compiler.rewrites import rewrite, rewrite_raw
 from clausewall.compiler.slots import ASSUMED, Slots, merge
 from clausewall.compiler.symbols import symbol_question
+from clausewall.compiler.synonyms import spoken_raw
 from clausewall.compiler.togetherness import all_agents_question, pointer_question
 from clausewall.compiler.validate import validate_rule
 from clausewall.compiler.window_shape import WindowShape, named_window
@@ -102,6 +104,7 @@ REQUIRED = {
 
 # "<who> may <action> only with approval ...": the approval rule in the elevation's form
 _ONLY_WITH_APPROVAL = re.compile(r" only with (?:\S+ )?approval\b")
+_HELD = re.compile(r"no .+ without approval .*\b(?:within|last|less than)\b")
 # "unless it has an elevation ...", "only if they have an elevation ...": an elevation as a
 # possession; the grammar writes it "only with" / "without an elevation"
 _HAS_ELEVATION = re.compile(
@@ -143,7 +146,8 @@ class _Parser(WindowShape, EvidenceShape, ElevationShape):
         return (
             two_conditions(raw, self._compiles)
             or forbidden_half(raw, self._compiles)
-            or conditional_permission(raw, self._compiles)
+            # "may X only with approval from ... within ..." is "no ... without approval" by now
+            or (None if _HELD.match(text) else conditional_permission(raw, self._compiles))
             or (must_approve(raw) if _APPROVE.search(text) else None)
         )
 
@@ -155,7 +159,8 @@ class _Parser(WindowShape, EvidenceShape, ElevationShape):
                 "'only with approval ...' states an approval, and an approval is written as a "
                 "prohibition the approval lifts: 'No <who> may <action> on <tiers> without "
                 "approval from <N> different engineers, neither of whom is the requester, given "
-                "within the last <N> <unit>.' ('only with' is read for an elevation only.)"
+                "within the last <N> <unit>.' ('<who> may <action> on <tiers> only with approval "
+                "from ...' is read too, with no other 'only', negation or condition in it.)"
             )
         if MAY_ONLY_WITH_ELEVATION.match(text):
             return only_elevation(raw)
@@ -188,8 +193,8 @@ class _Parser(WindowShape, EvidenceShape, ElevationShape):
         kind, slots = type(self)(self.lex, self.catalog, self.inventory, quiet).parse(
             text, sentence
         )
-        if kind == "elevation" and slots.get("principal") != "agent":
-            return False  # elevations are granted to agents only
+        if slots.get("principal") == "engineer":
+            return False  # engineers never call tools through the gateway
         return kind in REQUIRED and not quiet.questions and slots.keys() >= set(REQUIRED[kind])
 
     def _mixed(self, text: str, raw: str, found: list[str]) -> str:
@@ -379,9 +384,10 @@ def parse_clause(
     """
     check_lexicon(lexicon, catalog, inventory)
     questions = QuestionList(answer_hints(lexicon, catalog, inventory))
-    text, filled = _prepared(clause, lexicon, calendars, questions)
+    said = replace(clause, text=spoken_raw(clause.text))  # no "Please", no ", full stop"
+    text, filled = _prepared(said, lexicon, calendars, questions)
     parser = _Parser(lexicon, catalog, inventory, questions)
-    kind, slots = parser.parse(text, clause.text)
+    kind, slots = parser.parse(text, said.text)
     slots = merge(slots, {ASSUMED: filled})
     for slot in REQUIRED.get(kind or "", ()):
         if slot not in slots:
