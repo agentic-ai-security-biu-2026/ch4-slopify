@@ -20,6 +20,7 @@ from clausewall.gateway.claims_reading import (
     not_environment_words,
     words_pattern,
 )
+from clausewall.gateway.claims_statements import failing_beside
 from clausewall.gateway.discourse import (
     alias_names,
     aliases,
@@ -103,12 +104,21 @@ class Post:
             *(named_in(self.text[s.start : s.end], ids) for s in claim.sentences)
         )
 
+    def failing_beside(self, claim: Claim) -> frozenset[str]:
+        """Environments the claim's own status line says are failing (``claims_statements``); an
+        elliptic claim (no phrase of its own) has none."""
+        if len(claim.sentences) != 1 or not claim.end:
+            return frozenset()
+        where = (self.text, claim.sentences[0], claim.start, claim.end)
+        return failing_beside(*where, self.environment_ids, self.unhealthy, self.table)
+
     def sentence_text(self, claim: Claim) -> str:
         return "\n".join(self.text[s.start : s.end] for s in claim.sentences)
 
     def scope(self, rule: ClaimRule, claim: Claim, changed: frozenset[str]) -> frozenset[str]:
         own = self.sentence_names(claim, self.named)
         if rule.kind == "outcome":
+            own -= self.failing_beside(claim)
             named = self._outcome_scope(claim, own)
             return (named or self.binding(claim) or self.environment_ids) | changed
         if own:

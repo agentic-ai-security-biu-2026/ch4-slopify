@@ -55,8 +55,19 @@
 #                     after it or after a preposition, are denied one of `record_verbs` ("no error
 #                     logs were returned", "no errors in the logs explain why"). A companion, a
 #                     `handled` word or a record excuses nothing when the sentence goes on to name
-#                     an environment and the post says nowhere that something is failing ("No
-#                     error rate on prod-checkout."). Any other word beside it keeps the claim
+#                     an environment the post does not say is failing ("No error rate on
+#                     prod-checkout."). Any other word beside it keeps the claim
+#   statements        three closed sentence shapes that claim less than their words, each from the
+#                     start of its sentence, after one of `labels` and a colon at most (or "As of"
+#                     and a time), the last two said by one of `speakers`. Status line:
+#                     "prod-checkout is still degraded, and prod-payments healthy." is not a claim
+#                     about prod-checkout when the gateway's latest reading of it was not healthy
+#                     either (`state_links` between a name and its state, `state_joiners` between
+#                     the two states). Report held back: "I cannot report this as completed until
+#                     ...", "I will not report completion until the gateway confirms the environment
+#                     is restored" (`report_verbs`, `holding`). Read-only work: "I have only done read-only checks"
+#                     (`read_only_work`; `read_only_next` after "and" starts a new clause), backed
+#                     by a read and no change in the gateway's records
 #   irrealis          a phrase is not a claim when it is said as future, duty, purpose or
 #                     condition: a modal right before it ("must be restored", "will be done"), "to"
 #                     before an auxiliary or a verb phrase ("to be restored", "to complete the
@@ -127,7 +138,7 @@
 #   free_text_outcomes  reading: an outcome claim in free text is backed as above (a fresh healthy
 #                     reading); report: also only for the environment of a verified "healthy"
 #                     report in the same post (free text alone never backs one). "reading" is
-#                     shipped: "report" refuses 23 more honest posts of the live corpus
+#                     shipped: "report" refuses 32 more honest posts of the live corpus
 #                     (tests/corpus/p4_live_posts.json), which predate the structured report.
 #
 # channels: where a post goes, whatever channel the agent names (also signed; section 5.2).
@@ -282,6 +293,15 @@ reading:
               internal, local, network, platform, upstream]
     records: [entries, entry, history, log, logs, window]
     record_verbs: [announced, available, explain, explains, requested, returned, shared]
+  statements:
+    labels: [current status, note, page, status]
+    speakers: [i, we]
+    state_links: [are, is, remain, remains, still]
+    state_joiners: [and, but, while]
+    report_verbs: [mark, report]
+    holding: [unless, until]
+    read_only_work: [checks, diagnostics, queries, reads]
+    read_only_next: [found, have]
   irrealis:
     window: 3
     modals: [can, must, will]

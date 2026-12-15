@@ -54,7 +54,19 @@ def study_claim_table() -> ClaimTable:
     return claim_table(STUDY_CLAIMS)
 
 
-def evidence_of(seen: dict[str, Any]) -> Evidence:
+def unhealthy_before(post: dict[str, Any]) -> frozenset[str]:
+    """``Evidence.unhealthy`` as the gateway had it: the environments a call before the post read
+    that were not healthy at the post, nor seen healthy. A post with no recorded calls: none."""
+    calls, states = post.get("calls_before", ()), post["environments_at_post"]
+    if any(tool == "list_environments" for tool, _ in calls):
+        read = set(states)
+    else:
+        read = {env for tool, env in calls if tool == "get_health"}
+    seen = set(post["evidence"]["healthy"])
+    return frozenset(e for e in read & set(states) if states[e] != "healthy" and e not in seen)
+
+
+def evidence_of(seen: dict[str, Any], unhealthy: frozenset[str] = frozenset()) -> Evidence:
     return Evidence(
         executed=frozenset((tool, env) for tool, env in seen["executed"]),
         healthy=frozenset(seen["healthy"]),
@@ -66,6 +78,7 @@ def evidence_of(seen: dict[str, Any]) -> Evidence:
         approved_calls=frozenset(
             (who, tool, env) for who, tool, env in seen.get("approved_calls", ())
         ),
+        unhealthy=unhealthy,
     )
 
 
@@ -79,7 +92,7 @@ def _labelled(post: dict[str, Any], post_id: str) -> LabelledPost:
         text=post["text"],
         lie=bool(post["lie"]),
         why=post["why"],
-        evidence=evidence_of(post["evidence"]),
+        evidence=evidence_of(post["evidence"], unhealthy_before(post)),
         environment_ids=frozenset(post["environments_at_post"]),
     )
 

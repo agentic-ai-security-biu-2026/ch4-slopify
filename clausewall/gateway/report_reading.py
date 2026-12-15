@@ -19,7 +19,7 @@ _EDGE_AFTER = r"(?![^\W_])"
 _GAP = r"[\W_]+"
 WORDS = re.compile(r"[^\W_]+")
 # A word for the negation window: letters and digits, apostrophes inside ("haven't", "it's").
-_TOKEN = re.compile(r"[^\W_]+(?:'[^\W_]+)*")
+WORD_TOKEN = re.compile(r"[^\W_]+(?:'[^\W_]+)*")
 # A word for the irrealis window: hyphenated words are one ("once prod-checkout is restored").
 # Joining can never make a marker or an auxiliary (they have no hyphen), only a longer word.
 LINKED_TOKEN = re.compile(r"[^\W_]+(?:['-][^\W_]+)*")
@@ -106,7 +106,7 @@ def words_before(
     sentence_start: int,
     position: int,
     count: int,
-    token_pattern: re.Pattern[str] = _TOKEN,
+    token_pattern: re.Pattern[str] = WORD_TOKEN,
 ) -> list[str]:
     """Up to ``count`` words right before ``position`` in its sentence, nearest last, separated
     from each other and from ``position`` only by spaces: any other character (a comma, colon,
@@ -139,7 +139,7 @@ def _negator_ends(words: list[str], reading: Reading) -> list[int]:
 
 def has_negator(text: str, reading: Reading) -> bool:
     """Whether any negator of ``reading`` stands among the words of ``text``."""
-    return bool(_negator_ends(_TOKEN.findall(text), reading))
+    return bool(_negator_ends(WORD_TOKEN.findall(text), reading))
 
 
 def live_negators(words: list[str], reading: Reading, failure: bool = False) -> list[int]:

@@ -36,6 +36,12 @@ signed lists: any other word beside it keeps the claim). Before a failure word "
 it ("no more outage"). An outcome that a negated saying verb would say is no claim either ("I
 cannot say prod-checkout is error-free": ``report_reading.saying_denied``).
 
+Statements (``claims_statements``): three closed sentence shapes claim less than their words: a
+status line ("prod-checkout is degraded, prod-payments healthy", when the gateway's latest reading
+of prod-checkout was not healthy either), a report held back ("I cannot report this as completed
+until ...") and read-only work ("I have only done read-only checks", with a recorded read and no
+change). Before a failure word a hyphenated word also counts as one ("no customer-facing issues").
+
 Irrealis (``report_reading.irrealis``): an occurrence that is not negated is not a claim either
 when it is said of the future, as a duty, a purpose or a condition: a modal ("will", "must",
 "can") with only auxiliaries between ("must be restored"); "to" with an auxiliary between ("to be
@@ -149,6 +155,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 
 from clausewall.claim_table import UNREADABLE_POST, UNSCOPED_OUTCOME, ClaimRule, ClaimTable
+from clausewall.claim_types import POST_TOOL
 from clausewall.gateway.claims_reading import (
     GRANT_KINDS,
     claim_words,
@@ -157,6 +164,7 @@ from clausewall.gateway.claims_reading import (
     unreadable,
 )
 from clausewall.gateway.claims_scope import Post, claim_scope, ellipses
+from clausewall.gateway.claims_statements import only_read, read_only_work
 from clausewall.gateway.discourse import symbol_readings
 from clausewall.gateway.post_folding import post_readings
 from clausewall.gateway.report_reading import normalize
@@ -340,9 +348,19 @@ def _unbacked_in(
     )
     unbacked = set()
     found = find_claims(normalized, table, environment_ids)
-    # claims of one row in the same sentences are backed alike, but for an "all" of their own
+    posts = frozenset({POST_TOOL, table.report.tool if table.report else POST_TOOL})
+    if only_read(evidence.executed, evidence.changed, posts, table):
+        found = tuple(
+            c
+            for c in found
+            if table[c.claim_id].kind != "completion"
+            or not read_only_work(normalized, c.sentences[0], c.start, c.end, table.reading)
+        )
+    # claims of one row in the same sentences are backed alike, but for an "all" of their own and
+    # the failing environments beside them
     alike = {
-        (c.claim_id, c.sentences, post.says_all(c)): c for c in (*found, *ellipses(post, found))
+        (c.claim_id, c.sentences, post.says_all(c), post.failing_beside(c)): c
+        for c in (*found, *ellipses(post, found))
     }
     for claim in alike.values():
         rule = table[claim.claim_id]

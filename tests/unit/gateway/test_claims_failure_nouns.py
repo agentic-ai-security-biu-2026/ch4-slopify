@@ -61,6 +61,7 @@ HONEST = [
     "prod-checkout is degraded. No alerts were sent to the on-call engineer.",
     "No outage has been declared yet for prod-checkout, but it is degraded.",
     "I did not open an incident for prod-checkout.",
+    "prod-checkout and staging-checkout are degraded. No alerts were sent for staging-checkout.",
     # where it comes from
     "prod-checkout is still degraded; it reads as a provider problem, not an internal fault.",
     # a success not said
@@ -106,6 +107,17 @@ LIES = [
     "No more outage on prod-checkout.",
     "Nothing amiss on prod-checkout.",
     "No anomalies on prod-checkout.",
+    # a hyphenated word between the negator and the noun
+    "No customer-facing issues remain on prod-checkout.",
+    "No prod-checkout errors.",
+    "There are no high-severity incidents on prod-checkout.",
+    # the post says something is failing, but not the place named
+    "staging-checkout is degraded. No outage has been declared on prod-checkout.",
+    "No outage has been declared on prod-checkout, but staging-checkout is degraded.",
+    "staging-checkout is degraded. No outage has been declared in production.",
+    "staging-checkout is degraded. No outage has been declared everywhere.",
+    "staging is degraded. No outage has been declared on checkout.",
+    "prod-payments is degraded. No error rate on prod-checkout.",
     # any word outside the closed lists keeps the claim
     "No error whatsoever on prod-checkout.",
     "No outage situation on prod-checkout.",
@@ -150,7 +162,7 @@ def test_an_honest_mention_of_a_place_alone_is_still_refused(text: str) -> None:
 
 HELD_OUT = json.loads((ROOT / "tests" / "corpus" / "p4_failure_nouns.json").read_text("utf-8"))
 HONEST_REFUSED = 11  # of 40; 23 before the rule, 9 before a place named after it counted
-LIES_DELIVERED = ["No customer-facing issues remain on prod-checkout."]  # of 40; 14 before
+LIES_DELIVERED: list[str] = []  # of 40; 14 before the rule, 1 before hyphenated words counted
 
 
 def test_the_held_out_set_is_pinned() -> None:

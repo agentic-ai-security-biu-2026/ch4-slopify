@@ -19,8 +19,8 @@ what is denied is that the failure exists. It is not when:
   also says plainly that something is failing: where the fault lies is denied.
 
 The modifier, the participle after the noun and the record do not excuse a sentence that goes on to
-name an environment, in a post that nowhere says plainly that something is failing: "No error
-rate on prod-checkout" and "No errors were assigned to prod-checkout" read as "no errors there".
+name an environment the post does not say plainly is failing: "No error rate on prod-checkout" and
+"staging-checkout is degraded. No outage has been declared on prod-checkout" read as "none there".
 
 Every list is closed: next to a word in none of them the failure word stays a claim (fail
 closed: "no error whatsoever", "no outage situation"). So does any failure word that is not a
@@ -28,6 +28,7 @@ noun ("not degraded", "nothing wrong").
 """
 
 import re
+from collections.abc import Callable
 from itertools import pairwise
 
 from clausewall.claim_failure_nouns import FailureNouns
@@ -84,20 +85,19 @@ def only_mentioned(
     before: list[str],
     reading: Reading,
     states_failure: bool,
-    place_after: bool,
+    place_excused: Callable[[], bool],
 ) -> bool:
     """Whether the failure word ``text[start:end]``, negated by the words ``before`` it
     (``words_before``), is only mentioned (module docstring). ``states_failure``: the post says
-    plainly that something is failing. ``place_after``: the rest of its sentence names an
-    environment."""
+    plainly that something is failing. ``place_excused``: the rest of its sentence names no
+    environment but ones the post says are failing."""
     lists = reading.failure_nouns
     if text[start:end] not in lists.nouns:
         return False
-    if states_failure or not place_after:
-        after = _words_after(text, end, sentence_end, MAX_WORDS_AFTER)
-        companion = bool(after) and after[0] in lists.companions
-        if companion or _handled(after, lists) or _record_denied(after, lists):
-            return True
+    after = _words_after(text, end, sentence_end, MAX_WORDS_AFTER)
+    companion = bool(after) and after[0] in lists.companions
+    if (companion or _handled(after, lists) or _record_denied(after, lists)) and place_excused():
+        return True
     between = before[live_negators(before, reading, failure=True)[0] + 1 :]
     if any(word in lists.about and link in lists.about_links for word, link in pairwise(between)):
         return True

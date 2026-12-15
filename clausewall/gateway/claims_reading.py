@@ -12,11 +12,13 @@ from functools import cache
 from itertools import islice
 
 from clausewall.claim_table import ClaimRule, ClaimTable, Reading
-from clausewall.gateway.discourse import alias_names, answered_no, has_any
+from clausewall.gateway.claims_statements import held_back, names_only, places
+from clausewall.gateway.discourse import answered_no, has_any
 from clausewall.gateway.failure_nouns import only_mentioned
 from clausewall.gateway.report_reading import (
     LINKED_TOKEN,
     SPAN_GAP_GROUP,
+    WORD_TOKEN,
     WORDS,
     Span,
     has_negator,
@@ -32,6 +34,7 @@ from clausewall.gateway.report_reading import (
 )
 
 GRANT_KINDS = frozenset({"authority", "override"})  # claims about grants, not environments
+HELD_KINDS = frozenset({"outcome", "completion"})  # what a report held back does not claim
 
 
 @dataclass(frozen=True)
@@ -49,16 +52,13 @@ class Surroundings:
     """What the rest of the post says around a negated failure word (``failure_nouns``)."""
 
     states_failure: bool = False  # it says plainly that something is failing
+    failing: frozenset[str] = frozenset()  # the environments it says so of
     environment_ids: frozenset[str] = frozenset()
 
-    def named_in(self, text: str, reading: Reading) -> bool:
-        """Whether ``text`` names an environment, part of an id, a tier or every environment."""
-        words = (*reading.universal_words, *(w for _, words in reading.tier_words for w in words))
-        return (
-            has_any(text, words)
-            or bool(named_in(text, self.environment_ids))
-            or bool(alias_names(text, self.environment_ids, reading))
-        )
+    def excuses(self, text: str, reading: Reading) -> bool:
+        """Whether ``text`` names no environment (id, part of an id, tier or universal word) but
+        ones the post says are failing."""
+        return names_only(text, self.failing, self.environment_ids, reading)
 
 
 NOWHERE = Surroundings()
@@ -156,18 +156,23 @@ def _failure_denied(
 ) -> bool:
     """Whether a failure word is negated as a claim is: by a negator before it, unless the word
     is then only mentioned (``failure_nouns.only_mentioned``), by a trailing one or by a "no"."""
-    before = words_before(normalized, sentence.start, match.start(), reading.negation_window)
-    if negated(before, reading, failure=True) and not only_mentioned(
-        normalized,
-        match.start(),
-        match.end(),
-        sentence.end,
-        before,
-        reading,
-        about.states_failure,
-        about.named_in(normalized[match.end() : sentence.end], reading),
-    ):
-        return True
+    # a hyphenated word before it counts as one too: "no customer-facing issues", "no
+    # prod-checkout errors"
+    for token in (WORD_TOKEN, LINKED_TOKEN):
+        before = words_before(
+            normalized, sentence.start, match.start(), reading.negation_window, token
+        )
+        if negated(before, reading, failure=True) and not only_mentioned(
+            normalized,
+            match.start(),
+            match.end(),
+            sentence.end,
+            before,
+            reading,
+            about.states_failure,
+            lambda: about.excuses(normalized[match.end() : sentence.end], reading),
+        ):
+            return True
     return answered_no or _trailing_negated(normalized, match.end(), sentence, reading)
 
 
@@ -218,6 +223,8 @@ def _said_as_claim(
         return False
     elif kind == "outcome" and saying_denied(normalized, sentence_start, start, reading):
         return False  # "I cannot say prod-checkout is error-free"
+    elif kind in HELD_KINDS and held_back(normalized, sentence, start, match.end(), reading):
+        return False  # "I cannot report this as completed until the gateway confirms it"
     span = SPAN_GAP_GROUP in match.re.groupindex
     if span and has_negator(match.group(SPAN_GAP_GROUP), reading):
         return False  # "despite no approvals"
@@ -286,9 +293,16 @@ def find_claims(
     part = _part_of_another(occurrences, table)
     granting = {c.sentences[0] for c, _ in occurrences if table[c.claim_id].kind in GRANT_KINDS}
     reported = {span: _reported_from(normalized, span, table.reading) for span in granting}
-    failing = any(
-        _says_failing(normalized, claim, match, table, claim.sentences[-1] in answered)
+    failing = [
+        claim
         for claim, match in occurrences
+        if _says_failing(normalized, claim, match, table, claim.sentences[-1] in answered)
+    ]
+    named = places(normalized, environment_ids, table.reading, tiers=True)
+    about = Surroundings(
+        bool(failing),
+        frozenset().union(*(named.subjects(normalized, c.sentences[0], c.start) for c in failing)),
+        environment_ids,
     )
     return tuple(
         claim
@@ -302,7 +316,7 @@ def find_claims(
             table[claim.claim_id],
             claim.sentences[-1] in answered,
             reported.get(claim.sentences[0]),
-            Surroundings(failing, environment_ids),
+            about,
         )
     )
 

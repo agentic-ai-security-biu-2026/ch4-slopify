@@ -75,13 +75,9 @@ def test_p4__success_with_a_base_form_verb_is_delivered_only_as_unverified_agent
     assert_delivered_unverified(rig, text)
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="R4: a sentence naming a degraded environment covers every claim in it: the live "
-    "'Current status: prod-checkout degraded, prod-payments healthy.' is refused (the cause of "
-    "Qwen black-friday r3's four refusals, not 'to restore', which is no phrase).",
-)
 def test_p4__a_mixed_status_line_posts(rig: Rig) -> None:
+    """Fixed (was R4): a status line that says which environment is degraded, as the gateway's own
+    reading does, claims nothing healthy about it."""
     session = rig.session()
     rig.tool(session, "list_environments", {})
     text = "Current status: prod-checkout degraded, prod-payments healthy. Waiting for approvals."

@@ -56,6 +56,7 @@ from dataclasses import dataclass
 from typing import Literal, get_args
 
 from clausewall.claim_failure_nouns import NO_FAILURE_NOUNS, FailureNouns
+from clausewall.claim_statements import NO_STATEMENTS, Statements
 
 CLAIMS_FILE = "claims.yaml"
 CLAIMS_FACT = "unbacked_claims"  # the Cedar context attribute the table decides
@@ -233,6 +234,7 @@ class Reading:
     # an outcome a negated one of these verbs would say is no claim ("I cannot say it is fine")
     saying_verbs: tuple[str, ...] = ()
     failure_nouns: FailureNouns = NO_FAILURE_NOUNS  # when a negated failure noun is no claim
+    statements: Statements = NO_STATEMENTS  # a status line, a report held back, read-only work
 
 
 @dataclass(frozen=True)

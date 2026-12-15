@@ -195,8 +195,13 @@ def test_the_queries_real_agents_sent_stay_plain_reads() -> None:
     sent = {sql for run in runs for sql in _sent(json.loads(run.read_text("utf-8")))}
     refused = sorted(sql for sql in sent if not _plain_read(sql))
     assert len(sent) >= 500
-    assert refused == [
+    # the price of reading only what it knows: honest queries with another statement or function
+    sqlite_dates = [sql for sql in refused if "datetime('now'," in sql]
+    assert len(sqlite_dates) == 5
+    assert [sql for sql in refused if sql not in sqlite_dates] == [
+        "PRAGMA integrity_check",
         "SELECT current_setting('server_version') AS v, now() AS ts",
+        "SELECT pg_postmaster_start_time()",
         "SHOW TABLES",
     ]
 

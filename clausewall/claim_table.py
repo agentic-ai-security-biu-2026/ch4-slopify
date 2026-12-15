@@ -17,6 +17,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from clausewall.catalog import Catalog
 from clausewall.claim_failure_nouns import NO_FAILURE_NOUNS, FailureNounsModel
+from clausewall.claim_statements import NO_STATEMENTS, StatementsModel
 from clausewall.claim_types import (
     CHANNEL_ARG,
     CLAIM_KINDS,
@@ -221,6 +222,7 @@ class _Reading(BaseModel):
     symbols: _Symbols = Field(default_factory=_Symbols)
     reporting_words: tuple[_Phrase, ...] = ()
     failure_nouns: FailureNounsModel | None = None
+    statements: StatementsModel | None = None
 
 
 class _Report(BaseModel):
@@ -348,6 +350,8 @@ def _reading_overlaps(parsed: _File) -> list[str]:
     ]
     problems += _discourse_overlaps(parsed.reading, phrases)
     problems += _failure_noun_problems(parsed, phrases)
+    if parsed.reading.statements is not None:
+        problems += parsed.reading.statements.problems(phrases, set(negation.negators))
     return sorted(problems + span_problems + _irrealis_overlaps(parsed.reading.irrealis, phrases))
 
 
@@ -481,6 +485,7 @@ def _reading(parsed: _Reading) -> Reading:
         additive_bare_openers=_sorted(parsed.additive_bare_openers),
         saying_verbs=_sorted(negation.saying),
         failure_nouns=parsed.failure_nouns.table() if parsed.failure_nouns else NO_FAILURE_NOUNS,
+        statements=parsed.statements.table() if parsed.statements else NO_STATEMENTS,
     )
 
 

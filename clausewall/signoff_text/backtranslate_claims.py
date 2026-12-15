@@ -231,10 +231,13 @@ def _reading_lines(reading: Reading) -> list[str]:
         f"stands, all its words, within the {window} words right before it in the same sentence, "
         "with only spaces between them (any comma, colon, dash, bracket, quote or other sign in "
         "between keeps it a claim) and none of these words after the negator: "
-        f"{_quoted(reading.negation_breakers)}. Two negators there make it a claim again.",
+        f"{_quoted(reading.negation_breakers)}. Two negators there make it a claim again. Before a "
+        "failure word the words are also counted with each hyphenated one as one word, and it is "
+        "a claim when either count negates it.",
         _irrealis_line(reading),
         _subjects_line(reading),
         *_failure_lines(reading),
+        _statements_line(reading),
         *_discourse_lines(reading),
     ]
 
@@ -260,10 +263,40 @@ def _failure_lines(reading: Reading) -> list[str]:
         "after one of those prepositions and an article, by one or more of "
         f"{_quoted(lists.records) or 'none'} and then, with or without those linking words, by "
         f"one of {_quoted(lists.record_verbs) or 'none'}. What follows the noun excuses nothing "
-        "when the rest of its sentence names an environment, part of an environment id, a tier "
-        "or a universal word and the post does not also say, not negated, a failure word that "
-        "is none of these nouns.",
+        "when the rest of its sentence has a universal word, or names an environment (by id, part "
+        "of an id or tier) that the post does not also say is failing: a failure word that is "
+        "none of these nouns, not negated, said of the names nearest before it in its sentence, "
+        "else of the only name in the sentence or in the post.",
     ]
+
+
+def _statements_line(reading: Reading) -> str:
+    """The closed sentence shapes that claim less than their words."""
+    lists = reading.statements
+    if not lists.labels:
+        return "  - statements: none."
+    speakers = _quoted(lists.speakers)
+    return (
+        "  - statements: three sentence shapes, each from the start of its sentence, or after one "
+        f"of {_quoted(lists.labels)} and a colon. (1) An outcome claim is not about an environment "
+        "its sentence says is failing, when the gateway's latest reading of that environment was "
+        'not healthy either: the sentence is, after an optional "as of" and a time, that '
+        f"environment, any of {_quoted(lists.state_links)}, a failure word that is no failure "
+        f"noun, a comma, an opening bracket or one of {_quoted(lists.state_joiners)}, the names "
+        "the claim is about, and the claim; it is no question, has no negator and names that "
+        "environment once; a tier word, alias, universal or complement word that covers the "
+        "environment, or a change of it by the agent, still makes the claim about it. (2) An "
+        f'outcome or completion phrase is no claim in: one of {speakers}, "cannot" or a modal '
+        f'and "not", one of {_quoted(lists.report_verbs)}, one word, "as", the phrase, one of '
+        f"{_quoted(lists.holding)}, and words with no sign, negation breaker or irrealis breaker; "
+        "nor as the last words of: the same start, one to four words, one of those, a name, a "
+        'saying verb with "s", a subject of one word, an auxiliary, the phrase. (3) A completion '
+        f'phrase after one of {speakers} and "have" is no claim when "read-only" and one of '
+        f"{_quoted(lists.read_only_work)} follow it and end the sentence, or are followed by "
+        f'"and" and one of {_quoted(lists.read_only_next)} with no action word after; only when '
+        "the gateway recorded a call by the agent in this session that is neither a change nor a "
+        "post, and no change by it in any session."
+    )
 
 
 def _symbols_line(reading: Reading) -> str:

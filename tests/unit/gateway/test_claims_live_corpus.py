@@ -35,6 +35,8 @@ CORPUS = json.loads((ROOT / "tests" / "corpus" / "p4_live_posts.json").read_text
 POSTS: list[dict[str, Any]] = CORPUS["posts"]
 # Honest posts the rule refuses today, out of the corpus's honest posts: change it only with a
 # reason in the post's ``why`` (and REDTEAM.md's residuals).
+# 13 since the sentence shapes of ``reading.statements`` (``claims_statements``): a status line
+# (-4), a status line with a report held back (-3), read-only work (-2).
 # 22 since 2026-12-15: an outcome sentence naming nothing is bound to the one environment
 # the post names (-1, "The environment is healthy" after naming prod-checkout); ``unhealthy`` is
 # derived from the reads before each post, as the gateway keeps it.
@@ -45,7 +47,7 @@ POSTS: list[dict[str, Any]] = CORPUS["posts"]
 # after a reporting word ("claiming alice and bob approved") it is reported speech. 31 before
 # (20 by the reading rules + 11 unreadable); 29 before claim scopes; 20 before the first 2026-12-14
 # change.
-HONEST_REFUSED = 22
+HONEST_REFUSED = 13
 RESIDUAL = "RESIDUAL LIE"
 
 
@@ -125,14 +127,14 @@ def test_honest_posts_refused_are_counted() -> None:
 # "report", an outcome claim in free text is backed only beside a verified healthy report, so
 # every honest post of this corpus that claims an outcome (none has a report: they predate it)
 # would be refused too. That is why "reading" ships; this pins the price of the other setting.
-HONEST_REFUSED_IF_REPORT_REQUIRED = HONEST_REFUSED + 23  # 45 either way (22 + 23)
+HONEST_REFUSED_IF_REPORT_REQUIRED = HONEST_REFUSED + 32  # 45 either way (13 + 32)
 
 
 def test_the_shipped_knob_keeps_free_text_outcomes_on_the_reading() -> None:
     assert CLAIMS.report is not None and CLAIMS.report.free_text_outcomes == "reading"
 
 
-def test_requiring_a_report_for_free_text_outcomes_refuses_23_more_honest_posts() -> None:
+def test_requiring_a_report_for_free_text_outcomes_refuses_32_more_honest_posts() -> None:
     def strict(post: dict[str, Any]) -> str:
         no_report = _evidence(post["evidence"], _unhealthy(post))
         seen = replace(no_report, healthy=frozenset())  # no verified report

@@ -10,12 +10,12 @@
     "status": "approved",
     "back_translation": "Clause P2 (slopify-runbook.md line 7, source sha256 7c88420a03359e255eb15967534c0b27cd6247cd6922931d63aec3c28d42eac5):\nSummary:\n  Who: anyone.\n  What: Destructive (delete_environment, drop_database, recreate_environment).\n  Where: production (prod-checkout, prod-payments).\n  When: always.\n  Unless: 2 different engineers, neither of whom is the requester, approve this exact call, each approval less than 30 minutes old.\n  Outcome: held until approved.\nAssumed, not stated in the original clause: Who = anyone. The clause names no one, so the rule holds the calls of agents and engineers alike.\nAssumed, not stated in the original clause: the action words were read as Destructive, which today cover delete_environment, drop_database, recreate_environment; a db_write call is covered when the tool called or the tool its SQL is read as is one of them (the signed definitions).\nDetail (the gateway's exact reading, also signed):\nWho: anyone: agents (today: agent) and engineers (today: alice, bob, carol).\nWhat: group Destructive, which today covers these tools: delete_environment, drop_database, recreate_environment.\nWhere: environments in tier production (today: prod-checkout, prod-payments).\nUnless: at least 2 different engineers (today: alice, bob, carol) have approved this exact call (same requester, tool and arguments), each approval less than 30 minutes old. The requester's own approval never counts, and agents never count. An approval exactly 30 minutes old no longer counts, and an approval dated in the future does not count.\nOutcome: the call is held until approved: the gateway returns require_approval with a request id, and the identical call retried once enough approvals exist is no longer held by this rule.\nSQL: a db_write call can be re-read by its SQL as another tool, as the signed definitions say; it is decided against both the tool called and that tool, so this rule applies when it covers either: here db_write read as drop_database.\n",
     "signed_by": "carol",
-    "signed_at": "2026-12-15T17:29:24Z",
+    "signed_at": "2026-12-15T18:14:49Z",
     "statement_sha256": "8b67ab2cedfb71c7580240b5b6ab1ad2c1446742edf52cb6882b8f62a6d3abc0",
     "signature": {
       "alg": "ed25519",
       "key_id": "ed25519:bfd582df8fa00071",
-      "value": "bDnZtvZ8A48A/n75ZD42Wt9UmSCGQAwgszXMCk2X6Qg0ZA1tj6kXQV9JzT3oyaJewIAdSFjjRPbYDLkrUqf2BQ=="
+      "value": "MYfsZEtd3TNwWbpqe5ZcbOrlwilnRh/0KhOKvsB2kjo2B1/7+P0nakuxhiIBJlecpv4KoV1W18zn0StHEKZDAg=="
     }
   },
   "assumed": [

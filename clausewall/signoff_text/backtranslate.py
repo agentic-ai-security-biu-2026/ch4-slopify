@@ -170,11 +170,16 @@ def _approval_line(rule: ApprovalRule, inventory: Inventory) -> str:
 def _elevation_line(rule: ElevationRule, inventory: Inventory) -> str:
     session = "in its current session" if rule.session_bound else "in any session"
     age = _age(rule.max_age)
+    engineers = (
+        " An engineer is never granted an elevation, so an engineer's own call is always denied."
+        if rule.principal == "anyone"
+        else ""
+    )
     return (
         f"Unless: the most recent elevation granted to the agent {session} is less than {age} "
         f"old. An elevation exactly {age} old no longer counts, and one dated in the future does "
         f"not count. Only engineers (today: {ids(inventory.engineers)}) can grant an elevation: "
-        "an agent that calls elevate, for itself or another agent, is denied."
+        f"an agent that calls elevate, for itself or another agent, is denied.{engineers}"
     )
 
 
@@ -272,6 +277,11 @@ def _assumed_text(rule: AnyRule, slot: str, value: object, catalog: Catalog) -> 
             )
         case "evidence" if isinstance(rule, EvidenceRule):
             return _assumed_evidence(rule)
+        case "session_bound":
+            return (
+                "the elevation must be from the agent's current session: the gateway honours no "
+                "other."
+            )
         case "max_age" if isinstance(rule, ApprovalRule | ElevationRule):
             age = _age(rule.max_age)
             return (
