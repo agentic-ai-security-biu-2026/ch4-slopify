@@ -13,7 +13,7 @@ Full process: [hub submission guide](https://github.com/agentic-ai-security-biu-
 
 - [ ] Team name + member names (and GitHub usernames)
 - [ ] Challenge#4 — Policy Compiler
-- [ ] **Demo link** (slides **or** ≤5–7 min recording) — reachable without asking you
+- [ ] **Demo link** (slides **or** ≤5–7 min recording) — reachable without asking you. Video in the repo: `demo/video/clausewall-demo.mp4` (62 s; Hebrew: `clausewall-demo-he.mp4`); reachable once the repo is public or in the organisers' org
 - [ ] How to run / pointer to `GUIDE.md`
 
 ## Challenge artifacts

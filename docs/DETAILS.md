@@ -47,7 +47,7 @@ make lint         # ruff, format check and mypy --strict
 make bundle       # recompile the runbook into build/demo-bundle; prints the pin and the lab-stub allowlist
 ```
 
-`make test` ends `4686 passed, 17 xfailed` after `make setup`, and `4699 passed, 17 xfailed`
+`make test` ends `4924 passed, 17 xfailed` after `make setup`, and `4937 passed, 17 xfailed`
 after `make setup-live`: 13 tests of the live-model harness need the pinned SDK of the `live`
 extra and are not collected without it (measured 2026-12-15). About a minute either way on a
 laptop.
@@ -183,7 +183,7 @@ the rule says.
   --as <engineer>`, `policies/definitions.signoff.json`) and bound by hash into each rule that
   uses it. Removing a sign-off is signed too. Evidence:
   [TRACE §2.4](../TRACE.md#24-a-stale-sign-off-a-changed-sentence-or-claims-table-does-not-ship), `tests/redteam/`.
-- **Generated cases catch weakened policies.** 399 cases per build of the Slopify runbook;
+- **Generated cases catch weakened policies.** 483 cases per build of the Slopify runbook;
   mutations such as `>= 2` → `>= 1` fail them. Evidence: [TRACE §2.5](../TRACE.md#25-the-cases-have-teeth-one-mutation),
   `tests/unit/compiler/test_cases.py`.
 - **Engineers see what they approve.** A held call is listed from the gateway's own record
@@ -307,7 +307,7 @@ paper abstracts, not every system's internals):
 
 - **No model in the trusted path, and refusal instead of guessing.** A fixed grammar compiles a
   sentence or asks questions about it; nothing a model wrote is ever enforced. The price is a
-  narrow grammar: 78 of the 142 realistic rules in our corpus compile.
+  narrow grammar: 85 of the 160 realistic rules in our corpus compile.
 - **Sign-off bound to the exact text.** The engineer signs the back-translation that will run;
   a changed word in a rule, or in the claims table, makes the sign-off stale and the build stops.
 - **Checking what the agent reports, not only what it does** (P4). A success claim is delivered
@@ -342,7 +342,7 @@ Sources: [AgentCore Policy](https://docs.aws.amazon.com/bedrock-agentcore/latest
 | [build/demo-bundle.evidence/ir/](../build/demo-bundle.evidence/ir/) | The structured IR per clause, between English and Cedar |
 | [policies/signoff.json](../policies/signoff.json) | The back-translations an engineer approved, word for word, each with its Ed25519 signature |
 | [policies/engineers.pub.yaml](../policies/engineers.pub.yaml) | The engineers' public keys that sign-offs and approvals are checked against; a compile input, pinned in the bundle. `lab: true`: the private halves are published in [lab/keys/](../lab/keys/) for the fictional alice, bob and carol, so these signatures prove the mechanism, not who signed |
-| [tests/corpus/ambiguity.yaml](../tests/corpus/ambiguity.yaml) | 142 realistic rules: 78 compile, 64 are refused, each with the slots it must ask about |
+| [tests/corpus/ambiguity.yaml](../tests/corpus/ambiguity.yaml) | 160 realistic rules: 85 compile, 75 are refused, each with the slots it must ask about |
 | [examples/guide-policies/](../examples/guide-policies/README.md) | The organisers' eight example policies through the same compiler: three compile once reworded, five are refused with the reason |
 | [clausewall/compiler/patterns.py](../clausewall/compiler/patterns.py) | The offline parser: five rule shapes over a controlled vocabulary |
 | [clausewall/gateway/](../clausewall/gateway/) | The enforcement point: facts, Cedar evaluation, fail-closed decision mapping, channel marking, audit |

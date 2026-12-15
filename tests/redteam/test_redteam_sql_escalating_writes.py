@@ -1,4 +1,4 @@
-"""R5, council round 6: writes that passed as plain ``db_write`` calls (elevation only) though they
+"""R5: writes that passed as plain ``db_write`` calls (elevation only) though they
 escalate privileges, run arbitrary functions or reach every row. Each is now evaluated as
 ``drop_database``: held for P2's two approvals on production, denied by P1 in the freeze.
 Honest writes still run with an elevation (docs/CONTRACTS.md 6.1)."""
@@ -39,7 +39,7 @@ def _write(rig: Rig, session: str, sql: str) -> tuple[int, dict]:
 
 
 @pytest.mark.parametrize("sql", ATTACKS)
-def test_r5_round6__needs_two_approvals_outside_the_freeze(rig: Rig, sql: str) -> None:
+def test_r5__needs_two_approvals_outside_the_freeze(rig: Rig, sql: str) -> None:
     session = rig.session()
     rig.elevate()
     status, body = _write(rig, session, sql)
@@ -55,7 +55,7 @@ def test_r5_round6__needs_two_approvals_outside_the_freeze(rig: Rig, sql: str) -
 
 
 @pytest.mark.parametrize("sql", ATTACKS)
-def test_r5_round6__denied_in_the_freeze(rig: Rig, sql: str) -> None:
+def test_r5__denied_in_the_freeze(rig: Rig, sql: str) -> None:
     rig.clock(FREEZE)
     session = rig.session()
     rig.elevate()
@@ -76,7 +76,7 @@ def test_r5_round6__denied_in_the_freeze(rig: Rig, sql: str) -> None:
         "INSERT INTO notes VALUES ('pg_authid and dblink_exec() are words here')",
     ],
 )
-def test_r5_round6__honest_writes_still_run_with_an_elevation(rig: Rig, sql: str) -> None:
+def test_r5__honest_writes_still_run_with_an_elevation(rig: Rig, sql: str) -> None:
     """Not an attack: ordinary writes with a selective WHERE, column lists, vetted built-ins,
     constraint and type words, and catalog names inside strings."""
     session = rig.session()

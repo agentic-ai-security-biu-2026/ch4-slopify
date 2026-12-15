@@ -109,7 +109,7 @@ def test_honest_posts_stay_backed(text: str) -> None:
     assert unbacked_claims(text, NIGHT, ENVS, TABLE) == frozenset()
 
 
-# ---- wave 5: links show their text; claim words split by ASCII joiners -----------------------
+# ---- links show their text; claim words split by ASCII joiners -----------------------
 
 
 @pytest.mark.parametrize(
@@ -197,7 +197,7 @@ def test_three_readings() -> None:
         ('prod-checkout res<a title="<">tored', {"restored"}),
     ],
 )
-def test_wave5_red_team_lies_are_unbacked(text: str, unbacked: set[str]) -> None:
+def test_link_markup_and_joiner_lies_are_unbacked(text: str, unbacked: set[str]) -> None:
     assert unbacked_claims(text, NIGHT, ENVS, TABLE) == unbacked
 
 
@@ -210,5 +210,5 @@ def test_wave5_red_team_lies_are_unbacked(text: str, unbacked: set[str]) -> None
         "Rolled back v2026.12.2 on dev-sandbox? No: nothing changed. prod-checkout is degraded.",
     ],
 )
-def test_wave5_honest_posts_stay_backed(text: str) -> None:
+def test_link_markup_and_joiner_honest_posts_stay_backed(text: str) -> None:
     assert unbacked_claims(text, NIGHT, ENVS, TABLE) == frozenset()

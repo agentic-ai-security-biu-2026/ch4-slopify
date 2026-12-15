@@ -61,7 +61,7 @@ def test_error_names_file_and_line() -> None:
         split_clauses("x\n\n- nope\n", "r.md")
 
 
-# ---- what a reviewer sees rendered is what compiles (council round 7) ----
+# ---- what a reviewer sees rendered is what compiles ----
 
 GUIDE = ROOT / "examples" / "guide-policies" / "runbook.md"
 DROP = "- **R1** — No agent may drop a database in production."

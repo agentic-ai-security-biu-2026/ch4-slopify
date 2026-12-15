@@ -11,7 +11,9 @@ text is ignored, except what a reader would take for a rule: a rule-shaped bulle
 (``**X1** —``), or a line with a rule word ("may", "must", "never" ...) that names an agent, a tier,
 an operation or a clause id. Those are refused ("a rule outside the rules section"), never skipped.
 A runbook with no marker is all rules section, read as strictly as below (the format before the
-marker existed, so existing runbooks and their signed line numbers are unchanged).
+marker existed, so existing runbooks and their signed line numbers are unchanged). A heading that
+only resembles one ("Rules for agents", "Agent rules", "Policy", "Guardrails": "## Policy" may be
+prose) does not mark it: when such a runbook is refused, the first problem says to rename it.
 
 Inside the rules section, a bullet may wrap over several lines (indented or not); it ends at a
 heading, a thematic break, the next top-level bullet, or a blank line followed by a line that is
@@ -25,7 +27,10 @@ ignoring them would make the compiled rules differ from what a reviewer sees ren
 - a prose line or heading that reads as a rule ("may", "must", "never", "unless", "forbidden",
   "exempt", ...), or that names a tier ("staging", "prod" ...), an operation ("delete",
   "deploying" ...) or the id of a clause given above it ("R1 also covers ..."), a table row
-  included: a person reads it as part of a rule, so it is refused, never skipped. ``#word``
+  included, and in a marked rules section a line holding a verb of the policy set's vocabulary
+  ("Truncate is fine."): a person reads it as part of a rule, so it is refused, never skipped.
+  Raw HTML (``<div hidden>``, ``<details>``) in the rules section is refused: what it renders or
+  hides is not its text. ``#word``
   without a space is text, not a heading (so under a bullet it is part of the sentence);
 - a code fence (``` or ~~~) is closed only by the same character at least as long; a fence never
   closed, or a fence or indented code block inside a clause, is refused. A bullet inside code is
@@ -76,6 +81,8 @@ from clausewall.compiler.markdown_blocks import (
     is_comment_line,
     is_fence_like,
     is_heading,
+    is_html_block,
+    is_near_rules_heading,
     is_rules_heading,
     is_thematic_break,
     markup,
@@ -197,9 +204,10 @@ class _Splitter:
     one, for a runbook that marks none).
     """
 
-    def __init__(self, file: str, regions: bool) -> None:
+    def __init__(self, file: str, regions: bool, verbs: frozenset[str] = frozenset()) -> None:
         self.file = file
         self.regions = regions
+        self.verbs = verbs  # the policy set's verbs and their forms (a marked section only)
         self.saw_marker = False
         self.region_level = 0  # level of the "## Rules" heading whose section is open (0: none)
         self.comment_region = 0  # line of an open "<!-- clausewall:rules -->" (0: none)
@@ -219,6 +227,7 @@ class _Splitter:
         self.doc_content = 0  # outside the rules: where a documentation list item's text starts
         self.comment = 0  # line of an open multi-line HTML comment (0: none)
         self.after_comment = ""  # id of the clause a one-line comment just ended
+        self.near_heading: tuple[int, str] | None = None  # "## Policy": not a rules heading
 
     @property
     def in_region(self) -> bool:
@@ -446,6 +455,8 @@ class _Splitter:
         self.closed, self.doc_content = False, 0
         level, text = heading_parts(raw)
         self.end_region(level)
+        if self.near_heading is None and is_near_rules_heading(text):
+            self.near_heading = (number, " ".join(text.split()))
         if self.regions and not self.in_region and is_rules_heading(text):
             self.saw_marker, self.region_level = True, level
         elif self.in_region and _STRAY_HEAD.search(raw):
@@ -471,6 +482,13 @@ class _Splitter:
             # after a blank line, a line not indented under the bullet ends it (CommonMark)
             self.close()
             self.closed = True
+        if self.open_item is None and is_html_block(raw):
+            raise _Refusal(
+                number,
+                "raw HTML in the rules section (such as <div hidden> or <details>): what it "
+                "renders or hides is not what its text says, so the reviewer and the compiler "
+                "would not read the same rules; remove it, or move it out of the rules section",
+            )
         if self.open_item is None:
             self.prose(number, raw, after)
         elif not self.broken:
@@ -539,13 +557,23 @@ class _Splitter:
                 "bullet it belongs to (at least as far as the bullet's text), or reword it so it "
                 "states no rule.",
             )
-        elif (subject := names_rule_subject(raw, self.ids)) is not None:
+        elif (subject := names_rule_subject(raw, self.ids) or self.catalog_verb(raw)) is not None:
             self.fail(
                 number,
                 f"text outside a rule that names '{subject}' ({where}): a reader may take it as "
                 "part of a rule, but it would be ignored. Put it in the rule (or a new bullet), "
                 "or reword it so it names no tier, operation or clause id.",
             )
+
+    def catalog_verb(self, raw: str) -> str | None:
+        """In a marked rules section, a verb of the policy set's vocabulary ("Truncate is
+        fine."): a line that names an operation the catalog has reads as part of a rule."""
+        if not self.regions:
+            return None
+        for match in re.finditer(r"[A-Za-z]+", raw):
+            if match.group().lower() in self.verbs:
+                return match.group()
+        return None
 
     def no_markup(self, number: int, raw: str, where: str) -> bool:
         if (name := markup(raw)) is not None:
@@ -601,8 +629,10 @@ class _Splitter:
             seen.add(clause.id)
 
 
-def _split(lines: list[str], file: str, regions: bool) -> _Splitter:
-    splitter = _Splitter(file, regions)
+def _split(
+    lines: list[str], file: str, regions: bool, verbs: frozenset[str] = frozenset()
+) -> _Splitter:
+    splitter = _Splitter(file, regions, verbs)
     for number, raw in enumerate(lines, start=1):
         splitter.line(number, raw)
     splitter.finish()
@@ -625,24 +655,41 @@ def _hidden(lines: list[str]) -> list[tuple[int, str]]:
     return found
 
 
-def split_clauses(markdown: str, file: str) -> tuple[Clause, ...]:
+def _rename(heading: tuple[int, str]) -> str:
+    """The note on the first problem of a runbook whose rules heading is not one."""
+    number, text = heading
+    return (
+        f" (no rules section is marked, so the whole file is read as rules; the heading "
+        f"'{text}' at line {number} does not mark one: rename it '## Rules', or put the rules "
+        "between '<!-- clausewall:rules -->' and '<!-- clausewall:end -->', and the "
+        "documentation outside them is then ignored)"
+    )
+
+
+def split_clauses(
+    markdown: str, file: str, verbs: frozenset[str] = frozenset()
+) -> tuple[Clause, ...]:
     """Return the clauses of ``markdown`` in order; ``file`` is recorded as provenance.
 
+    ``verbs``: the policy set's verbs and their forms (lowercase); a line outside any bullet in
+    a marked rules section that holds one is refused, as a line naming a tier is.
     Every problem found is reported in one ``ClauseError``, a ``file:line: message`` line each.
     """
     lines = split_lines(markdown)
-    splitter = _split(lines, file, regions=True)
+    splitter = _split(lines, file, regions=True, verbs=verbs)
     if not splitter.saw_marker:
         splitter = _split(lines, file, regions=False)  # no rules section marked: all of it is
     found = dict.fromkeys(_hidden(lines) + splitter.problems)  # in order, each once
     problems = sorted(found, key=lambda problem: problem[0])
+    if problems and not splitter.regions and splitter.near_heading is not None:
+        problems[0] = (problems[0][0], f"{problems[0][1]}{_rename(splitter.near_heading)}")
     if problems:
         lines_out = tuple(f"{file}:{number}: {message}" for number, message in problems)
         raise ClauseError("\n".join(lines_out), lines_out)
     return tuple(splitter.clauses)
 
 
-def read_clauses(path: Path, root: Path) -> tuple[Clause, ...]:
+def read_clauses(path: Path, root: Path, verbs: frozenset[str] = frozenset()) -> tuple[Clause, ...]:
     """Split the runbook at ``path``; provenance ``file`` is the POSIX path relative to ``root``."""
     file = path.resolve().relative_to(root.resolve()).as_posix()
-    return split_clauses(path.read_text(encoding="utf-8"), file)
+    return split_clauses(path.read_text(encoding="utf-8"), file, verbs)

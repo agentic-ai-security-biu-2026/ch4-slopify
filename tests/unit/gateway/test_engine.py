@@ -220,6 +220,21 @@ def test_empty_policy_set_is_no_matching_permit(permit_all: Bundle) -> None:
     )
 
 
+def test_an_allow_with_no_determining_permit_is_denied(
+    permit_all: Bundle, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Cedar never answers Allow without a determining permit; if it ever did (a bug or a changed
+    library), there would be no clause to blame, so it is an evaluation error, not an allow."""
+    bare_allow = cedarpy.AuthzResult({"decision": "Allow", "diagnostics": {"reason": []}})
+    monkeypatch.setattr(cedarpy, "is_authorized", lambda *_: bare_allow)
+
+    decision = decide(permit_all, AGENT, GET_HEALTH, PROD, CONTEXT)
+
+    _assert_evaluation_error(decision)
+    assert decision.errors == ("allow without a determining permit",)
+    assert decision.policy_ids == ()
+
+
 @pytest.mark.parametrize(
     "context",
     [

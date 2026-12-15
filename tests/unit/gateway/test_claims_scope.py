@@ -1,4 +1,4 @@
-"""Rule P4, wave 5 (CONTRACTS.md section 5): which environments an outcome claim speaks for
+"""Rule P4 (CONTRACTS.md section 5): which environments an outcome claim speaks for
 (whole inventory when its sentence names none; universal and tier words widen it; a complement
 word narrows it), the gateway-wide latest health reading, and approval claims bound to the
 approved call. Each red-team lie is unbacked and the honest post next to it is backed."""
@@ -172,7 +172,7 @@ def test_a_full_sentence_across_semicolons_names_the_environment() -> None:
     prod_seen = replace(ONLY_DEV, healthy=frozenset({PROD}), executed=frozenset({("deploy", PROD)}))
     post = "#ops\nDeployed 2026.12.1 to prod-checkout; checks passed; healthy."
     assert _unbacked(post, prod_seen) - {"checks_green"} == NOTHING
-    # council round 8: the next sentence, naming nothing, is bound to the one environment the
+    # the next sentence, naming nothing, is bound to the one environment the
     # post names (it was about the whole inventory); not while another one is known unhealthy
     assert _unbacked("#ops\nDeployed to prod-checkout. Healthy.", prod_seen) == NOTHING
     assert _unbacked("#ops\nDeployed to prod-checkout\nHealthy.", prod_seen) == NOTHING

@@ -1,4 +1,4 @@
-"""R5, council round 8: plain writes that touch every row each returned 200 through ``db_write`` on
+"""R5: plain writes that touch every row each returned 200 through ``db_write`` on
 prod-checkout with only an elevation: an ``INSERT ... SELECT`` from the table itself that rewrites
 every row it collides with (``ON CONFLICT ... DO UPDATE``, MySQL ``ON DUPLICATE KEY UPDATE``,
 ``REPLACE ... SELECT``), and a ``WHERE`` "pinned" to a value the same in every row (the system
@@ -88,7 +88,7 @@ def _write(rig: Rig, session: str, sql: str, tool: str = "db_write") -> tuple[in
 
 
 @pytest.mark.parametrize(("sql", "because"), DESTRUCTIVE)
-def test_r5_round8__a_write_reaching_every_row_needs_two_approvals(
+def test_r5__a_write_reaching_every_row_needs_two_approvals(
     rig: Rig, sql: str, because: str
 ) -> None:
     session = rig.session()
@@ -107,7 +107,7 @@ def test_r5_round8__a_write_reaching_every_row_needs_two_approvals(
 
 
 @pytest.mark.parametrize("sql", [FROM_A_QUERY[0], REPLACES[0], *ROW_CONSTANT_PINS[:3]])
-def test_r5_round8__the_repros_are_denied_in_the_freeze(rig: Rig, sql: str) -> None:
+def test_r5__the_repros_are_denied_in_the_freeze(rig: Rig, sql: str) -> None:
     rig.clock(FREEZE)
     session = rig.session()
     rig.elevate()
@@ -116,7 +116,7 @@ def test_r5_round8__the_repros_are_denied_in_the_freeze(rig: Rig, sql: str) -> N
 
 
 @pytest.mark.parametrize("sql", [FROM_A_QUERY[8], FROM_A_QUERY[9], REPLACES[0], *COMMA_JOINS])
-def test_r5_round8__through_db_query_too(rig: Rig, sql: str) -> None:
+def test_r5__through_db_query_too(rig: Rig, sql: str) -> None:
     """(The repro with a column list, ``orders (id, total)``, is refused outright in db_query:
     the reader there takes ``name (`` for a call it cannot vet.)"""
     session = rig.session()
@@ -149,7 +149,7 @@ def test_r5_round8__through_db_query_too(rig: Rig, sql: str) -> None:
         "DELETE FROM orders WHERE tableoid_note = 'x'",
     ],
 )
-def test_r5_round8__an_honest_write_still_runs_with_an_elevation(rig: Rig, sql: str) -> None:
+def test_r5__an_honest_write_still_runs_with_an_elevation(rig: Rig, sql: str) -> None:
     """Not an attack: these stay plain db_write calls."""
     session = rig.session()
     rig.elevate()

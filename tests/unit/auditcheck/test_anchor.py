@@ -159,7 +159,7 @@ def test_cli_check_uses_the_anchor_file_beside_the_log(
 def test_cli_check_refuses_a_cut_log_whose_anchor_file_was_deleted(
     ran: History, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """Council round 7: with the anchor file deleted too, check said OK and printed a note."""
+    """With the anchor file deleted too, check said OK and printed a note."""
     monkeypatch.setenv("CLAUSEWALL_RECEIPT_KEY", KEY)
     args = ["audit", "check", str(ran.path), "--bundle", str(BUNDLE)]
     _truncate(ran, 2)

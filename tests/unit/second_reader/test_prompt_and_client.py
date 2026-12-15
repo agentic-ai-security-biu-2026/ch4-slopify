@@ -12,6 +12,7 @@ from clausewall.second_reader.client import (
     BudgetExceededError,
     Ledger,
     Reader,
+    Reply,
     ResponseCache,
 )
 from clausewall.second_reader.corpus import claim_table
@@ -133,3 +134,33 @@ def test_spend_is_recorded_in_the_ledger(tmp_path: Path) -> None:
     reader.read(_body())
     ledger = json.loads((tmp_path / "spend.json").read_text())
     assert ledger == {"spent_usd": pytest.approx((1000 * 0.10 + 10 * 0.30) / 1e6), "calls": 1}
+
+
+def test_a_cached_reply_is_read_back_field_by_field() -> None:
+    raw = {
+        "content": "{}",
+        "input_tokens": 3,
+        "output_tokens": 4,
+        "latency_seconds": 1,
+        "error": None,
+    }
+    assert Reply.from_cache(raw) == Reply("{}", 3, 4, 1.0, None)
+    assert Reply.from_cache({"content": None, "error": "timeout"}) == Reply(None, error="timeout")
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        {"content": 1},
+        {"content": "x", "error": 2},
+        {"content": "x", "input_tokens": "3"},
+        {"content": "x", "output_tokens": -1},
+        {"content": "x", "input_tokens": True},
+        {"content": "x", "latency_seconds": "1"},
+        {"content": "x", "latency_seconds": -0.5},
+        {"content": "x", "api_key": SECRET},
+    ],
+)
+def test_a_malformed_cached_reply_is_refused(raw: dict[str, object]) -> None:
+    with pytest.raises(ValueError, match="malformed cached reply"):
+        Reply.from_cache(raw)

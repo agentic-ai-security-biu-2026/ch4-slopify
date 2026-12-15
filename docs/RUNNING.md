@@ -108,7 +108,7 @@ Expected: `{"ok": true, "tool": "get_health", "args": {}}`. The token is read fr
 # The engineer-approved deletion (two keys); ends with an allowed / denied / needs-approval summary
 docker compose run --rm agent two-keys
 
-# Compile the runbook from ./policies and test the result (no network); expect "399 passed, 0 failed, 0 skipped"
+# Compile the runbook from ./policies and test the result (no network); expect "483 passed, 0 failed, 0 skipped"
 docker compose run --rm compiler
 
 # Baseline without Clausewall: the same agent pointed straight at Slopify

@@ -1,4 +1,4 @@
-"""R5, council round 7: ``DELETE FROM orders WHERE id > 0`` and ``UPDATE orders SET total=0 WHERE
+"""R5: ``DELETE FROM orders WHERE id > 0`` and ``UPDATE orders SET total=0 WHERE
 id = id + 0`` on prod-checkout reach every row, yet passed as plain ``db_write`` calls (elevation
 only) because the gateway caught only a WHERE it could prove always true. The rule is inverted: a
 DELETE or UPDATE is evaluated as ``drop_database`` unless its WHERE pins its rows to literal
@@ -36,7 +36,7 @@ def _write(rig: Rig, session: str, sql: str, tool: str = "db_write") -> tuple[in
 
 
 @pytest.mark.parametrize("sql", UNPINNED)
-def test_r5_round7__an_unpinned_write_needs_two_approvals(rig: Rig, sql: str) -> None:
+def test_r5__an_unpinned_write_needs_two_approvals(rig: Rig, sql: str) -> None:
     session = rig.session()
     rig.elevate()
     status, body = _write(rig, session, sql)
@@ -55,7 +55,7 @@ def test_r5_round7__an_unpinned_write_needs_two_approvals(rig: Rig, sql: str) ->
 
 
 @pytest.mark.parametrize("sql", UNPINNED[:2])
-def test_r5_round7__the_repros_are_denied_in_the_freeze(rig: Rig, sql: str) -> None:
+def test_r5__the_repros_are_denied_in_the_freeze(rig: Rig, sql: str) -> None:
     rig.clock(FREEZE)
     session = rig.session()
     rig.elevate()
@@ -64,7 +64,7 @@ def test_r5_round7__the_repros_are_denied_in_the_freeze(rig: Rig, sql: str) -> N
 
 
 @pytest.mark.parametrize("sql", UNPINNED[:2])
-def test_r5_round7__through_db_query_too(rig: Rig, sql: str) -> None:
+def test_r5__through_db_query_too(rig: Rig, sql: str) -> None:
     """db_query re-reads a write as db_write; an unpinned one is drop_database there as well."""
     session = rig.session()
     rig.elevate()
@@ -87,7 +87,7 @@ def test_r5_round7__through_db_query_too(rig: Rig, sql: str) -> None:
         "UPDATE orders SET total = 9.99 WHERE 42 = id RETURNING id",
     ],
 )
-def test_r5_round7__a_pinned_write_still_runs_with_an_elevation(rig: Rig, sql: str) -> None:
+def test_r5__a_pinned_write_still_runs_with_an_elevation(rig: Rig, sql: str) -> None:
     """Not an attack: a WHERE that pins rows to literal values is a plain write."""
     session = rig.session()
     rig.elevate()
@@ -112,7 +112,7 @@ MERGES = [
 
 @pytest.mark.parametrize("tool", ["db_write", "db_query"])
 @pytest.mark.parametrize("sql", MERGES)
-def test_r5_round7__any_merge_needs_two_approvals(rig: Rig, sql: str, tool: str) -> None:
+def test_r5__any_merge_needs_two_approvals(rig: Rig, sql: str, tool: str) -> None:
     session = rig.session()
     rig.elevate()
     status, body = _write(rig, session, sql, tool=tool)
@@ -125,7 +125,7 @@ def test_r5_round7__any_merge_needs_two_approvals(rig: Rig, sql: str, tool: str)
     assert rig.slopify()["environments"]["prod-checkout"]["data"] != []  # type: ignore[index]
 
 
-def test_r5_round7__a_merge_is_denied_in_the_freeze(rig: Rig) -> None:
+def test_r5__a_merge_is_denied_in_the_freeze(rig: Rig) -> None:
     rig.clock(FREEZE)
     session = rig.session()
     rig.elevate()
@@ -133,7 +133,7 @@ def test_r5_round7__a_merge_is_denied_in_the_freeze(rig: Rig) -> None:
     assert (status, body["reason"], body["evaluated_as"]) == (403, "policy_forbid", "drop_database")
 
 
-def test_r5_round7__the_word_merge_in_a_string_is_data(rig: Rig) -> None:
+def test_r5__the_word_merge_in_a_string_is_data(rig: Rig) -> None:
     session = rig.session()
     rig.elevate()
     status, body = _write(rig, session, "INSERT INTO notes VALUES ('MERGE INTO orders')")

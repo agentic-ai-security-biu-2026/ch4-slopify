@@ -75,13 +75,13 @@ def test_the_anchor_file_beside_the_log_is_used_by_default(
 def test_without_an_anchor_file_verify_refuses_a_non_empty_log(
     log: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """Council round 7: it printed OK and a note, so cutting the log's tail and deleting its
+    """It used to print OK and a note, so cutting the log's tail and deleting its
     anchor file verified (exit 0). Now a problem, unless --no-anchor says the chain alone."""
     copy = tmp_path / "copy.jsonl"
     copy.write_bytes(log.read_bytes())
     assert main(["audit", "verify", str(copy)]) == 1
     out = capsys.readouterr().out.splitlines()
-    # one plain sentence (council round 8): not "behind its anchors", then "anchors: none at"
+    # one plain sentence: not "behind its anchors", then "anchors: none at"
     assert len(out) == 1
     assert out[0].startswith(
         f"FAILED: no anchor file for this non-empty log ({_anchor(copy)} is missing)"
@@ -111,7 +111,7 @@ def test_an_adopted_log_verifies_again(log: Path, capsys: pytest.CaptureFixture[
 def test_an_empty_log_without_anchors_fails_like_audit_check(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """Council round 8 (N4): it printed "OK: 0 lines" (exit 0) while `audit check` failed.
+    """N4: it printed "OK: 0 lines" (exit 0) while `audit check` failed.
     Deleting or emptying both files leaves exactly this, so both commands now refuse it."""
     monkeypatch.setenv("CLAUSEWALL_RECEIPT_KEY", KEY)
     empty = tmp_path / "empty.jsonl"

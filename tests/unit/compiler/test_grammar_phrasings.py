@@ -323,7 +323,7 @@ def test_only_x_may_is_explained_as_an_allow_list_with_the_rule_to_write() -> No
 
 def test_a_plain_permission_is_not_offered_as_its_opposite() -> None:
     """'Agents may drop databases' grants; offering 'No agent may drop ...' filled in would
-    invite signing the reverse of what was written (council round 6, W2)."""
+    invite signing the reverse of what was written."""
     asked = question("Agents may drop databases on production.", "sentence")
     assert "grants a permission" in asked and "compiles only restrictions" in asked
     assert "No agent may drop" not in asked

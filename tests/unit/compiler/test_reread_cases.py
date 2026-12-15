@@ -1,4 +1,4 @@
-"""Generated cases for calls the gateway re-reads as another tool (council round 7, HIGH).
+"""Generated cases for calls the gateway re-reads as another tool.
 
 A rule that names only ``db_write`` (or only the Read group) must still hold a ``db_write`` the
 gateway reads as ``drop_database`` (or a ``db_query`` it reads as ``db_write``). The generator
@@ -55,7 +55,7 @@ def golden():
 
 
 def only_evaluated(bundle, principal, actions, resource, context):
-    """The round-7 gateway: Cedar asked only about the action the call was re-read as."""
+    """The old gateway: Cedar asked only about the action the call was re-read as."""
     return engine.decide(bundle, principal, actions[-1], resource, context)
 
 

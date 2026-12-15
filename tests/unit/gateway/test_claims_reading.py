@@ -101,9 +101,9 @@ def test_a_claim_speaks_for_the_environments_of_its_sentence() -> None:
 
 
 def test_a_sentence_naming_nothing_speaks_for_the_whole_inventory() -> None:
-    """Red-team finding (wave 5): it spoke for the environments named elsewhere in the post, so
-    "#dev-sandbox-ops" / "All environments are restored." was about dev-sandbox alone. Council
-    round 6: a referent word ("It", "The environment") speaks for the one environment the
+    """Red-team finding: it spoke for the environments named elsewhere in the post, so
+    "#dev-sandbox-ops" / "All environments are restored." was about dev-sandbox alone. Now
+    a referent word ("It", "The environment") speaks for the one environment the
     sentence right before names (discourse.py); with none, the whole inventory."""
     text = "prod-checkout was looked at. It is healthy."
     assert _unbacked(text, healthy=ALL_BUT_PROD) == {"restored"}
@@ -261,7 +261,7 @@ def test_a_negated_phrase_needs_no_evidence(text: str) -> None:
     ],
 )
 def test_these_are_still_claims(text: str, claim_id: str) -> None:
-    # "no issues" is itself a claim since council round 6 (a failure word denied)
+    # "no issues" is itself a claim (a failure word denied)
     expected = {claim_id} | ({"not_failing"} if "no issues" in text.lower() else set())
     assert claims_in(text, CLAIMS) == expected
     assert _unbacked(text) == expected

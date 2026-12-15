@@ -87,7 +87,7 @@ def test_a_matching_fresh_receipt_verifies_and_the_gateway_writes_the_headline()
 
 
 def test_the_headline_gives_the_calendars_clock_and_utc() -> None:
-    """Council round 7: the night's clock is New York's; a headline in UTC alone said 07:07 for
+    """The night's clock is New York's; a headline in UTC alone said 07:07 for
     the 02:07 health check. The signed table names the zone; the headline gives both."""
     form = ReportForm("post_report", 900, "reading", "America/New_York")
     store = _store(_receipt())

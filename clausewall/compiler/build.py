@@ -74,8 +74,10 @@ from clausewall.compiler.lexicon import (
     LEXICON_PATH,
     VOCABULARY_NAME,
     Lexicon,
+    LexiconError,
     check_lexicon,
     parse_lexicon,
+    verb_words,
 )
 from clausewall.compiler.patterns import parse_clause
 from clausewall.compiler.removals import (
@@ -178,7 +180,12 @@ def _relative(path: Path, root: Path) -> str:
     try:
         return path.resolve().relative_to(root.resolve()).as_posix()
     except ValueError as exc:
-        raise BuildError(f"{path} is not inside {root}") from exc
+        raise BuildError(
+            f"{path} is not inside {root}, the directory clausewall was run from. Every input is "
+            "recorded by its path relative to that directory (the repository root), so the "
+            "runbook and the policy set must be under it: run clausewall from a directory that "
+            "contains them (cd to the repository root), or copy them under it."
+        ) from exc
 
 
 def check_baseline(text: str) -> frozenset[str]:
@@ -216,8 +223,12 @@ def load_inputs(root: Path, runbook: Path, policies_dir: Path) -> Inputs:
     claims table is read if the set has one; a claims rule without it cannot be built.
     """
     core_bytes = LEXICON_PATH.read_bytes()
-    vocabulary_bytes = (policies_dir / VOCABULARY_NAME).read_bytes()
-    lexicon = parse_lexicon(yaml.safe_load(core_bytes), yaml.safe_load(vocabulary_bytes) or {})
+    vocabulary_path = policies_dir / VOCABULARY_NAME
+    vocabulary_bytes = vocabulary_path.read_bytes()
+    try:
+        lexicon = parse_lexicon(yaml.safe_load(core_bytes), yaml.safe_load(vocabulary_bytes) or {})
+    except LexiconError as exc:
+        raise BuildError(f"{vocabulary_path}: {exc}") from exc
     calendars = sorted(set(lexicon.tables["calendars"].values()))
     files = _data_files(policies_dir, calendars)
     raw = {name: (policies_dir / name).read_bytes() for name in files}
@@ -225,12 +236,17 @@ def load_inputs(root: Path, runbook: Path, policies_dir: Path) -> Inputs:
     runbook_bytes = runbook.read_bytes()
     catalog = Catalog.model_validate(yaml.safe_load(raw[TOOLS]))
     inventory = Inventory.model_validate(yaml.safe_load(raw[INVENTORY_NAME]))
-    check_lexicon(lexicon, catalog, inventory)
+    try:
+        check_lexicon(lexicon, catalog, inventory)
+    except LexiconError as exc:
+        raise BuildError(f"{vocabulary_path}: {exc}") from exc
     claims_yaml = raw.get(CLAIMS)
     claims = _claim_table(claims_yaml, catalog)  # refused before the runbook is split
     keys = _keys(raw.get(KEYS_FILE), inventory)
     return Inputs(
-        clauses=split_clauses(runbook_bytes.decode("utf-8"), _relative(runbook, root)),
+        clauses=split_clauses(
+            runbook_bytes.decode("utf-8"), _relative(runbook, root), verb_words(lexicon)
+        ),
         catalog=catalog,
         inventory=inventory,
         calendars=_read_calendars(raw, calendars),

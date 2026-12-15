@@ -42,6 +42,14 @@ _COMMENT_LINE = re.compile(r"\s*<!--(?:(?!-->).)*-->\s*")
 _COMMENT_START = re.compile(r"^ {0,3}<!--")
 _REGION_MARKER = re.compile(r"[ \t]*<!--[ \t]*clausewall:(?P<kind>rules|end)[ \t]*-->[ \t]*", re.I)
 RULES_HEADINGS = frozenset({"rules", "clausewall rules"})
+# headings that look like a rules section but do not mark one ("## Policy" may well be prose):
+# a runbook that has one and no marker is told to rename it, never read as if it had been
+_NEAR_RULES = re.compile(
+    r"\b(?:rules?|polic(?:y|ies)|guardrails?|guidelines|restrictions|controls)\b", re.IGNORECASE
+)
+# a line that starts a raw HTML block (CommonMark 4.6): a tag, "<!...>" or "<?...>", but not a
+# comment (read apart) nor an autolink ("<https://...>", which renders as its text)
+_HTML_BLOCK = re.compile(r"^ {0,3}<(?!!--)(?![A-Za-z][A-Za-z0-9+.-]{1,31}:)(?:[A-Za-z/!?])")
 # markup that renders differently from its text: HTML (a comment or a tag) and strikethrough
 _MARKUP = (
     (re.compile(r"<!--|-->"), "an HTML comment"),
@@ -181,6 +189,18 @@ def heading_parts(raw: str) -> tuple[int, str]:
 def is_rules_heading(text: str) -> bool:
     """A heading that opens the rules section ("Rules", "Clausewall rules", any case)."""
     return " ".join(text.split()).casefold() in RULES_HEADINGS
+
+
+def is_near_rules_heading(text: str) -> bool:
+    """A heading a reader may take for the rules section that does not mark it ("Rules for
+    agents", "Agent rules", "Policy", "Guardrails")."""
+    return not is_rules_heading(text) and _NEAR_RULES.search(text) is not None
+
+
+def is_html_block(raw: str) -> bool:
+    """A line that opens a raw HTML block (``<div hidden>``, ``<details>``, ``</div>``): what it
+    renders, or hides, is not what its text says, so it is never part of the rules section."""
+    return _HTML_BLOCK.match(raw) is not None
 
 
 def region_marker(raw: str) -> str | None:

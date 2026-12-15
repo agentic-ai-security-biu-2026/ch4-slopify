@@ -140,7 +140,7 @@ def _entry(**extra: object) -> dict[str, object]:
 
 
 def test_an_extra_key_in_the_manifest_entry_is_refused() -> None:
-    """Mutation E5 (council round 8): ``set(entry) != {"lab", ALG}`` let extra keys through
+    """Mutation E5: ``set(entry) != {"lab", ALG}`` let extra keys through
     unnoticed by the suite. Exactly those two, nothing added."""
     assert mine.pinned_keys({"engineer_keys": _entry()}) is not None
     with pytest.raises(mine.PinnedKeyError, match="must hold exactly"):
@@ -148,7 +148,7 @@ def test_an_extra_key_in_the_manifest_entry_is_refused() -> None:
 
 
 def test_two_engineers_sharing_one_key_is_refused() -> None:
-    """Mutation E1 (council round 8): one key for two names would let either sign as the other
+    """Mutation E1: one key for two names would let either sign as the other
     (an approval by "two engineers" made by one)."""
     entry = _entry()
     table = entry["ed25519"]

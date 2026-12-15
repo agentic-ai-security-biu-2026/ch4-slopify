@@ -1,5 +1,5 @@
-"""``engine.combine``: one call's decisions merged fail closed (mutations EN2/EN4, council
-round 8): which allow is reported, and how policy ids, clauses and errors are merged."""
+"""``engine.combine``: one call's decisions merged fail closed (mutations EN2/EN4):
+which allow is reported, and how policy ids, clauses and errors are merged."""
 
 from clausewall.gateway.engine import Decision, combine
 

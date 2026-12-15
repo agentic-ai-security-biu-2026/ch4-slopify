@@ -1,4 +1,4 @@
-"""Fail-closed outcomes are recorded, not swallowed (council round 8): the exception class and a
+"""Fail-closed outcomes are recorded, not swallowed: the exception class and a
 short message go to stderr; an audit line may carry the class only."""
 
 import json

@@ -21,6 +21,10 @@ the parser from slots and read back before it is offered):
 - a rule and then a permission split by ';', '.' or 'but' ("...; engineers may", "... But two
   engineers may approve it", which points to the approval form);
 - when the rule holds, said in a sentence of its own ("... This applies during a change freeze");
+- "<who> may only <action> ... with an elevation ...": 'only' may limit the action or the places
+  as well as the condition, so it is refused with the elevation shape, 'only' moved;
+- any other second sentence in the bullet ("No agent may drop a table. Truncate is fine."): one
+  sentence per bullet, so a note is never read as words of the rule;
 - "must run the safety checks before ...", "without first running the safety checks": the
   gateway records that the checks passed, which is the evidence shape.
 
@@ -217,4 +221,53 @@ def misshapen(text: str, raw: str, principals: Mapping[str, str], suggest: Sugge
             f"never guessed. Say who it binds: {_fix(everyone, _GENERIC)}"
             f"{also}."
         )
-    return _passive(text, principals, suggest)
+    return _passive(text, principals, suggest) or _second_sentence(raw)
+
+
+# "No agent may drop a table. Truncate is fine.": a note written in the bullet, after the rule
+_SENTENCE_END = re.compile(r"[.!?]\s+(?=[A-Za-z(\"'])")
+# a sentence that goes on with the rule's own condition ("... Unless two engineers approved
+# it ..."), as an indented paragraph of the bullet may: read as part of the rule, as written
+_CONTINUES = re.compile(r"(?:unless|without|only with|during)\b", re.IGNORECASE)
+
+
+def _second_sentence(raw: str) -> str | None:
+    """A bullet with a sentence after the rule: a note, never read as part of the rule."""
+    stop = _SENTENCE_END.search(raw.strip())
+    if stop is None:
+        return None
+    rest = raw.strip()[stop.end() :].strip()
+    if _CONTINUES.match(rest) and _SENTENCE_END.search(rest) is None:
+        return None
+    return (
+        f"This bullet holds more than one sentence ('{rest}'), but a bullet is one rule "
+        "sentence: every word after the rule would be read as part of it, and a note is never "
+        "told apart from a condition. Keep the rule alone in the bullet, and move the note out "
+        "of it (a paragraph after the list, or an HTML comment on its own line)."
+    )
+
+
+# "<who> may only <action> with an elevation ...": 'only' may limit more than the condition
+MAY_ONLY_WITH_ELEVATION = re.compile(r"(?!no )\S.*? may only .+ with elevation\b")
+# "may only deploy to production with an elevation ...": the rewrite the refusal offers
+_RAW_ONLY_WITH = re.compile(
+    r"\bmay\s+only\s+(?P<act>.+?)\s+with\s+(?P<el>(?:an?\s+)?elevation\b)", re.IGNORECASE
+)
+
+
+def only_elevation(raw: str) -> str:
+    """'<who> may only <action> with an elevation ...' is refused: 'only' may limit the action
+    or the place ("only to production": never on staging) as well as the condition, and which
+    is meant is never guessed. The refusal offers the elevation shape with 'only' moved."""
+    moved = ""
+    if said := _RAW_ONLY_WITH.search(raw):
+        rule = f"{raw[: said.start()]}may {said['act']} only with {said['el']}{raw[said.end() :]}"
+        moved = f" If the elevation is all that is meant, write: '{rule.strip()}'"
+    return (
+        "'may only <action> ... with an elevation' can mean that the action needs an elevation, "
+        "or also that it is allowed nowhere and in no other way (only this action, only on "
+        "these tiers), and which is meant is never guessed. The elevation shape puts 'only' "
+        "before its condition: 'An agent may <action> on <tiers> only with an elevation granted "
+        f"to it less than <N> <unit> ago in its current session.'{moved} If the action must "
+        "also be forbidden elsewhere, add that as its own prohibition."
+    )

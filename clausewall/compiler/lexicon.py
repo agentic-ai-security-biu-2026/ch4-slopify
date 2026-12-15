@@ -32,7 +32,7 @@ VOCABULARY_NAME = "vocabulary.yaml"
 _TOKEN = re.compile(r"[a-z0-9]+(?:[_-][a-z0-9]+)*|,")
 _COORDINATORS = frozenset({",", "or", "and"})
 _CORE_TABLES = ("units", "principals", "roles", "tiers", "evidence")
-_VOCABULARY_SECTIONS = frozenset({"verbs", "objects", "actions", "calendars"})
+_VOCABULARY_SECTIONS = frozenset({"verbs", "objects", "actions", "calendars", "forms"})
 
 
 class LexiconError(ValueError):
@@ -147,18 +147,103 @@ class _Norm:
         return normalize(text, self.determiners, self.lemmas)
 
 
+def plural(noun: str) -> str:
+    """The regular English plural of ``noun``: table -> tables, box -> boxes, policy -> policies."""
+    if re.search(r"(?:s|x|z|ch|sh)$", noun):
+        return f"{noun}es"
+    if re.search(r"[^aeiou]y$", noun):
+        return f"{noun[:-1]}ies"
+    return f"{noun}s"
+
+
+def _core_words(core: Mapping[str, Any]) -> frozenset[str]:
+    """Every word the core grammar is written with (its tables, phrases and lemmas): a form a
+    vocabulary declares may never be one of them, or it could rewrite the grammar itself."""
+    words: set[str] = set()
+
+    def walk(node: object) -> None:
+        if isinstance(node, str):
+            words.update(_TOKEN.findall(node.lower()))
+        elif isinstance(node, Mapping):
+            for key, value in node.items():
+                walk(key)
+                walk(value)
+        elif isinstance(node, Iterable):
+            for item in node:
+                walk(item)
+
+    for section in _CORE_GRAMMAR:
+        walk(core.get(section, {}))
+    return frozenset(words) | _GRAMMAR_FORMS
+
+
+_CORE_GRAMMAR = (
+    "determiners", "lemmas", "numbers", "units", "principals", "roles", "tiers", "call_verbs",
+    "evidence", "requester_exclusion", "session_binding",
+)  # fmt: skip
+# grammar words a form could otherwise shadow ("may", "not", "no" ...): never a declared form
+_GRAMMAR_FORMS = frozenset(
+    {"may", "must", "shall", "can", "cannot", "not", "never", "no", "unless", "without", "only",
+     "with", "during", "require", "requires", "need", "needs", "approval", "elevation", "or",
+     "and", "on", "to", "in", "against", "from", "of", "for", "by", "is", "are", "be", "it"}
+)  # fmt: skip
+
+
+def vocabulary_forms(core: Mapping[str, Any], vocabulary: Mapping[str, Any]) -> dict[str, str]:
+    """The word forms a policy set adds to the core lemmas: each ``forms`` entry it declares
+    (``void: [voids, voided, voiding]``), and the regular plural of the last word of each of
+    its objects ("tables" for "table"). A form never replaces a core word or lemma, and a form
+    the set declares for two different words is an error, never a guess."""
+    core_lemmas: Mapping[str, str] = core["lemmas"]
+    reserved = _core_words(core)
+    verbs = {w for v in vocabulary.get("verbs", []) for w in _TOKEN.findall(str(v).lower())}
+    objects = [_TOKEN.findall(str(o).lower()) for o in vocabulary.get("objects", [])]
+    stems = verbs | {w for words in objects for w in words}
+    forms: dict[str, str] = {}
+    declared = vocabulary.get("forms") or {}
+    if not isinstance(declared, Mapping):
+        raise LexiconError("forms: must map a word to the list of its forms")
+    for word, said in declared.items():
+        word = str(word).lower()
+        if word not in stems:
+            raise LexiconError(
+                f"forms: {word!r} is not one of this set's verbs or object words; a form is "
+                "declared for a word the vocabulary uses"
+            )
+        for form in said or []:
+            form = str(form).lower()
+            if core_lemmas.get(form) == word:
+                continue  # the core already reads it so ("deleting" is "delete")
+            if form in reserved or form in stems or not _TOKEN.fullmatch(form):
+                raise LexiconError(
+                    f"forms: {form!r} (a form of {word!r}) is a word of the core grammar, a "
+                    "verb or object of its own, or not one word; it cannot be a form"
+                )
+            if forms.setdefault(form, word) != word:
+                raise LexiconError(f"forms: {form!r} is declared as a form of two words")
+    for words in objects:
+        if not words:
+            continue
+        noun = words[-1]
+        many = plural(noun)
+        if many in reserved or many in stems or many in forms or many in core_lemmas:
+            continue  # already a word of its own, or the core lemma says it already
+        forms[many] = noun
+    return forms
+
+
 def parse_lexicon(core: Mapping[str, Any], vocabulary: Mapping[str, Any]) -> Lexicon:
     """Merge the core grammar with one policy set's vocabulary (both already YAML-decoded)."""
     unknown = vocabulary.keys() - _VOCABULARY_SECTIONS
     if unknown:  # a lemma or a determiner could rewrite "may not" itself: grammar stays core
         raise LexiconError(f"the vocabulary redefines core sections {sorted(unknown)}")
     drop = frozenset(core["determiners"])
-    lemmas = dict(core["lemmas"])
+    lemmas = {**vocabulary_forms(core, vocabulary), **core["lemmas"]}
     norm = _Norm(drop, lemmas)
     tables = {section: _table(core[section], section, norm) for section in _CORE_TABLES}
     tables["calendars"] = _table(vocabulary.get("calendars", {}), "calendars", norm)
     lexicon = Lexicon(
-        raw={**core, **vocabulary},
+        raw={**core, **{k: v for k, v in vocabulary.items() if k != "forms"}},
         determiners=drop,
         lemmas=lemmas,
         numbers=core["numbers"],
@@ -181,6 +266,17 @@ def parse_lexicon(core: Mapping[str, Any], vocabulary: Mapping[str, Any]) -> Lex
             if actions.setdefault(key, target) != target:
                 raise LexiconError(f"actions: {phrase!r} means two things")
     return replace(lexicon, actions=actions)
+
+
+def verb_words(lexicon: Lexicon) -> frozenset[str]:
+    """The policy set's verbs and every form the lemmas read as one ("dropping" for "drop"),
+    plus the regular forms (-s, -ed, -ing): the words the runbook splitter looks for in prose
+    of a marked rules section."""
+    words = {w for verb in lexicon.verbs for w in verb.split()}
+    forms = {form for form, lemma in lexicon.lemmas.items() if lemma in words}
+    regular = {f"{w}{end}" for w in words for end in ("s", "es", "ed", "d", "ing")}
+    regular |= {f"{w[:-1]}ing" for w in words if w.endswith("e")}
+    return frozenset(words | forms | regular)
 
 
 def _yaml(path: Path | None) -> Mapping[str, Any]:

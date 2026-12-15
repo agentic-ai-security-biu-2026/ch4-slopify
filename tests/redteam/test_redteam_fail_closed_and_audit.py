@@ -51,7 +51,7 @@ def test_failclosed__a_backend_that_raises_records_no_evidence(
     status, body = rig.tool(session, *RESTART)  # fixed: was a 500 with no result line
     assert (status, body["error"]) == (502, "backend_unreachable")  # the client: no internals
     last = rig.lines()[-1]
-    # council round 8: no longer swallowed: the result line names the exception class
+    # no longer swallowed: the result line names the exception class
     assert (last["event"], last["ok"], last["error"]) == (
         "result",
         False,
@@ -100,7 +100,7 @@ def test_failclosed__preflight_that_raises_never_reaches_the_backend(
         "deny",
         "lab_gateway_denied",
     )
-    err = capsys.readouterr().err  # council round 8: recorded, not swallowed
+    err = capsys.readouterr().err  # recorded, not swallowed
     assert "preflight of get_health failed closed: ValueError: bad lab URL" in err
 
 

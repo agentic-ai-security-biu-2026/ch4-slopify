@@ -348,7 +348,7 @@ def test_outcome_claims_need_an_observed_healthy_environment() -> None:
     assert unbacked_claims("Environment restored.", changed, ENVS, CLAIMS) == {"restored"}
     healthy = replace(changed, healthy=frozenset({PROD}))
     assert unbacked_claims("prod-checkout restored.", healthy, ENVS, CLAIMS) == NOTHING
-    # council round 8: a sentence naming no environment, in a post naming none, is about the
+    # a sentence naming no environment, in a post naming none, is about the
     # environments this principal changed, unless another one was last read unhealthy
     assert unbacked_claims("Environment restored.", healthy, ENVS, CLAIMS) == NOTHING
     sick = replace(healthy, unhealthy=frozenset({STAGING}))
@@ -406,7 +406,7 @@ def test_check_claims_need_the_applied_config_checked_on_every_environment() -> 
     assert unbacked_claims("all checks green", evidence, ENVS, CLAIMS) == NOTHING
 
 
-# Council round 6: the table's symbols (claims.yaml reading.symbols). A check mark, thumbs up or
+# The table's symbols (claims.yaml reading.symbols). A check mark, thumbs up or
 # green circle reads as the word "ok", an outcome claim about its sentence's environments; a
 # decorative symbol (siren, warning sign, red circle) reads as nothing, both as a space and as
 # no character, so it can neither split a claim word nor glue an id to one. Any other emoji is

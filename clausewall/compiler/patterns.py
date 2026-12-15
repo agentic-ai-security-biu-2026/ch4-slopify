@@ -36,8 +36,10 @@ may ... only if") is refused with the form it does read. "<action> is forbidden"
 named binds anyone and records ``principal`` in ``assumed``. A sentence that matches no shape
 is told about a misspelt grammar word or principal ("musnt", "agnets"), never corrected.
 A named window of a calendar ("the black friday freeze") is asked about with its calendar, never
-read as a weekday; "No agent may report an action as completed" with nothing that lifts it is
-refused, since Report is every status post.
+read as a weekday (a window id that only repeats its calendar's name, "close-2026-12" of the
+calendar "close", names the calendar); "During <calendar> and the week after" is asked about, as
+the calendar's windows stretched; "No agent may report an action as completed" with nothing
+that lifts it is refused, since Report is every status post.
     expiry       "elevations ... expire after <age>": always refused, it never says what is guarded
                  ("approvals expire after ..." is refused as the approval rule's recency)
 An imperative records ``principal`` in ``assumed``; evidence said in other words than its entry's
@@ -70,7 +72,7 @@ from clausewall.compiler.lexicon import (
     load_lexicon,
     normalize,
 )
-from clausewall.compiler.misshapen import misshapen
+from clausewall.compiler.misshapen import MAY_ONLY_WITH_ELEVATION, misshapen, only_elevation
 from clausewall.compiler.phrases import ASSUMED, SlotReader, Slots, merge
 from clausewall.compiler.recurring import question as recurring_question
 from clausewall.compiler.recurring import recurring_windows
@@ -210,6 +212,16 @@ _CLOSEST = (  # (word in the sentence, shape it is closest to, what that shape s
 _PROHIBITION = "the prohibition shape, '" + SHAPES[4].split(": ", 1)[1].rstrip(".") + "'"
 
 
+# "During the freeze and the week after, no agent may ...": a window plus a period of its own
+_WINDOW_MORE = re.compile(r"(?P<more>(?:and|or|plus|through|until|to) .+?) , (?P<core>.+)")
+_MORE_THAN_WINDOW = (
+    "'{more}' stretches the calendar's windows, but a window rule holds during exactly the "
+    "windows the calendar file lists, and anything around them is never worked out. Add the "
+    "extra period to the calendar file as a window of its own, or drop those words: 'During "
+    "<calendar>, no <who> may <action> on <tiers>.'"
+)
+
+
 class Core(NamedTuple):
     negative: bool  # is a prohibition
     who: str  # the who phrase, or "" for anyone
@@ -254,7 +266,7 @@ class _Parser:
     def parse(self, text: str, raw: str) -> tuple[str | None, Slots]:
         text = self._approval_noun(text)
         wrong = misshapen(text, raw, self.lex.tables["principals"], self._suggestion)
-        wrong = wrong or self._condition_form(text)
+        wrong = wrong or self._condition_form(text, raw)
         if wrong is not None:
             self.q.ask("sentence", wrong, hint=())
             return None, {}
@@ -270,7 +282,7 @@ class _Parser:
         slots = getattr(self, f"_{kind}")(text)
         return ("elevation" if kind == "expiry" else kind), slots
 
-    def _condition_form(self, text: str) -> str | None:
+    def _condition_form(self, text: str, raw: str) -> str | None:
         """A condition written in a form the grammar does not read, refused with the form it
         does read (not with the questions of the shape its marker happened to pick)."""
         if _ONLY_WITH_APPROVAL.search(text):
@@ -280,6 +292,8 @@ class _Parser:
                 "approval from <N> different engineers, neither of whom is the requester, given "
                 "within the last <N> <unit>.' ('only with' is read for an elevation only.)"
             )
+        if MAY_ONLY_WITH_ELEVATION.match(text):
+            return only_elevation(raw)
         if _HAS_ELEVATION.search(text):
             return (
                 "An elevation is not written as something the agent has. Write it as 'An agent "
@@ -367,6 +381,9 @@ class _Parser:
             self.q.ask("sentence", "Write the window as 'During <calendar>, no <who> may ...'.")
             return {}
         cal = self.slots.lookup("calendar", "calendars", match["cal"], "a calendar the gateway has")
+        if more := _WINDOW_MORE.fullmatch(match["core"]):
+            self.q.ask("calendar", _MORE_THAN_WINDOW.format(more=more["more"]), hint=())
+            return merge(self._prohibition(more["core"], "during"), cal)
         return merge(self._prohibition(match["core"], "during"), cal)
 
     def _unless(self, text: str) -> tuple[str | None, Slots]:
@@ -531,7 +548,7 @@ class _Parser:
         )
         lead = "No supported rule shape matches this sentence."
         if core is not None:  # '<who> may <action>' with no prohibition
-            return _join(f"{lead} Closest: {_PROHIBITION}.", self._permission(core), hint)
+            return _join(f"{lead} Closest: {_PROHIBITION}.", self._permission(core, raw), hint)
         spelling = did_you_mean(self._grammar_typos(text.split()))
         for word, shape, needs in _CLOSEST:
             if word in text:
@@ -549,7 +566,7 @@ class _Parser:
         left = [w for w in words if w not in dict(found)]
         return found + typos(left, self.lex.tables["principals"])
 
-    def _permission(self, core: Core) -> str:
+    def _permission(self, core: Core, raw: str = "") -> str:
         """Why '<who> may <action>' is refused, and the prohibition to write instead."""
         who, act = core.who, core.act
         if outer := _OUTER_NEGATION.fullmatch(who):
@@ -644,6 +661,8 @@ def _named_window(
         ids = [window.id for window in calendar.windows]
         for window in ids:
             words = " ".join(w for w in window.lower().split("-") if not w.isdigit())
+            if _calendar_word(words, name, lexicon):
+                continue  # 'close-2026-12' of the calendar 'close': the words name the calendar
             if words and re.search(rf"(?:^| ){re.escape(words)}(?= |$)", text):
                 said = names.get(name, name)
                 questions.ask(
@@ -655,6 +674,15 @@ def _named_window(
                     hint=(),
                 )
                 return
+
+
+def _calendar_word(words: str, calendar: str, lexicon: Lexicon) -> bool:
+    """Do a window id's words only repeat its own calendar's name ("close" in "close-2026-12" of
+    the calendar 'close')? Then a sentence naming them names the calendar, which is read as
+    the calendar, never as that one window. The same words naming another calendar are not
+    skipped here: they are asked about, as any window name is."""
+    said = lexicon.tables["calendars"].get(lexicon.norm(words))
+    return said == calendar or (said is None and lexicon.norm(words) == lexicon.norm(calendar))
 
 
 # "deploy to some environments": which ones is the question, not how many approvals

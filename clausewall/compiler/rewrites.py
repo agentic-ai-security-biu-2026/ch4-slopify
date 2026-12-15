@@ -15,7 +15,7 @@ it does not understand is still refused:
 - nouns for actions: "service restarts", "production DB drops", "production deploys",
   "DB writes" are "restart a service", "drop a production database", "deploy on production",
   "write to the database"; "write to the production database" is "write to the database on
-  production";
+  production"; "the deletion of a production database" is "delete a production database";
 - word order: "under no circumstances may an agent ...", "no agent is allowed to ...",
   "it is forbidden for agents to ...", "never let agents ...", the passive with its agent
   ("... must not be dropped by agents"), "X is not allowed on production", "during the freeze
@@ -38,8 +38,8 @@ it does not understand is still refused:
 - punctuation: a comma before "unless", "without", "only if" or "only with";
 - the permission forms of a condition ("No <who> may ... only if" is not one: it is refused):
   "<who> may <action> only if <condition>" is
-  "no <who> may <action> unless <condition>", "<who> may only <action> with an elevation ..." is
-  "<who> may <action> only with an elevation ...";
+  "no <who> may <action> unless <condition>" ("<who> may only <action> with an elevation ..." is
+  not rewritten: 'only' may limit the places too, so it is refused in ``patterns``);
 - the obligation forms of an approval: "<who> must get approval ... before <action>" and
   "approval ... is required to <action>".
 
@@ -157,8 +157,14 @@ class _Nouns:
         )
         # "write to the production database": the tier stands between "to" and its object
         self.write_to = re.compile(rf"\bwrite to (?P<tier>{tiers}) database(?= |$)")
+        # "the deletion of a production database": the verb and its object, as a noun phrase
+        self.of_object = re.compile(
+            rf"\b(?P<verb>{_alt(verbs)}) of (?P<obj>(?:(?:{tiers}) )?(?:{_alt(lex.objects)}))"
+            r"(?= |$)"
+        )
 
     def __call__(self, text: str) -> str:
+        text = self.of_object.sub(r"\g<verb> \g<obj>", text)
         text = self.compound.sub(self._compound, text)
         text = self.write_to.sub(r"write to database on \g<tier>", text)
         return self.tier_verb.sub(self._tier_verb, text)
@@ -263,8 +269,6 @@ def _conditions(text: str, principals: Mapping[str, str]) -> str:
         return f"no {m['who']} may {m['act']} unless {m['cond']}"
     if m := re.fullmatch(r"(?P<who>.+?) may only (?P<act>.+?) if (?P<cond>.+)", text):
         return f"no {m['who']} may {m['act']} unless {m['cond']}"
-    if m := re.fullmatch(r"(?P<who>.+?) may only (?P<act>.+?) with (?P<cond>elevation\b.*)", text):
-        return f"{m['who']} may {m['act']} only with {m['cond']}"
     for pattern in (_GET_BEFORE, _BEFORE_GET):
         if (m := pattern.fullmatch(text)) and m["who"] in principals:
             return f"no {m['who']} may {m['act']} without approval{m['tail']}"
@@ -342,7 +346,8 @@ _RULE_START = re.compile(rf"^(?:no |.+? (?:{_MODAL}|is|are) )")
 # "in production, no agent may ...": a location or a condition that leads the sentence
 _FRONTED = re.compile(
     r"(?P<lead>(?:on|in|to|against) (?:{tiers})(?: environment| tier)?"
-    r"|(?:unless|without|outside of|outside|after|before|until|if) .+?) , (?P<core>.+)"
+    r"|(?:unless|without|outside of|outside|after|before|until|if|when|whenever|once) .+?)"
+    r" , (?P<core>.+)"
 )
 # where a location goes in the rule: before its condition, if it has one
 _CONDITION_AT = re.compile(r" (?:unless|without|only with|only if|during|require approval) ")

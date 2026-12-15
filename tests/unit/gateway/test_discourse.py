@@ -1,6 +1,6 @@
-"""``gateway.discourse`` on its own (council round 8): one test per mutation that survived round 7
+"""``gateway.discourse`` on its own: one test per mutation that survived an earlier suite
 (D1 the referent count, D2 a negator in an elliptic sentence, D3 the alias exclusions, D4 the
-start of the post's body when looking back), and the round-8 answers and bare openers."""
+start of the post's body when looking back), and the answers and bare openers."""
 
 from pathlib import Path
 
@@ -96,7 +96,7 @@ def test_d2_a_negated_additive_sentence_repeats_nothing() -> None:
     assert _repeated("dev-sandbox healthy. prod-checkout too.") == [((1,), 0, "restored")]
 
 
-# --- round 8: answers and bare openers ------------------------------------------------------------
+# --- answers and bare openers ------------------------------------------------------------
 
 
 def test_a_yes_after_a_question_is_one_elliptic_sentence_with_it() -> None:

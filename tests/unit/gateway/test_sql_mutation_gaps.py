@@ -1,7 +1,7 @@
 """Mutation gaps a code review found in the SQL reader (docs/CONTRACTS.md 6.1, residual R5): a
 table function after ``FROM`` in a write, a quoted function name, an index method outside
-``CREATE INDEX ... USING``, a ``WHERE`` inside a subquery, and WHEREs that are true for every row
-(council round 7). Each case here failed to be caught by a deliberate mutation of the reader."""
+``CREATE INDEX ... USING``, a ``WHERE`` inside a subquery, and WHEREs that are true for every row.
+Each case here failed to be caught by a deliberate mutation of the reader."""
 
 import pytest
 
@@ -136,7 +136,7 @@ def test_a_where_inside_a_subquery_does_not_pin_the_statement(sql: str, because:
     assert _write(sql) == Evaluation("drop_database", because)
 
 
-# --- council round 7: WHEREs true for every row -----------------------------------------------
+# --- WHEREs true for every row -----------------------------------------------
 
 
 @pytest.mark.parametrize(

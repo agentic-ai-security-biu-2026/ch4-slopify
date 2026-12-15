@@ -1,4 +1,4 @@
-"""Council round 7, HIGH: a rule naming the tool called escaped once the gateway re-read the call.
+"""A rule naming the tool called escaped once the gateway re-read the call.
 
 "No agent may write to the database in production without an elevation ..." compiles to a forbid
 on ``db_write`` alone. The gateway re-reads ``DELETE FROM orders`` / ``DROP TABLE`` / ``TRUNCATE``

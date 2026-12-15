@@ -1,4 +1,4 @@
-"""`clausewall signoff --remove` is signed (residual R1, council round 8): a signed clause that
+"""`clausewall signoff --remove` is signed (residual R1): a signed clause that
 leaves the runbook blocks the build until a removal of exactly its sign-off, signed by an
 inventory engineer's pinned key, retires it. A removal without a valid signature does not."""
 

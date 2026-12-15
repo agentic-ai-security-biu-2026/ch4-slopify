@@ -1,4 +1,4 @@
-"""The shared definitions (council round 7): signed once, bound by hash into each rule using them;
+"""The shared definitions: signed once, bound by hash into each rule using them;
 and where a clause stands is bound by the runbook's file name, so a copied folder keeps its
 sign-offs."""
 
@@ -179,7 +179,7 @@ def test_a_copied_policy_folder_keeps_every_sign_off(repo: Path) -> None:
     assert result.unsigned == () and result.bundle_sha256 is not None
 
 
-# ---- which rules bind the definitions, on small catalogs (council round 8 mutation gaps) ----
+# ---- which rules bind the definitions, on small catalogs (mutation gaps) ----
 
 
 def _catalog(*tools: tuple[str, str]) -> Catalog:

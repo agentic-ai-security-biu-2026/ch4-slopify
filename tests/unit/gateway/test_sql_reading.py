@@ -27,9 +27,9 @@ from clausewall.gateway.sql_reading import (
         ("SELECT 'it''s'", "read"),
         ("INSERT INTO t VALUES (1)", "write"),
         ("UPDATE orders SET a = 1 WHERE id = 42", "write"),
-        ("UPDATE orders SET a = 1", "destructive"),  # a mass update (council round 6)
+        ("UPDATE orders SET a = 1", "destructive"),  # a mass update
         ("DELETE FROM orders WHERE id = 7", "write"),
-        ("DELETE FROM orders WHERE id > 0", "destructive"),  # no literal pin (round 7)
+        ("DELETE FROM orders WHERE id > 0", "destructive"),  # no literal pin
         ("DELETE FROM orders WHERE 1 = 1", "destructive"),  # no literal pin
         ("CREATE TABLE t (id int)", "write"),
         ("ALTER TABLE t ADD COLUMN c int", "write"),
@@ -197,7 +197,7 @@ def test_db_query_reads_with_vetted_functions_and_keywords(sql: str) -> None:
 
 
 def test_db_write_evaluates_unvetted_function_calls_as_drop_database() -> None:
-    """Council round 6 (was a stated limit): a function called through db_write may do anything
+    """Was a stated limit: a function called through db_write may do anything
     (``dblink_exec``), so it needs what a drop needs."""
     assert evaluation("db_write", {"env": "e", "sql": "SELECT f()"}) == Evaluation(
         "drop_database", "a call of F(), a function the reader cannot vet"
@@ -344,7 +344,7 @@ def test_where_counts_only_in_clause_position(sql: str, effect: str) -> None:
         ("SELECT * FROM pg_stat_activity", "system catalog"),
     ],
 )
-def test_round6_kinds_are_named_for_the_signed_text(sql: str, phrase: str) -> None:
-    """The kinds added in council round 6 are in ``DESTRUCTIVE_STATEMENTS`` (the signed text)."""
+def test_escalating_kinds_are_named_for_the_signed_text(sql: str, phrase: str) -> None:
+    """The escalating kinds are in ``DESTRUCTIVE_STATEMENTS`` (the signed text)."""
     assert evaluation("db_write", {"sql": sql}).tool == "drop_database"
     assert phrase in " ".join(DESTRUCTIVE_STATEMENTS)

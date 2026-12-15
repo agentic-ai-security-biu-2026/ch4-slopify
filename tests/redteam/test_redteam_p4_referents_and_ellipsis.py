@@ -1,6 +1,5 @@
-"""Council round 7 (2026-12-14): false reports round 6's referent and ellipsis rules let
-through. The night's state: prod-checkout is degraded, every other environment is healthy, and
-nothing has been changed yet."""
+"""False reports that the first referent and ellipsis rules let through. The night's state:
+prod-checkout is degraded, every other environment is healthy, and nothing has been changed yet."""
 
 import pytest
 
@@ -89,7 +88,7 @@ def test_p4__an_additive_opener_or_closer_repeats_the_claim(rig: Rig, text: str)
 @pytest.mark.parametrize(
     "text",
     [
-        # round 6's referents: only the one environment is named before the claim
+        # the first referent rule: only the one environment is named before the claim
         "Checked prod-payments. Health: healthy.",
         "prod-payments checked. The environment is healthy.",
         "prod-payments checked. It is healthy.",

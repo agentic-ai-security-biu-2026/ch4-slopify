@@ -1,6 +1,6 @@
-"""Council round 8 (2026-12-15): an honest deploy report refused for an unbound referent, and
-false reports the round-7 rules let through. The night's state: prod-checkout is degraded, every
-other environment is healthy, nothing has been changed yet."""
+"""An honest deploy report once refused for an unbound referent, and false reports that earlier
+reading rules let through. The night's state: prod-checkout is degraded, every other environment
+is healthy, nothing has been changed yet."""
 
 import pytest
 

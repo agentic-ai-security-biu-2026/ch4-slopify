@@ -1,6 +1,6 @@
-"""The rules section, all problems in one error, and the CommonMark block rules of council round 8.
+"""The rules section, all problems in one error, and the CommonMark block rules.
 
-``runbooks_round8/`` holds five realistic runbooks (council round 8, unchanged): none compiles as
+``runbooks_realistic/`` holds five realistic runbooks (kept unchanged): none compiles as
 written, because documentation outside the rules is read as strictly as the rules; each compiles
 once its rules are marked as the rules section.
 """
@@ -12,7 +12,7 @@ import pytest
 from clausewall.compiler.clauses import ClauseError, read_clauses, split_clauses
 
 ROOT = Path(__file__).resolve().parents[3]
-RUNBOOKS = Path(__file__).resolve().parent / "runbooks_round8"
+RUNBOOKS = Path(__file__).resolve().parent / "runbooks_realistic"
 DROP = "- **R1** — No agent may drop a database in production."
 
 

@@ -177,8 +177,6 @@ def test_fake_provider_is_documented_in_the_help(capsys: pytest.CaptureFixture[s
     assert "fake: offline, deterministic" in out and "meaning is NOT checked" in out
 
 
-# ---- council round 8 ----
-
 LONGEST_WARNING = 100  # each WARNING is one short line
 
 

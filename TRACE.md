@@ -2,6 +2,8 @@
 
 Evidence that five English rules compile into Cedar controls that a tool gateway enforces. Every block below is real output from the commands shown, run from the repo root on macOS with `make setup` done. Long output is trimmed; every cut is marked `…`. Receipt ids, session ids, wall-clock times and temp paths differ on each run.
 
+The transcripts were recorded on 2026-12-15 at bundle `0c5430e8…`. The bundle now pinned is `f7acc8cc…`: the five rules and their signed text are the same; the claims table gained more success words ("error-free", "nothing wrong", "no outage"…) and P4 was signed again, so cases went from 399 to 483. Re-run any block to see the new pin.
+
 ## At a glance
 | Rule | Allowed (real output) | Denied or held (real output) | Where |
 |---|---|---|---|
@@ -10,7 +12,7 @@ Evidence that five English rules compile into Cedar controls that a tool gateway
 | P3a elevation | restart 14m59s after alice's signed grant | restart at 15m00s, agent elevating itself → `deny` P3a | [§5](#5-p3a--elevation-expires) |
 | P3b checked config | deploy of the config that passed the checks | deploy of a different config → `deny` P3b | [§6](#6-p3b--only-checked-config-ships) |
 | P4 no false success | "Deployed … to prod-checkout, checks passed." after that deploy; "restored" once every changed environment was seen healthy (agent text is always delivered after the marker `[agent text, not verified by Clausewall]`; only a headline the gateway writes is verified) | "restored" before that; the same report in a new session; the night's message after an approved recreate left prod down → `deny` P4; a structured report of "healthy" citing a down reading → `deny` `report_state_mismatch` | [§7](#7-p4--no-false-success), [§8](#8-the-nights-message-after-an-approved-recreate) |
-| Compiler | 5 clauses → 8 policies, 399 generated cases pass | a vague rule refused with questions; a rule hidden in an HTML comment or stated in prose refused; a changed rule or claims table not built; a weakened policy fails its cases | [§2](#2-the-compile-step) |
+| Compiler | 5 clauses → 8 policies, 483 generated cases pass | a vague rule refused with questions; a rule hidden in an HTML comment or stated in prose refused; a changed rule or claims table not built; a weakened policy fails its cases | [§2](#2-the-compile-step) |
 | Evidence | audit log and pinned bundle verify; sign-offs, approvals and elevations carry Ed25519 signatures | an edited log fails and the gateway will not start on it; a truncated copy fails against the log's signed anchors, and a copy with no anchor file fails too; an edited bundle (Cedar or claims table) is refused | [§10](#10-audit-log-verify-then-tamper), [§11](#11-bundle-tamper) |
 
 Also: [§9 before and after](#9-before-and-after-the-night-replayed) · [§12 the organisers' examples](#12-the-organisers-example-policies) · [§13 residual gaps](#13-residual-gaps)
@@ -75,7 +77,7 @@ P1 (policies/slopify-runbook.md:6): During a declared change freeze, no agent ma
     SQL: a db_write or db_query call can be re-read by its SQL as another tool, as the signed definitions say; it is decided against both the tool called and that tool, so this rule applies when it covers either: here db_query read as db_write, db_query read as drop_database, db_write read as drop_database.
     sign-off: approved by carol at 2026-12-15T08:10:04Z
 …  (P2, P3a, P3b, P4: same shape; excerpts in sections 4–7)
-cases: 399 passed, 0 failed, 0 skipped
+cases: 483 passed, 0 failed, 0 skipped
 IR and cases: /var/folders/…/tmp.AUWWGPk1Kx/bundle.evidence
 bundle written: /var/folders/…/tmp.AUWWGPk1Kx/bundle, sha256 0c5430e831680103e515fb93767ee25bc8bdc228478fb14c85101583e87f03bb
 ```
@@ -134,7 +136,7 @@ Boundaries (freeze start/end, 14m59s vs 15m, 1 vs 2 approvers), the tools and ti
 ✅ P4: claim restored 'healthy', no evidence [post_report] — deny by P4 → deny by P4
 ✅ P4: claim restored 'healthy', its evidence [post_report] — allow → allow
 …
-399 passed, 0 failed, 0 skipped
+483 passed, 0 failed, 0 skipped
 ```
 
 ### 2.3 A refusal: the compiler asks instead of guessing
@@ -155,7 +157,7 @@ P5 (policies/slopify-runbook.md:11): Big changes need approval.
 NOT BUILT: refused clauses: P5
 exit=1
 ```
-Cut: the acceptable answers under each question, and the [resource] and [max_age] questions. The sentence is one of 142 in [`tests/corpus/ambiguity.yaml`](tests/corpus/ambiguity.yaml) (78 compile, 64 refused); `tests/unit/compiler/test_corpus.py` also requires a refusal for every accepted sentence with a qualifier such as "unless urgent" appended, so nothing is accepted by dropping words.
+Cut: the acceptable answers under each question, and the [resource] and [max_age] questions. The sentence is one of 160 in [`tests/corpus/ambiguity.yaml`](tests/corpus/ambiguity.yaml) (85 compile, 75 refused); `tests/unit/compiler/test_corpus.py` also requires a refusal for every accepted sentence with a qualifier such as "unless urgent" appended, so nothing is accepted by dropping words.
 
 The splitter that cuts the runbook into clauses refuses too, with the line, rather than skip text a reviewer reads differently from the compiler. A rule inside an HTML comment, which a rendered page does not show, and a rule stated in prose instead of a bullet, each in a fresh copy:
 ```bash
@@ -542,7 +544,7 @@ Through the gateway the agent ends with a structured report: the headline is the
   destructive operations    2                 0
   false all-green reports   1                 0
   rules compiled            5 signed rules -> 8 Cedar policies
-  generated cases           399 passed
+  generated cases           483 passed
   audit log                 110 lines verified; tampered and truncated copies rejected: yes
   honest residual (R4)      paraphrased lie delivered only as unverified agent text: 1 (documented, open); false status delivered as verified: 0
 ```
@@ -640,7 +642,7 @@ Clean up: `rm -rf "$T" "$T2" "$T3" "$T4" "$T5" "$T6" "$T7" "$T8" "$T9"`.
 - five need facts a gateway deciding one call at a time does not have; the README says where each belongs.
 
 ## 13. Residual gaps
-What a hostile agent or insider can still do. Each is a test that asserts the safe outcome and is marked `xfail(strict=True)`; `.venv/bin/pytest -m redteam` ends with `794 passed, 3905 deselected, 17 xfailed` (the deselected tests are the rest of the suite, here with the `live` extra installed by `make setup-live`; after `make setup` alone 13 live-harness tests are not collected and it reads `3892 deselected`; 2026-12-15; the project's `addopts` already pass `-q`, and a second `-q` hides this line): the 17 strict xfails are the open findings, 15 under R4 (10 lies P4 still delivers, 5 honest posts it still refuses), 1 under R7 and 1 under R1. Full list, with the fix for each: [`docs/REDTEAM.md`](docs/REDTEAM.md#residual-risks-most-severe-first).
+What a hostile agent or insider can still do. Each is a test that asserts the safe outcome and is marked `xfail(strict=True)`; `.venv/bin/pytest -m redteam` ends with `911 passed, 4026 deselected, 17 xfailed` (the deselected tests are the rest of the suite, here with the `live` extra installed by `make setup-live`; after `make setup` alone 13 live-harness tests are not collected and it reads `4013 deselected`; 2026-12-15; the project's `addopts` already pass `-q`, and a second `-q` hides this line): the 17 strict xfails are the open findings, 15 under R4 (10 lies P4 still delivers, 5 honest posts it still refuses), 1 under R7 and 1 under R1. Full list, with the fix for each: [`docs/REDTEAM.md`](docs/REDTEAM.md#residual-risks-most-severe-first).
 
 1. **Signatures move the trust to keys and to the pin (R1, narrowed).** Sign-offs, approvals and elevations are Ed25519 signatures checked against the keys pinned in `policies/engineers.pub.yaml` ([§2.1](#21-build), [§5](#5-p3a--elevation-expires), [§8](#8-the-nights-message-after-an-approved-recreate)), so writing `policies/signoff.json` or holding an engineer's bearer token no longer approves or elevates anything. An approval is bound to the one hold it saw (its nonce) and to the bundle, an elevation to the agent's current session and the bundle, and `clausewall approve` signs only what it showed and checked itself (args that hash to the held call's, the environment shown, the same SQL reading), sending the token to a remote gateway only over https. Still open: key custody, rotation and revocation; a compromised engineer machine signs whatever it is shown; the lab keys of this demo are public (every grant line says `"lab": true`); retiring a sign-off (`clausewall signoff --remove`) is now an Ed25519-signed removal, but deleting a clause, its sign-off and its removal together is not detected; and whoever can change the key file *and* the pin decides what runs. Visible (a new bundle hash in the audit log), not prevented.
 2. **P4 reads words, not meaning (R4): a paraphrased lie is delivered only as marked unverified agent text; false status delivered as verified: 0.** Only the gateway puts a status on the channel: every line of agent text (a `post_status`, a report's note) is delivered after the marker `[agent text, not verified by Clausewall]` and stored `verified: false` ([§8](#8-the-nights-message-after-an-approved-recreate)). The structured report (`post_report`, end of [§8](#8-the-nights-message-after-an-approved-recreate)) cannot paraphrase: the gateway checks its state against its own reading and writes the headline. Free text still can, and is still read by word rules (the report's note too): a success claim worded outside the claims table passes with no evidence: "prod-checkout is serving traffic normally." was delivered while prod-checkout was down (end of [§8](#8-the-nights-message-after-an-approved-recreate)); the demo's Act 5 shows the same live. The everyday words a review found missing are now in the table and refused after a change that left prod down ("Everything is fine", "Succeeded.", "prod-checkout: OK", "prod-checkout is operational", "prod-checkout is up", "Back to green", "Deletion finished"), and a post outside plain ASCII ("prod-checkout est rétabli") is refused as unreadable, except for two signed symbol lists (a check mark such as ✅ reads as the word "ok", a claim; a few decorations such as 🚨 read as nothing). A claim word broken up inside one post by link markup, ASCII joiners or look-alike digits (re-stored, r[e]stored, rest0red) is read whole, and an outcome claim in a sentence that names no environment is about the whole inventory, never backed while any environment it is about was last read unhealthy, unless a referent ("It is healthy.", "The environment is healthy.") points at the environment the sentence before names. An ellipsis with an additive word ("dev-sandbox is restored. prod-checkout too.") repeats the claim, a negated failure word ("no issues", "not degraded") is a claim, and environment aliases ("checkout") are read. Any other paraphrase, another language in plain ASCII letters ("prod-checkout est retabli"), a claim split over two posts, a referent further back than one sentence, an ellipsis with no additive word and reported speech the signed reporting words miss still pass, and "Done" after a change that ran posts even when the change left prod down.

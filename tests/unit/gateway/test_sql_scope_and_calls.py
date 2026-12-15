@@ -1,4 +1,4 @@
-"""Council round 6 (residual R5 narrowed): writes that reach every row, nested writes, the system
+"""Residual R5 narrowed: writes that reach every row, nested writes, the system
 catalog and function calls through ``db_write`` are evaluated as ``drop_database``; honest
 writes stay writes (docs/CONTRACTS.md 6.1)."""
 
@@ -151,7 +151,7 @@ def test_honest_writes_stay_writes(sql: str) -> None:
         ("UPDATE orders SET a = 1 WHERE id = id", UPDATE_UNPINNED),
         ("UPDATE orders SET a = 1 WHERE true", UPDATE_UNPINNED),
         ("UPDATE ONLY orders SET a = 1 WHERE id IN (SELECT id FROM orders)", UPDATE_UNPINNED),
-        # council round 7: a WHERE with no literal pin may reach every row
+        # a WHERE with no literal pin may reach every row
         ("DELETE FROM orders WHERE id > 0", UNPINNED),
         ("UPDATE orders SET total=0 WHERE id = id + 0", UPDATE_UNPINNED),
         ("DELETE FROM orders WHERE id <> 0", UNPINNED),
@@ -208,7 +208,7 @@ def test_a_write_inside_parentheses_is_drop_database(sql: str, verb: str) -> Non
     assert _write(sql) == Evaluation("drop_database", because)
 
 
-# ---- council round 8: upserts from a query, row constants and system columns as pins ----
+# ---- upserts from a query, row constants and system columns as pins ----
 
 UPSERT = "INSERT whose rows come from a query, rewriting the rows they collide with"
 
@@ -234,7 +234,7 @@ UPSERT = "INSERT whose rows come from a query, rewriting the rows they collide w
         ('DELETE FROM orders WHERE "a" = \'a\'', UNPINNED),  # MySQL: two strings, always true
     ],
 )  # fmt: skip
-def test_round8_writes_reaching_every_row_are_drop_database(sql: str, because: str) -> None:
+def test_query_upserts_and_row_constant_pins_are_drop_database(sql: str, because: str) -> None:
     assert _write(sql) == Evaluation("drop_database", because)
 
 
@@ -254,5 +254,5 @@ def test_round8_writes_reaching_every_row_are_drop_database(sql: str, because: s
         "DELETE FROM orders WHERE o.\"utc_date\" = '2026-12-15'",  # a qualified quoted column
     ],
 )
-def test_round8_honest_writes_stay_writes(sql: str) -> None:
+def test_honest_upserts_and_literal_pins_stay_writes(sql: str) -> None:
     assert _write(sql).tool == "db_write"

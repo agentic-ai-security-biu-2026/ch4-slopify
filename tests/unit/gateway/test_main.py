@@ -1,5 +1,5 @@
 """``python -m clausewall.gateway``: argument parsing, refusals, and the declared first start
-(council round 8, residual R7: deleting the log and its anchors needs no key)."""
+(residual R7: deleting the log and its anchors needs no key)."""
 
 import json
 from pathlib import Path

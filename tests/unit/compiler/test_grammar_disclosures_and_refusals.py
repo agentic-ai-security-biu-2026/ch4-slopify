@@ -1,6 +1,6 @@
-"""Council round 8: no silent reading, every widening disclosed, refusals that name the real cause.
+"""No silent reading, every widening disclosed, refusals that name the real cause.
 
-Each test pins one sentence the round's skeptic ran: a wrong meaning that must now be refused, an
+Each test pins one sentence a skeptical reviewer ran: a wrong meaning that must now be refused, an
 assumption the read-back must now state, or a refusal whose message misled (or a sentence that
 must now compile to the form it unambiguously means).
 """

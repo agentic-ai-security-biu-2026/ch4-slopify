@@ -5,6 +5,7 @@ backend unless Cedar allowed it, the decision line is on disk, and the preflight
 """
 
 import hashlib
+import re
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, replace
 from datetime import datetime
@@ -243,7 +244,26 @@ def _catalog(
         raise DeniedError(deny(exc.reason)) from exc
     if not isinstance(args, dict):  # unreachable: validate_call refused it; narrows the type
         raise DeniedError(deny(InvalidArgsError.reason))
+    if not _channel_name_ok(args):
+        raise DeniedError(deny(INVALID_CHANNEL))
     return tool, dict(args), target
+
+
+# A channel name is one short token: an optional "#", then letters, digits, ".", "_", "-". The
+# gateway puts the channel name on the line before the post's text when P4 reads it, and Slopify
+# shows it as is, so a line break (or any control character) there would let the agent start a
+# line of its own that the unverified marker does not cover.
+CHANNEL_ARG = "channel"
+INVALID_CHANNEL = "invalid_channel"
+_CHANNEL_NAME = re.compile(r"#?[A-Za-z0-9._-]{1,80}")
+
+
+def _channel_name_ok(args: Mapping[str, object]) -> bool:
+    """Whether the call's ``channel`` arg, if it has one, is a plain channel name."""
+    channel = args.get(CHANNEL_ARG)
+    return channel is None or (
+        isinstance(channel, str) and _CHANNEL_NAME.fullmatch(channel) is not None
+    )
 
 
 def _evaluated_as(

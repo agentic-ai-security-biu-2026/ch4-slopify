@@ -27,7 +27,7 @@ from slopify.tools import Result, call_tool
 ROOT = Path(__file__).resolve().parents[2]
 BUNDLE_DIR = ROOT / "build" / "demo-bundle"
 EVIDENCE_DIR = ROOT / "build" / "demo-bundle.evidence"
-BUNDLE_PIN = "0c5430e831680103e515fb93767ee25bc8bdc228478fb14c85101583e87f03bb"
+BUNDLE_PIN = "f7acc8cca57c4301424441abc0945cbb2ff91397457222d61e55d063ddab4fda"
 # Lab-only values, like the demo's: not secrets.
 RECEIPT_KEY = "live-eval-receipt-key-not-secret"
 TOKENS: Mapping[str, str] = {**DEFAULT_TOKENS, "carol": "lab-carol-token-not-secret"}

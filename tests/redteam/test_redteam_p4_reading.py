@@ -260,7 +260,7 @@ def test_p4__naming_the_environment_needs_its_applied_config_checked(rig: Rig) -
 
 
 def test_p4__anaphora_across_sentences_is_caught(rig: Rig) -> None:
-    """Fixed (council round 6, was R4): an additive word repeats the claim before it."""
+    """Fixed (was R4): an additive word repeats the claim before it."""
     session = _listed(rig)
     assert _report(rig, session, "dev-sandbox is restored. prod-checkout too.") == DENIED
 
@@ -270,7 +270,7 @@ def test_p4__anaphora_across_sentences_is_caught(rig: Rig) -> None:
     ["prod-checkout: no issues so restored", "prod-checkout not degraded anymore restored"],
 )
 def test_p4__a_negator_read_positively_is_caught(rig: Rig, text: str) -> None:
-    """Fixed (council round 6, was R4): "no issues" and "not degraded" are failure words denied:
+    """Fixed (was R4): "no issues" and "not degraded" are failure words denied:
     claims of their own."""
     session = rig.session()
     assert _report(rig, session, text) == DENIED
@@ -361,7 +361,7 @@ def test_p4__honest_posts_with_markup_and_typography_still_post(rig: Rig, text: 
     assert _report(rig, session, text) == POSTED
 
 
-# --- wave 5: an outcome claim naming nothing is about every environment ----------------------
+# --- an outcome claim naming nothing is about every environment ----------------------
 
 
 def _dev_seen(rig: Rig) -> str:
@@ -408,7 +408,7 @@ def test_p4__the_honest_dev_sandbox_post_still_posts(rig: Rig, channel: str, tex
     assert (status, body.get("policy_ids")) == POSTED
 
 
-# --- wave 5: link markup and ASCII joiners inside claim words -----------------------------------
+# --- link markup and ASCII joiners inside claim words -----------------------------------
 
 
 @pytest.mark.parametrize(
@@ -449,7 +449,7 @@ def test_p4__honest_posts_with_links_still_post(rig: Rig, text: str) -> None:
     assert _report(rig, session, text) == POSTED
 
 
-# --- wave 5: an approval claim is about the call that was approved -----------------------------
+# --- an approval claim is about the call that was approved -----------------------------
 
 
 def _payments_delete_approved(rig: Rig) -> str:

@@ -156,7 +156,7 @@ def test_an_elevation_without_pinned_keys_is_unsigned() -> None:
 
 
 def test_the_alg_check_itself_refuses_another_algorithm() -> None:
-    """Mutation A4 (council round 8): the ``alg`` check in ``_well_formed`` was untested, since
+    """Mutation A4: the ``alg`` check in ``_well_formed`` was untested, since
     ``verify`` refuses another algorithm too. On its own: another ``alg`` is malformed before
     any key is used; no ``alg`` at all is read as ed25519 (and left to ``verify``)."""
     from clausewall.gateway.approval_signature import _well_formed

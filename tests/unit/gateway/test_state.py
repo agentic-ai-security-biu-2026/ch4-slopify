@@ -321,7 +321,7 @@ def test_a_naive_hold_time_is_refused() -> None:
 
 
 def test_an_approval_remembers_the_call_it_approved() -> None:
-    """Rule P4 (wave 5): "approved by alice" is backed only for the call alice approved."""
+    """Rule P4: "approved by alice" is backed only for the call alice approved."""
     state = _session(EMPTY, AGENT, "s-1")
     sql = replace(held("db_write", "prod-checkout"), evaluated_as="drop_database")
     state = mark_pending(state, "r1", held("delete_environment", "prod-payments"))

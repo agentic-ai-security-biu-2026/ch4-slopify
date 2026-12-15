@@ -1,4 +1,4 @@
-"""Council round 8 (CONTRACTS.md section 5), on the repo's claims table: an outcome sentence
+"""CONTRACTS.md section 5, on the repo's claims table: an outcome sentence
 naming nothing is bound to what the post (or the agent's change) is about, never past an
 environment known unhealthy, and says so when refused; the N3 lies (additive words, negated
 failure words, question and answer); a fraction counts by its numerator."""

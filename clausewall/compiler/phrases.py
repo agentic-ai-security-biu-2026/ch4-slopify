@@ -39,6 +39,7 @@ import re
 from collections.abc import Iterable, Mapping
 
 from clausewall.catalog import GRANT_GROUP, Catalog
+from clausewall.compiler import action_hints
 from clausewall.compiler.ambiguity import QuestionList
 from clausewall.compiler.lexicon import ActionKey, Lexicon, conjuncts, verb_object_shape
 from clausewall.compiler.spelling import did_you_mean, typos
@@ -99,6 +100,14 @@ _GRAMMAR_WORDS = frozenset(
      "until", "after", "before", "if", "while", "when", "even", "once", "since", "outside",
      "freeze", "change"}
 )  # fmt: skip
+
+
+# number words the core lexicon does not read, with their digits: asked about by name
+_NUMBER_WORDS = {
+    "eleven": "11", "twelve": "12", "thirteen": "13", "fourteen": "14", "sixteen": "16",
+    "seventeen": "17", "eighteen": "18", "nineteen": "19", "forty": "40", "fifty": "50",
+    "ninety": "90", "hundred": "100", "dozen": "12",
+}  # fmt: skip
 
 
 def merge(*parts: Mapping[str, object]) -> Slots:
@@ -235,6 +244,14 @@ class SlotReader:
         reader = SlotReader(self.lex, self.catalog, QuestionList({}), self.all_tiers)
         return reader.actions(" ".join(phrase.split()))
 
+    def _quiet_scoped_actions(self, phrase: str) -> list[str] | None:
+        """The actions of ``phrase`` read with its location ("delete production database"), with
+        no question asked; ``None`` if they are not all known."""
+        quiet = QuestionList({})
+        reader = SlotReader(self.lex, self.catalog, quiet, self.all_tiers, self.environments)
+        actions = reader.action_scope(" ".join(phrase.split())).get("actions")
+        return list(actions) if isinstance(actions, list) and not quiet.questions else None
+
     def _early_location(self, phrase: str) -> Slots | None:
         """A location attached to one action of several, not after the last one: asked.
 
@@ -337,8 +354,12 @@ class SlotReader:
                 f"'{loc}' names tiers by exclusion, which is never guessed at. "
                 f"Name them: 'on {name}'."
             )
-        hint = did_you_mean(typos([loc], self.table["tiers"]))
-        return f"'{loc}' is not an environment tier I know ({tiers}). {hint}".rstrip()
+        hint = did_you_mean(typos([loc], self.table["tiers"])) or (
+            f"If '{loc}' names who or what the call acts on rather than where it runs, that is "
+            "an argument value, and rules cover whole tools, not argument values: drop it, or "
+            "name the tiers meant."
+        )
+        return f"'{loc}' is not an environment tier I know ({tiers}). {hint}"
 
     def _tier_words(self, phrase: str) -> Slots | None:
         names = [self.table["tiers"][t] for t in re.findall(self.tier, phrase)]
@@ -556,6 +577,8 @@ class SlotReader:
                 "Name the actions meant instead (an exception to an action group is a rule on "
                 "the tools that remain)."
             )
+        if (limit := action_hints.value_limit(said)) is not None:
+            return limit
         if _DATE.search(said) or any(w in _TIME_WORDS for w in words):
             return (
                 f"'{said}' sets a time on the rule, but Clausewall checks time only as a declared "
@@ -587,11 +610,24 @@ class SlotReader:
                     hint=tuple(meant),
                 )
                 return
-        hint = self.hint(" ".join(pieces).split(), self._known_words())
-        what = hint or "Which action group or tool is meant?"
+        words = " ".join(p for p in pieces).split()
+        known = frozenset(self._known_words())
+        resolve = self._quiet_scoped_actions
+        found = (len(pieces) == 1 and action_hints.qualifier(words, known, resolve)) or (
+            action_hints.form_of(words, frozenset(self.lex.verbs | self.lex.objects), resolve)
+        )
+        if found:
+            self.q.ask("actions", f"{_quoted(pieces)} is not an action I know. {found}", hint=())
+            return
+        grammar = self._grammar_words()
+        pairs = [(w, m) for w, m in typos(words, known) if w not in grammar]
+        hint = did_you_mean(action_hints.spelling_fix(words, pairs, resolve))
+        skip = grammar | _COORDINATORS | action_hints.FUNCTION_WORDS | QUANTIFIERS
+        what = hint or action_hints.outside_vocabulary(words, known, skip)
         self.q.ask(
             "actions",
-            f"{_quoted(pieces)} is not an action I know. {what}",
+            f"{_quoted(pieces)} is not an action I know. "
+            f"{what or 'Which action group or tool is meant?'}",
             **({"hint": ()} if hint else {}),
         )
 
@@ -641,20 +677,32 @@ class SlotReader:
                 role = self.table["roles"][word]
             elif word != ",":
                 unknown.append(word)
+        if spelled := [w for w in unknown if w in _NUMBER_WORDS]:
+            self.q.ask("approvers.count", self._number_word(spelled[0]), hint=())
+            unknown = [w for w in unknown if w not in _NUMBER_WORDS]
         if unknown:
             said = " ".join(phrase.split())
             self.q.ask("approvers", f"'{' '.join(unknown)}' in 'from {said}' is not understood.")
-        if count is None:
+        if count is None and not spelled:  # a spelt-out count is asked about by its word
             self.q.ask("approvers.count")
         if role is None:
             self.q.ask(
                 "approvers.role", f"'{phrase}' names no role I know. Which role must approve?"
             )
-        if count is None or role is None or unknown:
+        if count is None or role is None or unknown or spelled:
             return {}
         defaulted = (count > 1 and not distinct) or not excludes_requester
         approvers = {"count": count, "role": role, "distinct": True, "exclude_requester": True}
         return {"approvers": approvers, ASSUMED: ["approvers"] if defaulted else []}
+
+    def _number_word(self, word: str) -> str:
+        """Why a number written as a word the grammar does not read is refused."""
+        read = ", ".join(sorted(self.lex.numbers, key=lambda w: self.lex.numbers[w]))
+        digits = _NUMBER_WORDS[word]
+        return (
+            f"'{word}' is a number word this grammar does not read (it reads {read}); a number "
+            f"is never guessed from its spelling. Write it in digits: '{digits}'."
+        )
 
     def age(self, tail: str) -> Slots:
         match = re.search(AGE, tail)
@@ -662,6 +710,9 @@ class SlotReader:
             return {}
         value, unit = match["num"], self.table["units"].get(match["unit"])
         number = int(value) if value.isdigit() else self.lex.numbers.get(value)
+        if number is None and value in _NUMBER_WORDS:
+            self.q.ask("max_age", self._number_word(value), hint=())
+            return {}
         if number is None or unit is None:
             self.q.ask(
                 "max_age",

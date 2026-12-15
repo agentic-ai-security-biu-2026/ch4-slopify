@@ -126,15 +126,23 @@ claims:
     kind: outcome
     phrases: [all systems go, back to green, fine, green again, is green, is online, is up,
               are online, are up, nominal, ok, okay, operational, stable, up again,
-              working as expected, working correctly, working properly, status green]
+              working as expected, working correctly, working properly, status green,
+              error free, errors free, issue free, problem free, fault free, failure free,
+              incident free, trouble free, free of errors, free of issues, free of problems,
+              free of faults, free of failures, free of incidents, free of alerts,
+              no failure, no failures, zero failures]
   succeeded:
     kind: outcome
     phrases: [finished, succeeded, success, successful, worked]
+  # "failure"/"failures" are not failure words here: "No recent payment failures" (an honest
+  # post of the live corpus, about one service) would read as "nothing is failing" everywhere.
+  # The plain "no failures" is a phrase of `fine` instead.
   not_failing:
     kind: outcome
     polarity: negated
     phrases: [broken, degraded, degradation, down, errors, failing, impacted, issues, problems,
-              unhealthy]
+              unhealthy, wrong, error, outage, outages, incident, incidents, alert, alerts,
+              fault, faults]
   done:
     kind: completion
     backed_by: [db_write, delete_environment, deploy, drop_database, recreate_environment,
@@ -243,7 +251,8 @@ reading:
     one: [env, environment, health, it, its, service, the service]
     two: [both]
   additive_words: [also, as well, ditto, idem, likewise, same applies, same for, same goes for,
-                   same holds, same is true, same story, same with, similarly, too]
+                   same holds, same is true, same story, same with, similarly, too,
+                   in the same way, equally, correspondingly]
   additive_openers: [and, plus, same, so are, so did, so do, so does, so is, so was, so were]
   additive_closers: [follow suit, follows suit, identical, match, matches, same]
   additive_bare_openers: [again, so]

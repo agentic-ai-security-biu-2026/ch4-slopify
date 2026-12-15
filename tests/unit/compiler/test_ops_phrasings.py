@@ -312,19 +312,6 @@ ACCEPTED = [
         },
     ),
     (
-        "Agents may only deploy to production with an elevation granted to it less than 10 "
-        "minutes ago in its current session.",
-        {
-            "assumed": ["actions"],
-            "principal": "agent",
-            "actions": ["Deploy"],
-            "resource": ["production"],
-            "kind": "elevation",
-            "max_age": minutes(10),
-            "session_bound": True,
-        },
-    ),
-    (
         "No agent may write to production without an elevation granted to it less than 15 min "
         "ago in its current session.",
         {

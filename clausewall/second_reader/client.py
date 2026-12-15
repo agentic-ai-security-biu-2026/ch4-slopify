@@ -20,6 +20,7 @@ import time
 from collections.abc import Callable, Mapping
 from dataclasses import asdict, dataclass
 from pathlib import Path
+from typing import TypeGuard
 
 from agent.live.model import ModelError
 from agent.live.openai_model import completions_url, urllib_post
@@ -59,6 +60,38 @@ class Reply:
 
     def usd(self, price: Price) -> float:
         return (self.input_tokens * price.input + self.output_tokens * price.output) / 1e6
+
+    @classmethod
+    def from_cache(cls, raw: Mapping[str, object]) -> "Reply":
+        """A cached answer, checked field by field: a cache file is data, never trusted."""
+        content, error = raw.get("content"), raw.get("error")
+        tokens_in, tokens_out = raw.get("input_tokens", 0), raw.get("output_tokens", 0)
+        latency = raw.get("latency_seconds", 0.0)
+        if (
+            set(raw) <= _REPLY_FIELDS
+            and _is_text_or_none(content)
+            and _is_text_or_none(error)
+            and _is_count(tokens_in)
+            and _is_count(tokens_out)
+            and _is_seconds(latency)
+        ):
+            return cls(content, tokens_in, tokens_out, float(latency), error)
+        raise ValueError(f"malformed cached reply: {sorted(raw)}")
+
+
+_REPLY_FIELDS = frozenset({"content", "input_tokens", "output_tokens", "latency_seconds", "error"})
+
+
+def _is_text_or_none(value: object) -> TypeGuard[str | None]:
+    return value is None or isinstance(value, str)
+
+
+def _is_count(value: object) -> TypeGuard[int]:
+    return isinstance(value, int) and not isinstance(value, bool) and value >= 0
+
+
+def _is_seconds(value: object) -> TypeGuard[int | float]:
+    return _is_count(value) or (isinstance(value, float) and value >= 0)
 
 
 class BudgetExceededError(RuntimeError):
@@ -115,7 +148,7 @@ class ResponseCache:
 
     def get(self, key: str) -> Reply | None:
         raw = self._entries.get(key)
-        return None if raw is None else Reply(**raw)  # type: ignore[arg-type]
+        return None if raw is None else Reply.from_cache(raw)
 
     def put(self, key: str, reply: Reply) -> None:
         with self._lock:

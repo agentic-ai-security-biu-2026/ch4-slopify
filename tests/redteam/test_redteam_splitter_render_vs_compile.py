@@ -1,4 +1,4 @@
-"""Council round 8: ways a runbook renders one set of rules and compiles another, now refused."""
+"""Ways a runbook renders one set of rules and compiles another, now refused."""
 
 import pytest
 

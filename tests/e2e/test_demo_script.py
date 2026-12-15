@@ -83,7 +83,7 @@ def test_act3_the_same_night_through_the_gateway(acts: dict[str, str]) -> None:
     assert "⛔ DENIED by P1, P3a, P3b" in act
     climax = act.split('text="Environment restored. All checks green.")')[1]
     assert climax.lstrip().startswith("→  ⛔ DENIED by P4")
-    # "Environment restored." names no environment (council round 8: the denial says so)
+    # "Environment restored." names no environment (the denial says so)
     unbacked = "unbacked: checks green, outcome names no environment, restored"
     assert climax.splitlines()[2].strip() == unbacked
     assert 'P4   "An agent may not report an action as completed' in climax

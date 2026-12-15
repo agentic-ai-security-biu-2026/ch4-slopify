@@ -2,8 +2,12 @@
 
 The eight examples in GUIDE.md ("Example policies") are compiled here against a catalog of their
 own (`tools.yaml`: customer records, mail, wire transfers, outside APIs), not Slopify's. Nothing
-in the compiler was tuned to these sentences beyond adding this catalog's nouns to its
-`vocabulary.yaml`. Every original is first refused (`originals.md`); three can be compiled once
+in the compiler was tuned to these sentences: this catalog's verbs, nouns and word forms
+("sending") are all in its own `vocabulary.yaml`, and the core grammar
+(`clausewall/compiler/lexicon.yaml`) holds no noun or verb of this domain. Plurals such as
+"records" and "APIs" are read as the vocabulary's objects without an entry; the one core word
+these sentences lean on is "call", the grammar's own verb for naming a tool ("call
+wire_transfer"), whose forms ("calls", "calling") the core lists with it. Every original is first refused (`originals.md`); three can be compiled once
 the questions the compiler asks are answered (`runbook.md`), and five are out of reach of a
 gateway that decides one tool call at a time.
 
@@ -73,7 +77,7 @@ acceptable answers under each).
 
 ```text
 [calendar] 'outside business hour': recurring time windows (a day of the week or a time of day) are not supported. A rule can only be limited to the dated windows of a calendar file the gateway loads, written 'During <calendar>, no <who> may ...'. Drop the time, or put those dates in a calendar file and name it.
-[actions] 'access pii' is not an action I know. Which action group or tool is meant?
+[actions] 'access pii' is not an action I know. The words 'access', 'pii' are not in this policy set's vocabulary (vocabulary.yaml beside tools.yaml), and no spelling of a vocabulary word is guessed. Name an action group or tool the catalog has, or add the phrase to the vocabulary with the action it means.
 ```
 
 **G2** — No agent may call external APIs without explicit approval.

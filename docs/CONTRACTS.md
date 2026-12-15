@@ -835,8 +835,11 @@ no table, or a table no policy reads, → bundle invalid. A policy set with no c
   (`~~`) inside a clause are errors.
 - `vocabulary.yaml`: this policy set's `verbs`, `objects`, `actions` (target group or tool →
   phrases) and `calendars` (calendar file name → phrases). The shared grammar words are in
-  `clausewall/compiler/lexicon.yaml`; a vocabulary holds only those four sections, so it
-  cannot change the grammar (no lemmas, determiners or exclusion phrases). Both files are
+  `clausewall/compiler/lexicon.yaml`; a vocabulary holds only those sections plus `forms`
+  (word → its other forms, e.g. `forms: {void: [voids, voided]}`), so it cannot change the
+  grammar (no lemmas, determiners or exclusion phrases). Regular plurals of its object words
+  are read without listing them. A form that is a grammar word or another word's form is an
+  error, never a guess; a near form that is not declared is refused with a "did you mean". Both files are
   pinned in the manifest's `sources`. A calendar named here is read
   from `<name>.yaml` beside it if that file exists; a rule naming one that does not is refused.
   Another policy set (e.g. `examples/guide-policies/`) is the same file set in its own

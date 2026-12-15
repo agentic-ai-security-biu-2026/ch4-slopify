@@ -1,4 +1,4 @@
-"""R1, elevations (council round 6, HIGH): an engineer's bearer token alone used to elevate the
+"""R1, elevations: an engineer's bearer token alone used to elevate the
 agent and unlock P3a's production writes. An elevation now needs the engineer's Ed25519
 signature, by the key pinned for them, over the agent's current session and the bundle, signed
 at the gateway time read in ``POST /pending {"agent"}`` (docs/CONTRACTS.md 2.4)."""

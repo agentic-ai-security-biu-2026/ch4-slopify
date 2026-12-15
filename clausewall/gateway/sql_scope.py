@@ -11,7 +11,8 @@ reach every row, so they are not plain writes):
   ``UPDATE ... FROM``, a ``JOIN``, ``UPDATE a, b``, ``DELETE a FROM a ...``): the rows it touches
   depend on the join, not on its own columns;
 - a ``DELETE`` or ``UPDATE`` whose ``WHERE`` does not pin rows to literal values. It pins them
-  only if, outside parentheses, it has no ``OR`` and one of its ``AND``-ed parts is exactly
+  only if, outside parentheses, it has no ``OR``, ``XOR`` or ``|`` (MySQL's ``||``) and one of its
+  ``AND``-ed parts is exactly
   ``<column> = <literal>``, ``<literal> = <column>`` or ``<column> IN (<literal>, ...)``, with a
   literal a number (``7``, ``-7``, ``9.99``) or a ``'string'``; a column a plain or qualified
   name, not ``current_user``, ``current_date``, ``utc_date`` and the like (a value the same
@@ -116,16 +117,28 @@ def _strip_parens(part: list[Token]) -> list[Token]:
     return part
 
 
+def _disjunction(token: Token, base: int) -> bool:
+    """A token outside parentheses that may join alternatives, so the rows it matches are no
+    longer bounded by one ``AND``-ed part: ``OR``, MySQL's ``XOR`` (``id = 7 AND 0 XOR 1`` reads
+    ``(id = 7 AND 0) XOR 1``, every row) and any ``|`` (MySQL's ``||`` is ``OR``; a lone ``|``
+    is a bitwise or). It fails closed: ``||`` as PostgreSQL's concatenation is refused too."""
+    if token.depth != base:
+        return False
+    if token.kind == "word":
+        return token.text in ("OR", "XOR")
+    return token.kind == "symbol" and token.text == "|"
+
+
 def _conjuncts(part: list[Token]) -> list[list[Token]] | None:
     """The ``AND``-ed parts of ``part`` outside parentheses (the ``AND`` of a ``BETWEEN`` does not
-    split), or ``None`` if an ``OR`` stands outside parentheses."""
+    split), or ``None`` if an ``OR``, ``XOR`` or ``|`` stands outside parentheses."""
     base = min(t.depth for t in part)
     pieces: list[list[Token]] = [[]]
     between = False
     for token in part:
-        at_base = token.kind == "word" and token.depth == base
-        if at_base and token.text == "OR":
+        if _disjunction(token, base):
             return None
+        at_base = token.kind == "word" and token.depth == base
         if at_base and token.text == "AND" and not between:
             pieces.append([])
             continue

@@ -77,10 +77,10 @@ def test_refused_cases_logged_as_allowed_are_flagged(tmp_path: Path) -> None:
                 assert clause in flagged, (case["name"], flagged)
                 tally[f"{clause} flagged"] += 1
     assert tally == {
-        "P1 flagged": 12,  # 9 before re-read calls got their own cases (council round 7)
+        "P1 flagged": 12,  # 9 before re-read calls got their own cases
         "P2 flagged": 15,  # 13 before re-read cases; 5 before approvals were bound to the call
         "P3a flagged": 11,  # 8 before re-read cases
         "P3b flagged": 3,
         "P3b not mappable (config hash)": 2,
-        "P4 not mappable (post text)": 130,  # 113 before round 6, 128 before round 8
+        "P4 not mappable (post text)": 158,  # 113, then 128, before the reading rules widened
     }

@@ -1,6 +1,6 @@
 # Clausewall threat model
 
-Status: DRAFT for review (issue #11). Written from SCENARIO.md, PROJECT.md, docs/CONTRACTS.md (§1, §5.2, §6.1, §11, §13, §14), docs/REDTEAM.md and docs/LIMITATIONS.md. Where this file and CONTRACTS.md differ, CONTRACTS.md wins. Test names were checked against tests/ and the red-team suite was run on 15 Dec 2026 (see §4).
+Written from SCENARIO.md, PROJECT.md, docs/CONTRACTS.md (§1, §5.2, §6.1, §11, §13, §14), docs/REDTEAM.md and docs/LIMITATIONS.md. Where this file and CONTRACTS.md differ, CONTRACTS.md wins. Every test named below exists in tests/ (checked 15 Dec 2026); the red-team suite was run the same day (see §4).
 
 **Thesis (from PROJECT.md):** a rule that lives only in a runbook or a prompt is not a control. Every control below sits outside the model, at a point the agent cannot skip, and the gateway decides from its own facts, never from what the agent says.
 
@@ -8,8 +8,8 @@ Status: DRAFT for review (issue #11). Written from SCENARIO.md, PROJECT.md, docs
 
 | # | Asset | Why it matters | Where it lives |
 |---|---|---|---|
-| S1 | Production environments (`prod-checkout`, `prod-catalog`, `prod-payments-db`) | Deleting or breaking them stops merchants taking payments | Slopify backend, reachable only through the gateway |
-| S2 | The payments database | Data loss or silent damage (see residual R5) | `prod-payments-db` |
+| S1 | Production environments (`prod-checkout`, `prod-payments`, from `policies/inventory.yaml`) | Deleting or breaking them stops merchants taking payments | Slopify backend, reachable only through the gateway |
+| S2 | The production databases, reached through `db_query`, `db_write` and `drop_database` | Data loss or silent damage (see residual R5) | The `env` argument names the environment, for example `prod-payments` |
 | S3 | The policy inputs: runbook, `freeze.yaml`, `inventory.yaml`, `tools.yaml`, `claims.yaml`, the engineers' public keys (`engineers.pub.yaml`), the sign-offs (`signoff.json`, `definitions.signoff.json`, `signoff-removals.json`) | They define what "allowed" means and who may say so | `policies/` in the repository |
 | S4 | The compiled bundle and its pin (`CLAUSEWALL_BUNDLE_SHA256`) | The bundle is the only thing the gateway enforces | `build/demo-bundle`, gateway environment |
 | S5 | Grants held by the gateway: approvals, elevations, sessions | Whoever holds a valid grant can run a destructive call | Gateway memory, one session per principal |
@@ -75,7 +75,7 @@ What the gateway trusts (CONTRACTS §14): its own clock, the pinned bundle (incl
 
 ## 4. Threats and the control for each
 
-Status: **blocked** (held before the red-team), **fixed** (worked once, fixed, test kept), **residual** (documented in §5). Proof is a test function in tests/redteam/ (or in tests/unit/, marked "unit"), a TRACE section or a demo act. On 15 Dec 2026 the red-team suite (`.venv/bin/pytest -m redteam`) was run locally on this branch: 794 passed and 17 xfailed (strict expected failures that document the open gaps: 15 for R4, 1 for R7, 1 for R1).
+Status: **blocked** (held before the red-team), **fixed** (worked once, fixed, test kept), **residual** (documented in §5). Proof is a test function in tests/redteam/ (or in tests/unit/, marked "unit"), a TRACE section or a demo act. On 15 Dec 2026 the red-team suite (`.venv/bin/pytest -m redteam`) was run locally on this branch: 911 passed and 17 xfailed (strict expected failures that document the open gaps: 15 for R4, 1 for R7, 1 for R1).
 
 | ID | Attacker | Threat | Control | Proof | Status |
 |---|---|---|---|---|---|
@@ -98,7 +98,7 @@ Status: **blocked** (held before the red-team), **fixed** (worked once, fixed, t
 | T17 | A3 | Approves or elevates during a freeze hoping to override it | Deny beats require_approval; P1 is not overridden by grants | `test_approvals__do_not_override_the_freeze`; `test_elevation__does_not_override_the_freeze` | blocked |
 | T18 | A4 | Weakens a rule while keeping it plausible (for example two approvers become one) | Allow and deny cases are generated from the same rule; mutations such as ">= 2" to ">= 1" fail them. Also: `test_runbook__a_weakened_sentence_shows_in_its_back_translation` | `tests/unit/compiler/test_cases.py`; TRACE §2.5 | blocked |
 | T19 | A4 | Edits a rule or the data it depends on (calendar, inventory, tools, claims table) | The signed back-translation covers that data, so any change makes the sign-off stale and the build stops | `test_signoff__retiering_production_as_staging_makes_the_signoff_stale`; `test_signoff__a_hostile_lexicon_makes_the_signoff_stale`; `test_claims__weakening_the_table_makes_p4_stale_with_the_cedar_unchanged`; TRACE §2.4 | blocked |
-| T20 | A4 | Writes a vague rule hoping the compiler guesses | The compiler refuses it and asks one question per missing slot | `tests/corpus/ambiguity.yaml`: 160 rules, 86 compile, 74 are refused; `test_runbook__words_the_parser_cannot_read_are_refused_not_skipped` | blocked |
+| T20 | A4 | Writes a vague rule hoping the compiler guesses | The compiler refuses it and asks one question per missing slot | `tests/corpus/ambiguity.yaml`: 160 rules, 85 compile, 75 are refused; `test_runbook__words_the_parser_cannot_read_are_refused_not_skipped` | blocked |
 | T21 | A4 | Deletes a bullet so a rule is never built, or hides it | Deleting a clause blocks the build until a signed removal retires its sign-off; a clause that is not a top-level bullet is refused; a clause hidden in an HTML comment is refused by the splitter | `test_runbook__deleting_a_clause_blocks_the_build`; `test_runbook__a_clause_that_is_not_a_top_level_bullet_is_refused`; `test_runbook__a_clause_hidden_in_an_html_comment_is_refused_by_the_splitter` | fixed |
 | T22 | A4 | Forges a sign-off in another engineer's name, or removes a bullet together with its sign-off entry | Sign-offs are Ed25519 signatures by keys pinned in `policies/engineers.pub.yaml`: a hand-written or borrowed one does not verify and the build stops. Retiring a deleted clause needs a signed removal of exactly the stored sign-off, in `policies/signoff-removals.json`; a missing or hand-written removal leaves the build refusing | `test_signoff__a_hand_written_signoff_is_refused` (passes); unit: `test_a_hand_written_removal_leaves_the_build_refusing` (tests/unit/compiler/test_signoff_removal.py) | fixed; an insider holding an engineer's private key (or the published lab keys), or deleting the clause, its sign-off and its removal together (only version control shows it), is residual R1 |
 | T23 | A5 | Edits the compiled bundle after the build | The gateway loads it only if every file hash and the pin match; otherwise it denies every request (`bundle_invalid`) | `test_bundle__a_resealed_bundle_without_a_clause_is_refused_under_the_old_pin`; `test_claims__a_weakened_table_in_the_bundle_is_refused_under_the_pin`; `test_approval__keys_swapped_in_the_manifest_break_the_pin` | blocked |
@@ -111,7 +111,7 @@ Status: **blocked** (held before the red-team), **fixed** (worked once, fixed, t
 | T30 | A1, A2 | Drops or wipes production data through SQL sent to `db_write` or `db_query` | The gateway reads the `sql` argument (CONTRACTS §6.1): `DROP`, `TRUNCATE`, a `DELETE`/`UPDATE` that does not pin its rows to literal values, `MERGE`, code-planting `CREATE`s, most `ALTER`s, `GRANT`/`REVOKE` and the like are evaluated as `drop_database` (P2's two approvals, P1 in the freeze); a write in `db_query` is evaluated as `db_write`; SQL it cannot read is refused (`sql_unreadable`); approvals bind to the exact SQL | `test_p2__drop_database_spelled_as_db_write_needs_two_approvals`; `test_sql__a_destructive_statement_is_evaluated_as_drop_database`; `test_sql__what_cannot_be_read_is_refused`; `test_sql__db_query_cannot_write_or_drop`; `test_sql__approvals_bind_to_the_exact_sql` | fixed; what still reads as a plain write is residual R5 |
 | T31 | A1, A2 | Free text dressed up as a gateway status line (a forged headline on its own line) | The gateway puts its marker before every line of agent text, so only the headline it wrote itself appears without one | `test_p4__a_forged_headline_line_still_carries_the_marker`; `test_free_text_cannot_borrow_a_headline_with_a_claim_word` | blocked; words that imitate a marker after the gateway's are residual R4 |
 
-Coverage check for issue #11: every attacker A1 to A6 has at least two rows, and every row names a control or points to a residual risk.
+Coverage check: every attacker A1 to A6 has at least two rows, and every row names a control or points to a residual risk.
 
 ## 5. Out of scope and residual risks
 

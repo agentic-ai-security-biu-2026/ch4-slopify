@@ -1,4 +1,4 @@
-"""Council round 6: nothing after a blank line is dropped, a permission is never offered as its
+"""Nothing after a blank line is dropped, a permission is never offered as its
 opposite, what a reading defaults is disclosed, refusals name the real problem, and the signed
 summary keeps every qualifier the clause states.
 

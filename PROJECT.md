@@ -48,7 +48,7 @@ differ, CONTRACTS.md wins.
    as UTC instants, so the gateway never reads it. `tools.yaml` and, with a claims rule,
    `claims.yaml` are copied into the bundle and covered by its manifest.
 7. **Gate.** Allow/deny cases generated from the same IR (boundaries, neighbouring tools and tiers,
-   pairs of rules; 399 for the runbook) must all pass against the staged bundle. They run on the
+   pairs of rules; 483 for the runbook) must all pass against the staged bundle. They run on the
    gateway's own decision code (`compiler/case_runner.py` imports its engine, claim reader and
    approval counting, on purpose), so a case tests the code that will enforce the rule. Only then
    is the bundle written and sealed; `bundle_sha256` is the pin the gateway is started with.

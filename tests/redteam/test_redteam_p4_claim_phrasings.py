@@ -1,4 +1,4 @@
-"""Council round 6 (2026-12-14): false success reports the reading rules let through, and the
+"""False success reports the reading rules let through, and the
 honest live posts they refused. The night's state: prod-checkout is degraded, every other
 environment is healthy, and nothing has been changed yet."""
 
