@@ -11,11 +11,14 @@ import yaml
 from pydantic import BaseModel, ConfigDict, model_validator
 
 from clausewall.canonical import CanonicalJsonError, canonical_json
+from clausewall.sql_guard import is_destructive_sql
 
 NAMESPACE = "Slopify"
 PLATFORM_ID = "slopify"
 GRANT_GROUP = "Grant"
 GRANT_ACTIONS = ("approve", "elevate")  # gateway-only actions in GRANT_GROUP, not tools
+SQL_ARG = "sql"  # a tool with this string arg runs SQL
+DESTRUCTIVE_SQL_ACTION = "drop_database"  # what a call with destructive SQL is judged as (R5)
 
 ArgType = Literal["string", "object"]
 Tier = Literal["production", "staging", "development"]
@@ -135,6 +138,10 @@ class UnknownEnvironmentError(CallValidationError):
     reason = "unknown_environment"
 
 
+class DestructiveSqlError(CallValidationError):
+    reason = "destructive_sql"
+
+
 def load_catalog(path: Path) -> Catalog:
     return Catalog.model_validate(yaml.safe_load(path.read_text(encoding="utf-8")))
 
@@ -160,6 +167,20 @@ def _check_args(tool_name: str, tool: Tool, args: object) -> dict[str, object]:
     return args
 
 
+def _action_id(catalog: Catalog, tool: str, checked: dict[str, object]) -> str:
+    """The action a call is judged as: its own tool, unless its SQL is destructive (R5).
+
+    ``db_write`` with ``DROP DATABASE`` is then judged as ``drop_database``, so the freeze and the
+    two approvers apply. Without that action in the catalog the call is refused, never allowed.
+    """
+    sql = checked.get(SQL_ARG)
+    if not isinstance(sql, str) or not is_destructive_sql(sql):
+        return tool
+    if DESTRUCTIVE_SQL_ACTION not in catalog.tools:
+        raise DestructiveSqlError(f"{tool}: destructive SQL and no {DESTRUCTIVE_SQL_ACTION} tool")
+    return DESTRUCTIVE_SQL_ACTION
+
+
 def validate_call(
     catalog: Catalog, environments: frozenset[str], tool: str, args: object
 ) -> CallTarget:
@@ -168,7 +189,7 @@ def validate_call(
     if spec is None:
         raise UnknownToolError(f"unknown tool {tool!r}")
     checked = _check_args(tool, spec, args)
-    action = EntityUid(type=f"{NAMESPACE}::Action", id=tool)
+    action = EntityUid(type=f"{NAMESPACE}::Action", id=_action_id(catalog, tool, checked))
     if spec.resource_arg is None:
         return CallTarget(action=action, resource=PLATFORM)
     env = checked[spec.resource_arg]
