@@ -1,5 +1,7 @@
 # Clausewall
 
+[![CI](https://github.com/db1347/ch4-slopify/actions/workflows/ci.yml/badge.svg)](https://github.com/db1347/ch4-slopify/actions/workflows/ci.yml)
+
 **Team Slopify · Agentic AI Security Hackathon IL 2026 · Challenge#4 — Policy Compiler**
 
 Clausewall compiles an operations runbook written in plain English into Cedar policies, and
