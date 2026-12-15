@@ -61,12 +61,17 @@ def test_the_live_view_is_opt_in_read_only_and_off_the_agents_network() -> None:
     assert view["profiles"] == ["view"]
     assert view["ports"] == ["127.0.0.1:8300:8300"]
     assert sorted(view["networks"]) == ["backend", "view"]
-    # Both mounts read only: the audit log, and the signed bundle its sentences are checked against.
+    # All mounts read only: the audit log, what the witness signed (its key is mounted elsewhere, in
+    # the witness alone), and the signed bundle the sentences are checked against.
     assert view["volumes"] == [
         "audit:/var/lib/clausewall/audit:ro",
+        "witness:/var/lib/clausewall/witness:ro",
         "./build/demo-bundle:/bundle:ro,z",
     ]
-    assert "environment" not in view  # no key, no token
+    assert "environment" not in view  # no secret key, no token
+    command = view["command"]
+    assert command[command.index("--witness-key") + 1].startswith("${CLAUSEWALL_WITNESS_PUBKEY:?")
+    assert not any("KEY_FILE" in part or ".pem" in part for part in [*command, *view["volumes"]])
     assert "--slopify" in view["command"] and "http://slopify:8200" in view["command"]
 
 

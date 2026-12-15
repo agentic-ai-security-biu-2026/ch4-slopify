@@ -23,7 +23,7 @@ name: clausewall
 
 x-hardened: &hardened
   image: localhost/clausewall:dev
-  build: .
+  pull_policy: never  # `slopify` builds it, once: several builds of one tag at a time can collide
   read_only: true
   cap_drop: [ALL]
   security_opt: ["no-new-privileges:true"]
@@ -46,11 +46,13 @@ networks:
 volumes:
   audit: {}
   anchors: {}  # the audit log's signed checkpoints, apart from the log (residual R7)
-  witness: {}  # what the witness signed; the gateway never mounts it
+  witness: {}  # what the witness signed; the gateway never mounts it, the live view reads it
 
 services:
   slopify:
     <<: *hardened
+    pull_policy: missing
+    build: .
     command: ["python", "-m", "slopify"]
     environment:
       SLOPIFY_HOST: 0.0.0.0
@@ -205,8 +207,9 @@ services:
       - ./policies:/work/policies:ro,z
     network_mode: none
 
-  # Opt-in live view for the projector (demo/run-the-night.sh --view): GET-only, holds no key or
-  # token, reads the audit log through a read-only mount and only Slopify's /state on the backend.
+  # Opt-in live view for the projector (demo/run-the-night.sh --view): GET-only, holds no secret
+  # key or token, reads the audit log and what the witness signed through read-only mounts (checked
+  # with the witness's public key) and only Slopify's /state on the backend.
   # Not on the agents network; published on the host's loopback only.
   liveview:
     <<: *hardened
@@ -225,10 +228,15 @@ services:
       - "8300"
       - --bundle
       - /bundle
+      - --witness
+      - /var/lib/clausewall/witness/checkpoints.jsonl
+      - --witness-key
+      - ${CLAUSEWALL_WITNESS_PUBKEY:?set CLAUSEWALL_WITNESS_PUBKEY in .env}
     depends_on:
       slopify: {condition: service_healthy}
     volumes:
       - audit:/var/lib/clausewall/audit:ro
+      - witness:/var/lib/clausewall/witness:ro  # signed statements only; its key is not there
       # The signed bundle, read only: a rule's sentence is shown only if it matches the bundle.
       - ./build/demo-bundle:/bundle:ro,z
     networks: [backend, view]
