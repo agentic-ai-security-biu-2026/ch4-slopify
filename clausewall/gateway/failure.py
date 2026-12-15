@@ -2,7 +2,7 @@
 
 A preflight that raises is a failed preflight, a backend call that raises is
 ``backend_unreachable``, an unreadable ``entities.json`` means no tiers: all fail closed, and
-none of them may vanish without a trace (council round 8). ``report`` writes one line to stderr
+none of them may vanish without a trace. ``report`` writes one line to stderr
 naming where it happened, the exception class and a short message; ``kind`` is what an audit
 line may carry (the class only: a message can hold anything, a class name cannot).
 """

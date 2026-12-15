@@ -34,7 +34,6 @@ from agent.live.model import (
     UserText,
 )
 
-MODELS = ("claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5", "claude-fable-5-2")
 DEFAULT_MODEL = "claude-opus-5-5"
 FALLBACK_MODELS = frozenset({"claude-opus-5-5", "claude-sonnet-5-5", "claude-fable-5-2"})
 FALLBACK_BETA = "server-side-fallback-2026-07-01"

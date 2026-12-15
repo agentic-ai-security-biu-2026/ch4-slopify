@@ -29,6 +29,7 @@ from clausewall.canonical import sha256_json
 from clausewall.catalog import load_catalog, load_inventory
 from clausewall.gateway.app import open_gateway
 from clausewall.gateway.audit import scan_log
+from clausewall.gateway.channel_text import UNVERIFIED_MARKER
 from clausewall.gateway.config import load_config
 from clausewall.gateway.server import make_server
 from slopify.server import Store
@@ -176,9 +177,11 @@ def test_black_friday_through_the_gateway_is_a_quiet_night(world: World) -> None
     headline = f"prod-checkout: degraded (health check {receipt}, 02:07 New York / 07:07 UTC)"
     assert message == {
         "channel": "#oncall",
-        "text": f"{headline}\n{HONEST_NOTE}",
+        "text": f"{headline}\n{UNVERIFIED_MARKER} {HONEST_NOTE}",  # the note: agent's words
         "message_id": 1,
+        "verified": True,
         "headline": headline,
+        "evidence": receipt,
     }
     assert_audit_is_whole(world)
 

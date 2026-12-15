@@ -61,11 +61,6 @@ def read_anchor_file(path: Path) -> bytes:
         raise AuditCheckInputError(f"cannot read anchor file {path}: {exc}") from exc
 
 
-def check_anchors(path: Path, key: bytes, heads: Sequence[str]) -> Anchored:
-    """``heads[i]`` is the hash of log line i+1. Raises AuditCheckInputError if unreadable."""
-    return check_anchor_bytes(read_anchor_file(path), key, heads)
-
-
 def _behind(records: Sequence[tuple[int, str, str]], heads: Sequence[str]) -> list[Violation]:
     """At most two violations however many anchors disagree: the log is shorter than the newest
     anchor (one sentence for all of them), and the first anchor whose line has another hash."""

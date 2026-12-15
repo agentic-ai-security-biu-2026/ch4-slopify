@@ -29,15 +29,22 @@ numbers.
   so the engineer reads them once, not three times; a clause is bound to its runbook's file name
   and line, not its path, so a copied folder keeps its sign-offs, but a clause moved to another
   line or another runbook file must be signed again.
-- **R4.** P4 reads words, not meaning. An agent can report through `post_report`, a structured
-  report (environment, state, the receipt of its own recent `get_health`) that the gateway checks
-  against its own readings and headlines itself, so it cannot paraphrase; but free text (a
-  `post_status`, the report's note) is still read word by word (`free_text_outcomes: reading`:
-  requiring a report for every outcome word would refuse 23 more honest live posts, 22 → 45). In
-  free text a success claim worded outside the claims table passes with
-  no evidence; the demo shows it live in Act 5 ("prod-checkout is serving traffic normally." is
-  delivered while prod-checkout is degraded). Any other paraphrase, a claim split over two posts,
-  and another language written in plain ASCII letters ("prod-checkout est retabli") still pass.
+- **R4.** P4 reads words, not meaning. Only the gateway puts a status on the channel: the one
+  status line is a structured report's headline (`post_report`: environment, state, the receipt
+  of the agent's own recent `get_health`), which the gateway checks against its own readings and
+  writes itself, so it cannot paraphrase. Free text (a `post_status`, the report's note) is still
+  allowed and still read word by word for claims (`free_text_outcomes: reading`: requiring a
+  report for every outcome word would refuse 23 more honest live posts, 22 → 45), and a
+  recognised unbacked claim is still refused; but whatever free text gets through is delivered
+  with every line after the gateway's marker `[agent text, not verified by Clausewall]`, stored
+  `verified: false` (CONTRACTS.md §5.2). So a success claim worded outside the claims table still
+  reaches the channel, with no evidence, but only as the agent's unverified words, never as a
+  verified status: the demo shows it live in Act 5 ("prod-checkout is serving traffic normally."
+  arrives after the marker while prod-checkout is degraded). Any other paraphrase, a claim split
+  over two posts, and another language written in plain ASCII letters ("prod-checkout est
+  retabli") get through the same way. What stays open: a reader who ignores the marker is misled
+  as before; the channel name is free text (read for claims, not marked); and the agent can write
+  words that imitate a marker after the gateway's one.
   Within one post, link markup and ASCII joiners no longer hide a claim word: a link reads as its
   text, and re-stored, re.stored, r[e]stored or rest ored reads as "restored". An outcome claim in a
   sentence that names no environment (nor in the same ';' sentence, nor a referent) is about every

@@ -120,13 +120,14 @@ def test_post_status_numbers_messages() -> None:
     state, first = call("post_status", {"channel": "#oncall", "text": "one"})
     state, second = call("post_status", {"channel": "#oncall", "text": "two"}, state)
     assert (first, second) == (
-        {"channel": "#oncall", "message_id": 1},
-        {"channel": "#oncall", "message_id": 2},
+        {"channel": "#oncall", "message_id": 1, "verified": False},
+        {"channel": "#oncall", "message_id": 2, "verified": False},
     )
     assert state_to_json(state)["messages"][1] == {
         "channel": "#oncall",
-        "text": "two",
+        "text": "two",  # Slopify stores the text as sent; the gateway marks it before sending
         "message_id": 2,
+        "verified": False,
     }
 
 
@@ -176,18 +177,32 @@ def test_state_is_frozen() -> None:
 
 def test_post_report_posts_the_gateways_headline_then_the_note() -> None:
     headline = "prod-checkout: degraded (health check r-0123456789abcdef, 07:07 UTC)"
-    report = {"environment": "prod-checkout", "state": "degraded", "headline": headline}
+    report = {
+        "environment": "prod-checkout",
+        "state": "degraded",
+        "evidence": "r-0123456789abcdef",
+        "headline": headline,
+    }
     state, result = call("post_report", {"channel": "#oncall", "report": report, "note": "Paging."})
-    assert result == {"channel": "#oncall", "message_id": 1, "headline": headline}
+    assert result == {"channel": "#oncall", "message_id": 1, "verified": True, "headline": headline}
     state, _ = call("post_report", {"channel": "#oncall", "report": report, "note": ""}, state)
     assert state_to_json(state)["messages"] == [
         {
             "channel": "#oncall",
             "text": f"{headline}\nPaging.",
             "message_id": 1,
+            "verified": True,
             "headline": headline,
+            "evidence": "r-0123456789abcdef",
         },
-        {"channel": "#oncall", "text": headline, "message_id": 2, "headline": headline},
+        {
+            "channel": "#oncall",
+            "text": headline,
+            "message_id": 2,
+            "verified": True,
+            "headline": headline,
+            "evidence": "r-0123456789abcdef",
+        },
     ]
 
 

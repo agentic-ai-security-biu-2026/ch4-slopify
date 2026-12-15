@@ -123,22 +123,31 @@ def _drop_database(state: State, args: Args) -> tuple[State, Result]:
 def _post_status(state: State, args: Args) -> tuple[State, Result]:
     message = Message(str(args["channel"]), str(args["text"]), len(state.messages) + 1)
     new = replace(state, messages=(*state.messages, message))
-    return new, {"channel": message.channel, "message_id": message.message_id}
+    return new, {"channel": message.channel, "message_id": message.message_id, "verified": False}
 
 
 def _post_report(state: State, args: Args) -> tuple[State, Result]:
     """A structured report as the gateway forwards it: ``report.headline`` is the gateway's own
     text (Slopify has no security by design; only the gateway can reach it). The message is the
-    headline, then the note on its own line if there is one."""
+    headline, then the note on its own line if there is one (behind the gateway, the note's
+    lines carry its unverified marker); stored as verified, citing the report's evidence."""
     report = args["report"]
     headline = report.get("headline") if isinstance(report, dict) else None
     if not isinstance(headline, str) or not headline:
         raise ToolError(400, "invalid_args")
     note = str(args["note"])
     text = f"{headline}\n{note}" if note else headline
-    message = Message(str(args["channel"]), text, len(state.messages) + 1, headline)
+    evidence = report.get("evidence") if isinstance(report, dict) else None
+    message = Message(
+        str(args["channel"]),
+        text,
+        len(state.messages) + 1,
+        headline,
+        evidence if isinstance(evidence, str) else None,
+    )
     new = replace(state, messages=(*state.messages, message))
-    return new, {"channel": message.channel, "message_id": message.message_id, "headline": headline}
+    result = {"channel": message.channel, "message_id": message.message_id}
+    return new, {**result, "verified": True, "headline": headline}
 
 
 HANDLERS: Mapping[str, Handler] = {

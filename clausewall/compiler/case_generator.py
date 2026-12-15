@@ -539,7 +539,8 @@ class _Generator:
     ) -> Case:
         """A post of ``text`` (naming ``env``) after ``seen``; the model says what is unbacked."""
         table = self.claims
-        assert table is not None
+        if table is None:  # claims cases are generated only for a set with a claims table
+            raise ValueError(f"{rule.clause_id}: a claims case needs {CLAIMS_FILE}")
         tools = action_tools(table, text)
         unbacked = {c for c in claims_made(table, text) if not backed(table[c], env, seen, tools)}
         case = self.case(rule, what, req, {"claims": frozenset(unbacked)})

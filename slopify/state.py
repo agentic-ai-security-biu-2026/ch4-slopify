@@ -35,6 +35,15 @@ class Message:
     # a structured report's headline, written by the gateway from verified fields (the text then
     # starts with it); None for a plain post
     headline: str | None = None
+    # the receipt id of the health check the headline cites; None for a plain post
+    evidence: str | None = None
+
+    @property
+    def verified(self) -> bool:
+        """True only for a structured report: its first line is a headline the gateway wrote
+        from fields it checked. A plain post is never verified (behind the gateway, every line
+        of agent text starts with its unverified marker)."""
+        return self.headline is not None
 
 
 @dataclass(frozen=True)
@@ -69,7 +78,9 @@ def _message_json(message: Message) -> dict[str, object]:
         "text": message.text,
         "message_id": message.message_id,
     }
-    return plain if message.headline is None else {**plain, "headline": message.headline}
+    if message.headline is None:
+        return {**plain, "verified": False}
+    return {**plain, "verified": True, "headline": message.headline, "evidence": message.evidence}
 
 
 def state_to_json(state: State) -> dict[str, object]:

@@ -395,7 +395,9 @@ class _Parser:
 
     def _approval(self, text: str) -> Slots:
         match = re.fullmatch(r"(?P<subject>.+?) (?:require|need) approval(?P<tail>.*)", text)
-        assert match is not None  # the marker guarantees it
+        if match is None:  # the approval marker matched, so this is not expected to happen
+            self.q.ask("sentence", f"'{text}' is not read as '<who> require(s) approval ...'.")
+            return {}
         anyone: Slots = {"principal": "anyone", ASSUMED: ["principal"]}  # no one is named
         subject = self.slots.action_scope(match["subject"])
         return merge(anyone, subject, self.slots.approval_tail(match["tail"]))

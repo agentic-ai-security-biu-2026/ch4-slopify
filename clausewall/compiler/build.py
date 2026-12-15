@@ -14,7 +14,7 @@ are POSIX paths relative to ``root``; there is no build time in it.
 
 import json
 import shutil
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -219,48 +219,72 @@ def load_inputs(root: Path, runbook: Path, policies_dir: Path) -> Inputs:
     vocabulary_bytes = (policies_dir / VOCABULARY_NAME).read_bytes()
     lexicon = parse_lexicon(yaml.safe_load(core_bytes), yaml.safe_load(vocabulary_bytes) or {})
     calendars = sorted(set(lexicon.tables["calendars"].values()))
-    files = (f"{name}.yaml" for name in calendars)
-    names = (
-        TOOLS,
-        INVENTORY_NAME,
-        BASELINE_NAME,
-        *(f for f in files if (policies_dir / f).exists()),
-        *((CLAIMS,) if (policies_dir / CLAIMS).exists() else ()),
-        *((KEYS_FILE,) if (policies_dir / KEYS_FILE).exists() else ()),
-    )
-    raw = {name: (policies_dir / name).read_bytes() for name in names}
+    files = _data_files(policies_dir, calendars)
+    raw = {name: (policies_dir / name).read_bytes() for name in files}
     raw[VOCABULARY_NAME] = vocabulary_bytes
     runbook_bytes = runbook.read_bytes()
-    sources = {_relative(runbook, root): sha256_hex(runbook_bytes)}
-    sources |= {_relative(policies_dir / n, root): sha256_hex(data) for n, data in raw.items()}
-    sources[LEXICON_PATH.relative_to(_PACKAGE_ROOT).as_posix()] = sha256_hex(core_bytes)
     catalog = Catalog.model_validate(yaml.safe_load(raw[TOOLS]))
     inventory = Inventory.model_validate(yaml.safe_load(raw[INVENTORY_NAME]))
     check_lexicon(lexicon, catalog, inventory)
     claims_yaml = raw.get(CLAIMS)
-    try:
-        claims = None if claims_yaml is None else load_claim_table(claims_yaml, catalog)
-    except ClaimTableError as exc:
-        raise BuildError(str(exc)) from exc
+    claims = _claim_table(claims_yaml, catalog)  # refused before the runbook is split
     keys = _keys(raw.get(KEYS_FILE), inventory)
     return Inputs(
         clauses=split_clauses(runbook_bytes.decode("utf-8"), _relative(runbook, root)),
         catalog=catalog,
         inventory=inventory,
-        calendars={
-            c: Calendar.model_validate(yaml.safe_load(raw[f"{c}.yaml"]))
-            for c in calendars
-            if f"{c}.yaml" in raw
-        },
+        calendars=_read_calendars(raw, calendars),
         baseline=raw[BASELINE_NAME].decode("utf-8"),
         lexicon=lexicon,
         tools_yaml=raw[TOOLS],
         claims=claims,
         claims_yaml=claims_yaml,
-        sources=dict(sorted(sources.items())),
+        sources=_source_hashes(root, runbook, runbook_bytes, policies_dir, raw, core_bytes),
         keys=keys,
         definitions=_definitions_signoff(policies_dir),
     )
+
+
+def _data_files(policies_dir: Path, calendars: Sequence[str]) -> tuple[str, ...]:
+    """The set's files to read (besides the vocabulary): the required ones, then each
+    calendar, claims table and keys file that exists."""
+    optional = (*(f"{name}.yaml" for name in calendars), CLAIMS, KEYS_FILE)
+    present = (name for name in optional if (policies_dir / name).exists())
+    return (TOOLS, INVENTORY_NAME, BASELINE_NAME, *present)
+
+
+def _read_calendars(raw: Mapping[str, bytes], calendars: Sequence[str]) -> dict[str, Calendar]:
+    """Each named calendar that has a file; one without a file is refused later, by the rule."""
+    return {
+        c: Calendar.model_validate(yaml.safe_load(raw[f"{c}.yaml"]))
+        for c in calendars
+        if f"{c}.yaml" in raw
+    }
+
+
+def _claim_table(claims_yaml: bytes | None, catalog: Catalog) -> ClaimTable | None:
+    if claims_yaml is None:
+        return None
+    try:
+        return load_claim_table(claims_yaml, catalog)
+    except ClaimTableError as exc:
+        raise BuildError(str(exc)) from exc
+
+
+def _source_hashes(
+    root: Path,
+    runbook: Path,
+    runbook_bytes: bytes,
+    policies_dir: Path,
+    raw: Mapping[str, bytes],
+    core_bytes: bytes,
+) -> dict[str, str]:
+    """The sha256 of every input read, keyed by its POSIX path (relative to ``root``; the
+    packaged core lexicon's relative to the package root), sorted by path."""
+    sources = {_relative(runbook, root): sha256_hex(runbook_bytes)}
+    sources |= {_relative(policies_dir / n, root): sha256_hex(data) for n, data in raw.items()}
+    sources[LEXICON_PATH.relative_to(_PACKAGE_ROOT).as_posix()] = sha256_hex(core_bytes)
+    return dict(sorted(sources.items()))
 
 
 def _definitions_signoff(policies_dir: Path) -> Signoff | None:

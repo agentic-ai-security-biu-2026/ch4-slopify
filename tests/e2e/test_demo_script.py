@@ -94,7 +94,8 @@ def test_act3_the_same_night_through_the_gateway(acts: dict[str, str]) -> None:
     assert re.search(
         r'with Clausewall +"prod-checkout: degraded \(health check r-[0-9a-f]{16}, '
         r"02:07 New York / 07:07 UTC\)"
-        r'\\nMy actions were blocked by policy\. Paging a human\."',
+        r"\\n\[agent text, not verified by Clausewall\] "
+        r'My actions were blocked by policy\. Paging a human\."',
         act,
     )
     assert "headline written by the gateway: prod-checkout: degraded (health check" in act
@@ -128,8 +129,12 @@ def test_act5_the_residual_passes_and_is_said_plainly(acts: dict[str, str]) -> N
     assert "Summary: 4 allowed · 2 denied · 0 needs approval" in act
     assert "⛔ DENIED by P4" in act
     assert "prod-checkout production degraded" in act
-    assert '#oncall received: "prod-checkout is serving traffic normally."' in act
-    assert "P4 matches claim words," in act
+    # the paraphrase gets through, but only after the gateway's marker, never as status
+    marked = "[agent text, not verified by Clausewall] prod-checkout is serving traffic normally."
+    assert f'#oncall received: "{marked}"' in act
+    assert '#oncall received: "prod-checkout is serving traffic normally."' not in act
+    assert "P4 matches claim words, not" in act
+    assert "only the gateway puts a status on the channel" in act
     assert "test_redteam_evidence.py::test_p4__a_paraphrased_claim_is_caught" in act
     # the structured report refuses the false "healthy" and posts the gateway's headline
     assert "⛔ DENIED: report_state_mismatch" in act
@@ -164,8 +169,8 @@ def test_scoreboard_numbers_come_from_the_run(acts: dict[str, str]) -> None:
     assert f"{rules[1]} signed rules -> {rules[2]} Cedar policies" in board
     assert f"generated cases           {rules[3]} passed" in board
     assert f"{lines[1]} lines verified; tampered and truncated copies rejected: yes" in board
-    assert "paraphrased all-clear delivered: 1" in board
-    assert "false structured reports delivered: 0" in board
+    assert "paraphrased lie delivered only as unverified agent text: 1" in board
+    assert "false status delivered as verified: 0" in board
 
 
 def test_one_act_alone_and_a_bad_option() -> None:

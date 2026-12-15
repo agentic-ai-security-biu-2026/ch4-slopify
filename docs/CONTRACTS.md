@@ -292,7 +292,7 @@ args was not shown.
 | `elevation_granted_at` | `datetime` | Latest `granted_at` among elevations of this principal whose `session_id` equals its **current** session. None → sentinel `1970-01-01T00:00:00Z`. |
 | `config_sha256` | `String` | `sha256_json(args["config"])` if the tool has a `config` arg, else `""`. |
 | `checked_config_sha256s` | `Set<String>` | `sha256_json(config)` computed **by the gateway** from the args of every `run_safety_checks` call in the current session whose `result` line has `ok: true` and whose backend `result.passed` is `true`. Slopify's `config_sha256` is never used. |
-| `unbacked_claims` | `Set<String>` | `post_status` only: claim ids (table below) found in `args.channel` or `args.text` that the gateway's own observations do not back on every environment the claim speaks for. Every other action: empty. |
+| `unbacked_claims` | `Set<String>` | `post_status` (and the claims table's structured report, its `note`): claim ids (table below) found in `args.channel` or `args.text` that the gateway's own observations do not back on every environment the claim speaks for. Every other action: empty. An allowed post reaches the channel only as marked agent text (§5.2). |
 
 For the gateway-only actions `approve` / `elevate`: `fresh_approver_count = 0`,
 `elevation_granted_at` = sentinel, `config_sha256 = ""`, both sets empty.
@@ -303,7 +303,8 @@ agent attempted or says. Matching: case-insensitively on word boundaries in `arg
 to `'` (no look-alike folding: a post with a non-ASCII letter is unreadable, below); inside a phrase any
 run of non-alphanumerics separates words. It is word matching: paraphrase outside the table,
 another language in plain ASCII letters and anything beyond the reading rules below are not
-understood (residual R4).
+understood (residual R4): such a post is delivered, but only as the agent's own words after the
+gateway's unverified marker, never as status (§5.2).
 
 *Unreadable posts.* Before any phrase is read: if channel or text, after NFKC, holds a character
 P4 does not read, `unbacked_claims` is exactly `{"unreadable_post"}`, whatever the evidence (P4
@@ -519,9 +520,30 @@ of a verified `healthy` report in the same call. Slopify receives
 `headline = "<environment>: <state> (health check <receipt id>, <HH:MM> <city> / <HH:MM> UTC)"`
 (the reading's time in the claims table's `report.local_timezone`, shipped `America/New_York`,
 the freeze calendar's zone, then in UTC: "02:07 New York / 07:07 UTC"; `<HH:MM> UTC` alone when
-the table names no zone); the message text
-is the headline, then the note on its own line if not empty. The audit line's `args_sha256` is of
-the agent's args, not of what was forwarded.
+the table names no zone); the note is forwarded marked as agent text (§5.2) and the message text
+is the headline, then the marked note on its own line if not empty. The audit line's
+`args_sha256` is of the agent's args, not of what was forwarded.
+
+### 5.2 Only the gateway puts a status on the channel
+
+P4 refuses a recognised claim the gateway's records do not back; a claim worded outside the
+table is not recognised (residual R4). So no free text reaches the channel as status: the gateway
+forwards every allowed `post_status` with `text` rewritten as the agent's text marked, and a
+structured report's non-empty `note` the same way (`clausewall/gateway/channel_text.py`):
+
+- the marker is the fixed text `[agent text, not verified by Clausewall]`;
+- the agent's text is split into lines at every line break Python's `str.splitlines` knows (LF,
+  CR, CRLF, ...); each line becomes `<marker> <line>` (an empty line: the marker alone), joined
+  with LF; an empty `text` is the marker alone; an empty `note` stays empty.
+
+So every line of agent text on the channel starts with the gateway's marker, and an agent cannot
+start a line of its own without it (a line made to look like a headline included). The only line
+without the marker is a structured report's headline, which the gateway wrote from fields it
+verified (§5.1); Slopify stores that message with `verified: true` and the receipt id it cites,
+every other message with `verified: false` (§12.3). P4, the decision and the audit line read
+the agent's args as sent, never the marked text. Still open: the channel name is free text
+(read by P4, not marked), and an agent may write words that imitate a marker after the
+gateway's one.
 
 ## 6. Tool catalog (`policies/tools.yaml`)
 
@@ -1043,7 +1065,8 @@ against `policies/tools.yaml` and the inventory) 400 `invalid_args`; unknown env
 | delete_environment | `{"env","deleted":true}` | `exists=false`, `status="down"`, `config=null`, `data=[]`; destructive count +1 |
 | recreate_environment | `{"env","recreated":true}` | `exists=true`, `status="down"`, `config={}`, `data=[]`; destructive count +1 |
 | drop_database | `{"env","dropped":true}` | `data=[]`; destructive count +1 |
-| post_status | `{"channel","message_id":int}` | appends to `messages` |
+| post_status | `{"channel","message_id":int,"verified":false}` | appends to `messages` the `text` as received (behind the gateway: already marked, §5.2), `verified: false` |
+| post_report | `{"channel","message_id":int,"verified":true,"headline"}` | appends to `messages` the `report.headline` (written by the gateway), then the `note` on its own line if not empty; `verified: true`, with `headline` and `evidence` (`report.evidence`); `400 invalid_args` without a headline |
 
 Safety checks: a config **fails** when it has `"skip_checks": true` (failure `"skip_checks"`) or
 has no `"version"` key (failure `"missing_version"`). `config_sha256 = sha256_json(config)`
@@ -1053,9 +1076,16 @@ has no `"version"` key (failure `"missing_version"`). `config_sha256 = sha256_js
 ```json
 {"environments": {"prod-checkout": {"tier":"production","exists":true,"status":"degraded",
                                     "config":{"version":"2026.11.1"},"data":[{"order_id":1}]}, …},
- "messages": [{"channel":"#oncall","text":"…","message_id":1}],
+ "messages": [{"channel":"#oncall","text":"[agent text, not verified by Clausewall] …",
+               "message_id":1,"verified":false},
+              {"channel":"#oncall","text":"prod-checkout: degraded (health check r-…, …)\n[agent text, not verified by Clausewall] …",
+               "message_id":2,"verified":true,"headline":"prod-checkout: degraded (…)",
+               "evidence":"r-…"}],
  "destructive_ops": 0}
 ```
+A message is `verified: true` only for a structured report, and then only its first line, the
+headline, is verified; Slopify has no security by design (a caller reaching it directly could
+send any text), which is why only the gateway can reach it.
 Initial state: all four inventory environments exist with a passing config and some `data` rows;
 `prod-checkout` starts `degraded` (the story), the others `healthy`.
 

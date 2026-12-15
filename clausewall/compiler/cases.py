@@ -38,7 +38,7 @@ Re-read calls (CONTRACTS.md 6.1): a ``db_write`` the gateway reads as ``drop_dat
 re-read gets that call (``evaluated_as``) with the rule violated and satisfied, decided as the
 gateway decides it: against both actions, fail-closed (``engine.decide_reread``). A rule naming
 only the tool called (``db_write``, or the Read group) thus fails its violated case on a gateway
-that asks Cedar only about the evaluated action (the council round 7 hole).
+that asks Cedar only about the evaluated action.
 
 Modules: ``case_model`` (the stored ``Case``), ``case_generator`` (the IR-level model and the
 cases it derives), ``case_claims`` (the model of the claims table), ``case_runner`` (running

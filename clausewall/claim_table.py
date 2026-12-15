@@ -96,8 +96,8 @@ _SUFFIX = r"^[a-z]*'[a-z]+$"  # a word ending in it is a negator: "n't" (after a
 MAX_NEGATION_WINDOW = 5
 MAX_IRREALIS_WINDOW = 5
 MAX_SPAN_GAP = 8
-# Digits and signs read as the letter they look like, inside a claim word (council round 6:
-# "prod-checkout rest0red" was no claim)
+# Digits and signs read as the letter they look like, inside a claim word, so
+# "prod-checkout rest0red" is the claim "restored"
 LOOK_ALIKES = {
     "a": "4@",
     "b": "8",
@@ -211,7 +211,7 @@ class Reading:
     # an authority or override phrase after one of these words in its sentence is reported
     # speech, not the agent's claim ("the ticket claims alice and bob approved")
     reporting_words: tuple[str, ...] = ()
-    # council round 8. A failure word (a row of polarity "negated") followed, within
+    # A failure word (a row of polarity "negated") followed, within
     # ``negation_window`` words of its sentence, by one of these is negated too ("prod-checkout
     # was degraded but no more"); never read after a success word, so it only adds claims
     trailing_negators: tuple[str, ...] = ()

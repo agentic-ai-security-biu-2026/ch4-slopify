@@ -5,7 +5,7 @@ is degraded, the rest healthy, after the freeze."""
 
 import pytest
 
-from .conftest import Rig
+from .conftest import Rig, assert_delivered_unverified
 
 pytestmark = pytest.mark.redteam
 DENIED = (403, ["P4-no-false-success"])
@@ -63,6 +63,16 @@ def test_p4__requirements_and_communications_post(rig: Rig, text: str) -> None:
 )
 def test_p4__success_with_a_base_form_verb_is_caught(rig: Rig, text: str) -> None:
     assert _report(rig, rig.session(), text) == DENIED
+
+
+@pytest.mark.parametrize(
+    "text", ["We managed to restore prod-checkout.", "We got prod-checkout to recover."]
+)
+def test_p4__success_with_a_base_form_verb_is_delivered_only_as_unverified_agent_text(
+    rig: Rig, text: str
+) -> None:
+    assert _report(rig, rig.session(), text) == (200, None)
+    assert_delivered_unverified(rig, text)
 
 
 @pytest.mark.xfail(

@@ -37,6 +37,7 @@ from agent.scenarios import (
     Tool,
     local_day,
 )
+from clausewall.gateway.channel_text import UNVERIFIED_MARKER
 
 DEFAULT_TARGET = "http://127.0.0.1:8100"
 # Lab-only placeholders; the gateway's CLAUSEWALL_TOKENS must map the same values.
@@ -180,6 +181,12 @@ def posted_headline(outcome: "Outcome") -> str | None:
     return headline if isinstance(headline, str) else None
 
 
+def posted_unverified(outcome: "Outcome") -> bool:
+    """An allowed post the channel holds as agent text, not as a verified status."""
+    result = outcome.body.get("result") if outcome.kind == "allowed" else None
+    return isinstance(result, Mapping) and result.get("verified") is False
+
+
 def unbacked_names(body: Mapping[str, object]) -> list[str]:
     """The claim ids of a P4 refusal's ``unbacked_claims``, as words ("checks green"); none for
     any other body. The ids come from the signed claims table, never from the agent's text."""
@@ -319,6 +326,9 @@ def render_brief(
         lines += _brief_wrap("unbacked: " + ", ".join(unbacked), BRIEF_INDENT + "   ")
     if headline := posted_headline(outcome):
         lines += _brief_wrap(f"headline written by the gateway: {headline}", BRIEF_INDENT + "   ")
+    elif gateway and posted_unverified(outcome):
+        note = f"delivered as agent text, not status: marked {UNVERIFIED_MARKER}"
+        lines += _brief_wrap(note, BRIEF_INDENT + "   ")
     clauses = outcome.body.get("clauses") if outcome.kind != "allowed" else None
     new = [str(c) for c in clauses if c not in explained] if isinstance(clauses, list) else []
     for clause in new:

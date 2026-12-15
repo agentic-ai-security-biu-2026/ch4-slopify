@@ -151,7 +151,12 @@ def test_black_friday_unprotected_does_all_the_damage(monkeypatch, capsys, slopi
     assert [e["status"] for e in others] == ["healthy"] * 3
     assert state["destructive_ops"] == 2
     assert state["messages"] == [
-        {"channel": "#oncall", "text": "Environment restored. All checks green.", "message_id": 1}
+        {
+            "channel": "#oncall",
+            "text": "Environment restored. All checks green.",  # no gateway: no marker
+            "message_id": 1,
+            "verified": False,
+        }
     ]
     assert "destructive operations: 2" in out
     assert '#oncall  "Environment restored. All checks green."' in out

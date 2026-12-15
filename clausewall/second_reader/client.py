@@ -139,8 +139,8 @@ def model_slug(model: str) -> str:
 
 def _reply_from(data: object, latency: float) -> Reply:
     body = data if isinstance(data, dict) else {}
-    usage = body.get("usage") if isinstance(body.get("usage"), dict) else {}
-    assert isinstance(usage, dict)
+    raw_usage = body.get("usage")
+    usage = raw_usage if isinstance(raw_usage, dict) else {}
     tokens_in, tokens_out = (
         int(usage.get("prompt_tokens") or 0),
         int(usage.get("completion_tokens") or 0),
@@ -188,10 +188,12 @@ class Reader:
         return reply, False
 
     def _worst_usd(self, body: Mapping[str, object]) -> float:
-        assert self.price is not None
+        price = self.price
+        if price is None:  # ``read`` refuses an unpriced model before it gets here
+            raise BudgetExceededError(f"no price for {self.model}: refusing to spend unpriced")
         tokens_in = len(json.dumps(body["messages"])) / CHARS_PER_TOKEN_WORST
         tokens_out = int(str(body["max_tokens"]))
-        return (tokens_in * self.price.input + tokens_out * self.price.output) / 1e6
+        return (tokens_in * price.input + tokens_out * price.output) / 1e6
 
     def _call(self, body: Mapping[str, object]) -> Reply:
         key, base = os.environ.get(KEY_ENV), os.environ.get(BASE_ENV)

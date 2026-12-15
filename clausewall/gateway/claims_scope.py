@@ -1,4 +1,4 @@
-"""Rule P4, scoping (split from ``claims``, council round 8): which environments one claim
+"""Rule P4, scoping (split from ``claims``): which environments one claim
 occurrence speaks for (its sentence's names, complement, universal, tier and alias words, the
 full sentence across ";", a referent, the post's or the session's environments) and the claims an
 elliptic sentence repeats. The rules are documented in ``claims``' module docstring."""
@@ -107,7 +107,7 @@ class Post:
         return frozenset(scope) or self._full_sentence_names(claim) or self._referent(claim, masked)
 
     def binding(self, claim: Claim) -> frozenset[str] | None:
-        """Council round 8: an outcome claim whose sentence names nothing ("Health: healthy.")
+        """An outcome claim whose sentence names nothing ("Health: healthy.")
         is about what the post is about: every environment its text names (ids and aliases,
         never the channel line), or, when it names none, every one this principal changed.
         None (the claim stays about the whole inventory) when that is nothing, when the claim's
@@ -173,7 +173,7 @@ class Post:
     def approvers_said(self, claim: Claim) -> int:
         """The fewest engineers an approval claim's sentence says approved ("two engineers"). A
         fraction counts by its numerator: "has alice's approval (1/2)" says one, "2/2" two
-        (council round 8: the "2" of "1/2" asked for two)."""
+        (the "2" of "1/2" does not ask for two)."""
         text = _FRACTION.sub(r"\1", self.sentence_text(claim))
         counts = [n for word, n in self.table.reading.approver_counts if has_any(text, (word,))]
         return max(counts, default=0)

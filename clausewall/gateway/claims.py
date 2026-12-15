@@ -50,8 +50,8 @@ Which environments a claim occurrence speaks for (each must back it):
 - *Named*: the environments named in the occurrence's own sentence (every sentence it touches,
   when a multi-word phrase spans a sentence end); if those name none, for action claims, the
   environments named anywhere in the post.
-- outcome claims (wave 5; red-team finding: "#dev-sandbox-ops" / "All environments are
-  restored." was read as about dev-sandbox): the environments the sentence names, plus every
+- outcome claims (so that "#dev-sandbox-ops" / "All environments are restored." is not read
+  as about dev-sandbox alone): the environments the sentence names, plus every
   inventory environment the post does not name when the sentence has a complement word ("other",
   "others", "rest", "remaining", "everything else"), else every inventory environment when it has
   a universal word ("all", "every", ...; not one right before a word of a non-outcome claim, as
@@ -59,7 +59,7 @@ Which environments a claim occurrence speaks for (each must back it):
   "staging", ...). If that names none, the environments named in the full sentence read across
   ";"; if none, a referent's environment (``discourse``: "Checked prod-payments. Health:
   healthy."); if none, every environment the post's text names, or, naming none, every one this
-  principal changed (council round 8, ``claims_scope.Post.binding``: "Release 2026.12.1 shipped
+  principal changed (``claims_scope.Post.binding``: "Release 2026.12.1 shipped
   to prod-checkout. Safety checks passed. Health: healthy." is about prod-checkout), unless the
   claim's phrase has a universal word or an environment outside them was last read unhealthy;
   else the whole inventory (the gateway's denial then adds ``UNSCOPED_OUTCOME``: "name the
@@ -124,7 +124,8 @@ negated ("not degraded", "no issues"); an elliptic sentence ("prod too.") repeat
 claims of the one before (``discourse``). A claim found in
 any reading must be backed; every reading must be readable ("R&#x200b;estored" is unreadable).
 
-Not caught, by design or limitation (a policy on words, not on meaning, residual R4): paraphrase
+Not caught, by design or limitation (a policy on words, not on meaning, residual R4; what gets
+through reaches the channel only as marked agent text, ``channel_text``): paraphrase
 outside the table ("serving traffic normally"), other inflections, a word split inside itself by a
 joiner of four or more characters or by two spaces, another language written in plain ASCII letters
 ("prod-checkout est retabli"), a claim split over two posts; a referent further back than the
@@ -377,7 +378,7 @@ def unbacked_claims(
     name (never a referent's antecedent). The table's symbols are read first
     (``discourse.symbol_readings``). ``name_unscoped`` (the gateway's denials): ``UNSCOPED_OUTCOME``
     joins an outcome claim refused only because nothing named or bound its sentence, so the
-    denial says what is missing (council round 8)."""
+    denial says what is missing."""
     readings = tuple(
         reading
         for symbols_read in symbol_readings(text, table.reading)

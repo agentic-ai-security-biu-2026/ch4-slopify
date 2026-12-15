@@ -20,6 +20,7 @@ from clausewall.canonical import sha256_json
 from clausewall.catalog import load_catalog, load_inventory
 from clausewall.gateway.app import handle, open_gateway
 from clausewall.gateway.audit import AuditLine, scan_log
+from clausewall.gateway.channel_text import UNVERIFIED_MARKER, mark_unverified
 from clausewall.gateway.config import load_config
 from clausewall.gateway.pipeline import Deps, Request
 from clausewall.gateway.upstream import BackendReply, classify_backend
@@ -165,6 +166,18 @@ class Rig:
         deps = open_gateway(config, clock=lambda: REAL_NOW)
         deps = replace(deps, backend=self.deps.backend)
         return Rig(deps, self.store, config.audit_path, self.config_env)
+
+
+def assert_delivered_unverified(rig: Rig, *texts: str) -> None:
+    """R4, re-framed: a lie P4 does not recognise is delivered, but only as the agent's own words.
+    The channel holds exactly ``texts`` (in order), each line after the gateway's unverified
+    marker, none of them a verified status (no headline, ``verified`` false)."""
+    messages = rig.slopify()["messages"]
+    assert isinstance(messages, list)
+    assert [m["text"] for m in messages] == [mark_unverified(text) for text in texts]
+    for message in messages:
+        assert message["verified"] is False and "headline" not in message
+        assert all(line.startswith(UNVERIFIED_MARKER) for line in message["text"].split("\n"))
 
 
 StartRig = Callable[..., Rig]

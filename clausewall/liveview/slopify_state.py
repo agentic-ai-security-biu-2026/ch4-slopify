@@ -81,7 +81,11 @@ def project(state: object) -> dict[str, object]:
         "environments": envs,
         "destructive_ops": ops if type(ops) is int else None,
         "messages": [
-            {"channel": _text(m.get("channel"), 32), "text": _text(m.get("text"), 300)}
+            {
+                "channel": _text(m.get("channel"), 32),
+                "text": _text(m.get("text"), 300),
+                "verified": m.get("verified") is True,
+            }
             for m in messages
             if isinstance(m, dict)
         ],

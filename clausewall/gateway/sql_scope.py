@@ -1,8 +1,8 @@
 """Writes that may reach every row, read conservatively (``clausewall.gateway.sql_reading``,
 docs/CONTRACTS.md 6.1, residual R5). ``mass_write`` says why a statement is evaluated as
 ``drop_database``, or ``None``. A ``DELETE`` or ``UPDATE`` is destructive *unless* its ``WHERE``
-provably pins the rows it touches to literal values (council round 7: ``WHERE id > 0`` and
-``WHERE id = id + 0`` reach every row and passed as plain writes):
+provably pins the rows it touches to literal values (``WHERE id > 0`` and ``WHERE id = id + 0``
+reach every row, so they are not plain writes):
 
 - a ``DELETE`` or ``UPDATE`` with no ``WHERE`` at its own nesting level (a ``WHERE`` inside a
   subquery or after a data-modifying CTE does not count; ``FOR UPDATE``, ``ON UPDATE``, ``ON

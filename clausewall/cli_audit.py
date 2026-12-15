@@ -76,7 +76,7 @@ def _choose_anchor(args: argparse.Namespace) -> tuple[Path | None, str | None]:
 
 def _unanchored_problem(args: argparse.Namespace) -> str | None:
     """A log with no anchor file to check it against (none given, none beside it) is a problem,
-    not a note (council rounds 7 and 8): deleting the anchor file with the log's tail must not
+    not a note: deleting the anchor file with the log's tail must not
     make a cut log verify, and an empty log is exactly what deleting or emptying both files
     leaves. ``--no-anchor`` opts out; a log adopted with ``clausewall audit adopt`` has its
     anchor file again, and the gateway writes a genesis anchor for the log it starts."""

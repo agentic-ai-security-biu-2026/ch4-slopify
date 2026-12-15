@@ -35,8 +35,3 @@ def _write(path: Path, store: dict[str, Signoff]) -> None:
 def record_signoff(path: Path, clause_id: str, signoff: Signoff) -> None:
     """Store ``signoff`` for ``clause_id``, replacing any earlier one; other entries are kept."""
     _write(path, {**load_signoffs(path), clause_id: signoff})
-
-
-def delete_signoff(path: Path, clause_id: str) -> None:
-    """Drop the entry of ``clause_id``; other entries are kept."""
-    _write(path, {cid: s for cid, s in load_signoffs(path).items() if cid != clause_id})

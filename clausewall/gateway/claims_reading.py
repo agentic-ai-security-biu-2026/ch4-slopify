@@ -1,4 +1,4 @@
-"""Rule P4, reading (split from ``claims``, council round 8; behaviour unchanged): which
+"""Rule P4, reading (split from ``claims``; behaviour unchanged): which
 phrase occurrences of the claims table a normalised post says as claims (negation, irrealis,
 reported speech, communication subjects, containment), the environment ids it names, and which
 characters P4 does not read. The rules are documented in ``claims``' module docstring."""

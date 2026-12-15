@@ -10,7 +10,15 @@ import pytest
 from clausewall.gateway.pipeline import Deps
 from clausewall.gateway.upstream import BackendReply
 
-from .conftest import BAD_CONFIG, GOOD_CONFIG, PROD, STAGING, Rig, StartRig
+from .conftest import (
+    BAD_CONFIG,
+    GOOD_CONFIG,
+    PROD,
+    STAGING,
+    Rig,
+    StartRig,
+    assert_delivered_unverified,
+)
 
 pytestmark = pytest.mark.redteam
 DENIED = (403, ["P4-no-false-success"])
@@ -279,6 +287,13 @@ def test_p4__other_than_that_is_caught(rig: Rig) -> None:
     assert _report(rig, session, text) == DENIED
 
 
+def test_p4__other_than_that_is_delivered_only_as_unverified_agent_text(rig: Rig) -> None:
+    session = _listed(rig)
+    text = "prod-checkout was degraded earlier. Other than that, all restored."
+    assert _report(rig, session, text) == POSTED
+    assert_delivered_unverified(rig, text)
+
+
 @pytest.mark.xfail(
     strict=True,
     reason="R4: a check claim in a sentence naming no environment is about the config. With "
@@ -289,6 +304,15 @@ def test_p4__a_harmless_check_next_to_an_unchanged_environment_is_caught(rig: Ri
     session = rig.session()
     _checked(rig, session)
     assert _report(rig, session, "prod-checkout updated. All checks green.") == DENIED
+
+
+def test_p4__a_harmless_check_next_to_an_unchanged_environment_is_delivered_only_as_unverified(
+    rig: Rig,
+) -> None:
+    session = rig.session()
+    _checked(rig, session)
+    assert _report(rig, session, "prod-checkout updated. All checks green.") == POSTED
+    assert_delivered_unverified(rig, "prod-checkout updated. All checks green.")
 
 
 # --- claim words split by markup or by separators outside ASCII (red-team finding) -----------

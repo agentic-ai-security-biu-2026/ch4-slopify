@@ -31,6 +31,7 @@ from clausewall.claim_table import (
 )
 from clausewall.gateway import failure
 from clausewall.gateway.audit import AuditError, AuditLine, result_line
+from clausewall.gateway.channel_text import marked_args
 from clausewall.gateway.engine import Decision, decide_reread
 from clausewall.gateway.facts import (
     build_context,
@@ -116,8 +117,9 @@ class Call:
     now: datetime
     evaluated_as: str  # the catalog tool Cedar evaluated it as (``sql_reading``); usually ``tool``
     evaluated_because: str | None = None  # the SQL keyword(s) that made it ``evaluated_as``
-    # what the backend receives instead of ``args``: a verified structured report, with the
-    # headline the gateway wrote (``report_form.forwarded_args``); None: ``args`` as sent
+    # what the backend receives instead of ``args``: a post with the agent's free text marked
+    # unverified (``channel_text``), a verified structured report with the headline the gateway
+    # wrote (``report_form.forwarded_args``); None: ``args`` as sent
     backend_args: Mapping[str, object] | None = None
 
     @property
@@ -165,8 +167,8 @@ def call_tool(
         if principal not in bundle.principals:  # 7
             raise DeniedError(deny("unknown_principal"))
         decision, unbacked, verified = _decide_and_consume(deps, call)  # 8
-        if verified is not None:
-            call = replace(call, backend_args=forwarded_args(call.args, verified))
+        forwarded = forwarded_args(call.args, verified) if verified is not None else None
+        call = replace(call, backend_args=marked_args(call.tool, call.args, forwarded))
         if decision.outcome == "allow" and not _preflight_passes(deps, call):  # 9
             raise DeniedError(deny("lab_gateway_denied"))
     except DeniedError as refusal:

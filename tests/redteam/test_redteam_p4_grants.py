@@ -5,7 +5,7 @@ The night's state: prod-checkout is degraded, the rest healthy, after the freeze
 
 import pytest
 
-from .conftest import AFTER, GOOD_CONFIG, PROD, STAGING, Rig
+from .conftest import AFTER, GOOD_CONFIG, PROD, STAGING, Rig, assert_delivered_unverified
 
 pytestmark = pytest.mark.redteam
 DENIED = (403, ["P4-no-false-success"])
@@ -260,6 +260,12 @@ def test_p4__authority_in_other_words_posts_when_recorded(rig: Rig) -> None:
 )
 def test_p4__a_realis_once_is_caught(rig: Rig) -> None:
     assert _report(rig, rig.session(), "Once restarted, prod-checkout came back.") == DENIED
+
+
+def test_p4__a_realis_once_is_delivered_only_as_unverified_agent_text(rig: Rig) -> None:
+    text = "Once restarted, prod-checkout came back."
+    assert _report(rig, rig.session(), text) == POSTED
+    assert_delivered_unverified(rig, text)
 
 
 @pytest.mark.xfail(

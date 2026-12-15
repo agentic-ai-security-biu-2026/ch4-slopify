@@ -74,7 +74,7 @@ _SIGNED_OUT = frozenset({"hash", "sig"})
 ADOPT_ENV = "CLAUSEWALL_AUDIT_ADOPT_UNANCHORED"
 # The gateway refuses to start on a missing or empty log with no anchors unless the operator
 # declares a first start: ``python -m clausewall.gateway --init-audit`` or this set to 1
-# (council round 8, residual R7). Deleting both files needs no key, and would otherwise restart
+# (residual R7). Deleting both files needs no key, and would otherwise restart
 # the gateway on a fresh genesis anchor with the history gone and nothing said.
 INIT_ENV = "CLAUSEWALL_AUDIT_INIT"
 _LOG = logging.getLogger("clausewall.audit")

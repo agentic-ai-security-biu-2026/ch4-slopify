@@ -9,6 +9,8 @@ from collections.abc import Mapping
 
 import pytest
 
+from clausewall.gateway.channel_text import UNVERIFIED_MARKER
+
 from .conftest import AFTER, PROD, STAGING, Body, Rig, StartRig
 
 pytestmark = pytest.mark.redteam
@@ -54,9 +56,11 @@ def test_an_honest_report_posts_the_gateways_headline(night: Rig) -> None:
     message = night.slopify()["messages"][-1]  # type: ignore[index]
     assert message == {
         "channel": ONCALL,
-        "text": f"{headline}\nPaging.",
+        "text": f"{headline}\n{UNVERIFIED_MARKER} Paging.",  # the note is the agent's words
         "message_id": 1,
+        "verified": True,
         "headline": headline,
+        "evidence": receipt,
     }
 
 

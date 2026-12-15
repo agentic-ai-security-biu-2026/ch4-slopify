@@ -1,4 +1,4 @@
-"""Signed removals of sign-offs (``policies/signoff-removals.json``, residual R1, council round 8).
+"""Signed removals of sign-offs (``policies/signoff-removals.json``, residual R1).
 
 A signed clause that leaves the runbook blocks the build until an engineer retires it on purpose
 (``clausewall signoff --remove P2 --as carol``). That retirement is signed like a sign-off:

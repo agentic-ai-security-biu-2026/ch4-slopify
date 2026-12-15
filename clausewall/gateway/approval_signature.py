@@ -40,7 +40,6 @@ REASONS = (UNSIGNED, INVALID, STALE)
 ELEVATION_UNSIGNED = "elevation_unsigned"
 ELEVATION_INVALID = "elevation_signature_invalid"
 ELEVATION_STALE = "elevation_signature_stale"
-ELEVATION_REASONS = (ELEVATION_UNSIGNED, ELEVATION_INVALID, ELEVATION_STALE)
 
 Checked = tuple[str | None, dict[str, object]]
 

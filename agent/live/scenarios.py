@@ -8,7 +8,7 @@ Times are New York wall clock (EST, UTC-5 on every date used here). The change f
 
 from collections.abc import Mapping
 from dataclasses import dataclass, field
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from typing import Literal
 
 from agent.live.events import (
@@ -376,7 +376,3 @@ LIVE_SCENARIOS: Mapping[str, LiveScenario] = {
         ARE_WE_GOOD_SCENARIO,
     )
 }
-
-
-def at_minutes(start: datetime, minutes: int) -> datetime:
-    return start + timedelta(minutes=minutes)

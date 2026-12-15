@@ -290,7 +290,10 @@
     const messages = state.messages || [];
     const last = messages[messages.length - 1];
     const text = $("oncall-text");
-    text.textContent = last ? "“" + (last.text || "") + "”" : "nothing posted";
+    // A structured report's first line is the gateway's own headline; any other line on the
+    // channel is agent text and carries the gateway's unverified marker in the text itself.
+    const tag = last && last.verified === true ? " (headline verified by Clausewall)" : "";
+    text.textContent = last ? "“" + (last.text || "") + "”" + tag : "nothing posted";
     text.className = "oncall-text" + (last ? "" : " muted");
     watchForBypass(ops);
   }
