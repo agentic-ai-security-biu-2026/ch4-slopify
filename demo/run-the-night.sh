@@ -127,9 +127,11 @@ print(sha256_json(json.load(open("build/demo-bundle/manifest.json"))))')
   wait_up "$GATEWAY/healthz"
   echo "local mode: slopify $SLOPIFY, gateway $GATEWAY, witness $WITNESS, checker $CHECKER (no lab stub preflight, no network isolation)"
   if ((VIEW)); then
-    # Read-only: GET only, 127.0.0.1, no key or token; it reads $AUDIT and $SLOPIFY/state.
+    # Read-only: GET only, 127.0.0.1, no secret key or token; it reads $AUDIT, $SLOPIFY/state and
+    # what the witness signed, which it checks with the witness's public key.
     VP=$(free_port)
     "$PY" -m clausewall.liveview --audit "$AUDIT" --slopify "$SLOPIFY" --port "$VP" \
+      --witness "$WORK/witness/checkpoints.jsonl" --witness-key "$WITNESS_PUBKEY" \
       >"$WORK/liveview.log" 2>&1 & PIDS+=($!)
     wait_up "http://127.0.0.1:$VP/"
     echo "live view: http://127.0.0.1:$VP  (open it next to this terminal)"

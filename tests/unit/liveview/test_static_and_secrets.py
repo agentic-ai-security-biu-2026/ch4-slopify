@@ -46,13 +46,24 @@ def test_the_static_files_ship_inside_the_package() -> None:
 
 def test_the_viewer_holds_no_secrets() -> None:
     fields = {f.name for f in dataclasses.fields(Viewer)}
-    assert fields == {"feed", "state", "static", "allowed_hosts"}
+    assert fields == {"feed", "check", "state", "static", "allowed_hosts"}
     for source in PACKAGE.glob("*.py"):
         text = source.read_text(encoding="utf-8")
-        for word in ("os.environ", "getenv", "RECEIPT_KEY", "TOKEN", "hmac", "Authorization"):
+        for word in (
+            "os.environ",
+            "getenv",
+            "RECEIPT_KEY",
+            "TOKEN",
+            "hmac",
+            "Authorization",
+            "load_private_key",
+        ):
             assert word not in text, (source.name, word)
     flags = {a.dest for a in entry._parser()._actions}
-    assert flags == {"help", "audit", "slopify", "host", "port", "runbook", "bundle"}
+    assert flags == {
+        *("help", "audit", "slopify", "host", "port", "runbook", "bundle"),
+        *("witness", "witness_key", "witness_log"),
+    }
 
 
 def test_the_default_bind_is_loopback() -> None:

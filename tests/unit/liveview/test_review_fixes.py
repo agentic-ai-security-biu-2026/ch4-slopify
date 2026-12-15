@@ -95,17 +95,20 @@ def test_forged_lines_with_correct_hashes_are_never_reported_verified(
     assert isinstance(feed, list) and feed[-1]["receipt_id"] == "r-forged"  # shown: it chains
     integrity = _ok(view, "/api/integrity")
     assert integrity["hash_chain"] == "consistent"  # true, and all the view can know
-    assert integrity["signatures_checked"] is False
+    assert isinstance(integrity["signatures"], dict)
+    assert integrity["signatures"]["state"] == "not_checked"
     assert "clausewall audit verify" in str(integrity["note"])
     assert not {"intact", "verified", "ok"} & set(integrity)
     meta = _ok(view, "/api/meta")
-    assert "not checked here" in str(meta["chain_note"]) and "verified" not in str(meta)
+    assert "are not: run" in str(meta["chain_note"]) and "verified" not in str(meta)
 
 
-def test_the_page_never_paints_a_consistent_chain_green() -> None:
+def test_the_page_is_green_only_for_lines_the_witness_signed() -> None:
     js = (Path(__file__).resolve().parents[3] / "clausewall/liveview/static/view.js").read_text()
-    assert "int-ok" not in js and "chain intact" not in js
-    assert "signatures not checked here" in js
+    assert "chain intact" not in js and "int-ok" not in js
+    before, _, _ = js.partition('showLog("ok"')
+    assert js.count('showLog("ok"') == 1
+    assert before.rpartition("else if")[2].startswith(' (signed.state === "checked")')
 
 
 # --------------------------------------------------------------- 1 and 6: the feed stops

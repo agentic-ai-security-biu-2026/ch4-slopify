@@ -4,6 +4,7 @@
 
 (() => {
   const POLL_MS = 500;
+  const FETCH_MS = 5000; // a server that hangs must not leave an old answer on the page
   const MAX_ROWS = 300;
   const MAX_PAGES_PER_TICK = 5;
   const ZONE = "America/New_York"; // the demo night's local time, as the terminal prints it
@@ -28,6 +29,7 @@
   let lastOps = null;
   let pendingCheck = null; // {linesBefore, ticks} after destructive_ops went up
   let lastLines = 0;
+  let notSigned = false; // the log is not the one the witness signed
   let broken = null; // {line, problem}: the feed stops at the first line that breaks the chain
 
   function el(tag, cls, text) {
@@ -59,7 +61,9 @@
   }
 
   async function getJson(path) {
-    const resp = await fetch(path, { cache: "no-store", credentials: "same-origin" });
+    const resp = await fetch(path, {
+      cache: "no-store", credentials: "same-origin", signal: AbortSignal.timeout(FETCH_MS),
+    });
     if (!resp.ok) throw new Error(path + ": HTTP " + resp.status);
     return resp.json();
   }
@@ -226,6 +230,9 @@
     if (broken) {
       path.className = "pill pill-bad";
       path.textContent = "Audit log chain broken: later lines not shown";
+    } else if (notSigned) {
+      path.className = "pill pill-bad";
+      path.textContent = "Audit log is not the one the witness signed";
     } else if (!$("alarm").hidden) {
       path.className = "pill pill-bad";
       path.textContent = "Production changed outside the gateway";
@@ -322,43 +329,50 @@
   }
 
   // ------------------------------------------------------------------ integrity
+  function showLog(tone, mark, title, detail) {
+    $("int-mark").className = "int-mark int-" + tone;
+    $("int-mark").textContent = mark;
+    $("int-title").textContent = title;
+    $("int-detail").textContent = detail;
+  }
+
+  // Green means one thing: the server has just checked that the witness signed the last line, and
+  // through the hash chain all lines before it. Hashes alone are amber: anyone can compute them.
   function renderIntegrity(data) {
-    const mark = $("int-mark");
-    const title = $("int-title");
-    const detail = $("int-detail");
-    if (!data.exists) {
-      mark.className = "int-mark int-idle";
-      mark.textContent = "–";
-      title.textContent = "No audit log";
-      detail.textContent = "No gateway in the path: nothing is decided or recorded.";
+    const signed = data.signatures || {};
+    notSigned = signed.state === "failed";
+    const chain = "hash chain consistent · head " + String(data.head_hash || "").slice(0, 16) + "…";
+    if (notSigned) {
+      showLog("bad", "✗", "Not the log the witness signed", signed.detail || "");
+    } else if (!data.exists) {
+      showLog("idle", "–", "No audit log", "No gateway in the path: nothing is decided or recorded.");
     } else if (!data.checked) {
-      mark.className = "int-mark int-warn";
-      mark.textContent = "?";
-      title.textContent = "Not checked here";
-      detail.textContent = data.reason || "";
+      showLog("warn", "?", "Not checked here", data.reason || "");
+    } else if (data.hash_chain !== "consistent") {
+      showLog("bad", "✗", "Chain broken at line " + data.problem_line, data.problem || "");
     } else if (data.lines === 0) {
-      mark.className = "int-mark int-idle";
-      mark.textContent = "0";
-      title.textContent = "Log empty";
-      detail.textContent = "No gateway decisions yet.";
-    } else if (data.hash_chain === "consistent") {
-      // Amber, not green: hashes are recomputed here, but without the key a forged line with a
-      // correct hash passes. Only `clausewall audit verify` checks the signatures.
-      mark.className = "int-mark int-warn";
-      mark.textContent = "#";
-      title.textContent = data.lines + " lines · hash chain consistent";
-      detail.textContent = "signatures not checked here — run clausewall audit verify · head: seq " +
-        data.head_seq + " · " + String(data.head_hash || "").slice(0, 16) + "…";
+      showLog("idle", "0", "Log empty", "No gateway decisions yet.");
+    } else if (signed.state === "checked") {
+      const lab = signed.lab_key ? " (published lab key)" : "";
+      showLog("ok", "✓", data.lines + " lines · all signed by the witness", "signature checked" + lab + " · " + chain);
+    } else if (signed.state === "partial") {
+      const left = data.lines - signed.signed_lines;
+      const last = left === 1 ? "the last line is" : "the last " + left + " lines are";
+      const rest = left ? last + " not signed, so not proven" : "a line is being written";
+      showLog("warn", "#", data.lines + " lines · witness signed " + signed.signed_lines, rest + " · " + chain);
     } else {
-      mark.className = "int-mark int-bad";
-      mark.textContent = "✗";
-      title.textContent = "Chain broken at line " + data.problem_line;
-      detail.textContent = data.problem || "";
+      showLog("warn", "#", data.lines + " lines · signatures not checked",
+        (signed.detail || "not checked") + " · " + chain);
     }
   }
 
   // ------------------------------------------------------------------ loop
   async function tick() {
+    try {
+      renderIntegrity(await getJson("/api/integrity"));
+    } catch (err) {
+      showLog("idle", "?", "Not checked now", "The viewer did not answer: what was shown before may be out of date.");
+    }
     try {
       lastLines = lines;
       await pollEvents();
@@ -370,11 +384,6 @@
       renderState(await getJson("/api/state"));
     } catch (err) {
       $("state-note").textContent = "state unavailable";
-    }
-    try {
-      renderIntegrity(await getJson("/api/integrity"));
-    } catch (err) {
-      $("int-title").textContent = "integrity unavailable";
     }
     setTimeout(tick, POLL_MS);
   }

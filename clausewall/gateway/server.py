@@ -5,8 +5,8 @@ import json
 import sys
 import traceback
 from collections.abc import Callable
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
+from clausewall.bounded_http import BoundedHandler, BoundedServer
 from clausewall.gateway.app import (
     INTERNAL_ERROR,
     handle,
@@ -15,16 +15,15 @@ from clausewall.gateway.app import (
     refuse_malformed,
 )
 from clausewall.gateway.pipeline import Deps, Reply, Request
-from clausewall.signed_link import read_exactly
 
 MAX_BODY_BYTES = 64 * 1024
 MAX_LENGTH_DIGITS = 7  # of a Content-Length; int() refuses thousands of digits with an exception
-SOCKET_TIMEOUT_SECONDS = 30
+BODY_SECONDS = 30
 
 
-class GatewayHandler(BaseHTTPRequestHandler):
+class GatewayHandler(BoundedHandler):
     deps: Deps  # set by make_server on a per-server subclass
-    timeout = SOCKET_TIMEOUT_SECONDS  # a client that stalls cannot hold a thread forever
+    timeout = BODY_SECONDS
     server_version = "clausewall"
     sys_version = ""
     raw_requestline: bytes  # set by the standard library before anything is parsed
@@ -56,14 +55,14 @@ class GatewayHandler(BaseHTTPRequestHandler):
             return None
         if int(length) > MAX_BODY_BYTES:
             return None
-        return read_exactly(self, int(length), self.timeout)
+        return self.read_exactly(int(length))
 
-    def do_GET(self) -> None:
+    def do_GET(self) -> None:  # noqa: N802
         self._send(
             healthz(self.deps) if self.path == "/healthz" else Reply(404, {"error": "not_found"})
         )
 
-    def do_POST(self) -> None:
+    def do_POST(self) -> None:  # noqa: N802
         self._answer(lambda: handle(self.deps, Request(self.path, self._headers(), self._body())))
 
     def send_error(self, code: int, message: str | None = None, explain: str | None = None) -> None:
@@ -84,7 +83,7 @@ class GatewayHandler(BaseHTTPRequestHandler):
         self._send(reply)
 
 
-class GatewayServer(ThreadingHTTPServer):
+class GatewayServer(BoundedServer):
     """Also puts the refusals of ended rate-limit windows on record, twice a second (the poll
     interval of ``serve_forever``) and when it closes."""
 
@@ -99,8 +98,8 @@ class GatewayServer(ThreadingHTTPServer):
         record_refusals(self.deps, everything=True)
 
 
-def make_server(host: str, port: int, deps: Deps) -> ThreadingHTTPServer:
+def make_server(host: str, port: int, deps: Deps) -> GatewayServer:
     handler = type("ClausewallHandler", (GatewayHandler,), {"deps": deps})
     server = type("ClausewallServer", (GatewayServer,), {"deps": deps})
-    made: ThreadingHTTPServer = server((host, port), handler)
+    made: GatewayServer = server((host, port), handler)
     return made

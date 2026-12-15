@@ -26,9 +26,11 @@ from clausewall.gateway.app import open_gateway
 from clausewall.gateway.config import load_config
 from clausewall.gateway.server import make_server as make_gateway
 from clausewall.liveview.auditfeed import AuditFeed
+from clausewall.liveview.integrity import LogCheck
 from clausewall.liveview.sentences import load_signed_sentences
 from clausewall.liveview.server import Viewer, allowed_hosts, load_static, make_server
 from clausewall.liveview.slopify_state import SlopifyState
+from clausewall.liveview.witnessed import WitnessSource
 from slopify.server import Store
 from slopify.server import make_server as make_slopify
 from slopify.state import initial_state
@@ -107,17 +109,22 @@ StartViewer = Callable[..., str]
 
 @pytest.fixture
 def start_viewer(serve: Serve, tmp_path: Path) -> StartViewer:
-    """Start a live view on (audit path, Slopify URL[, runbook, bundle]); return its base URL.
+    """Start a live view on (audit, Slopify URL[, runbook, bundle, witness]); return its base URL.
     Without a bundle it reads the night's (the one the gateway ran), else a fresh signed copy."""
 
     def start(
-        audit: Path, slopify_url: str, runbook: Path = RUNBOOK, bundle: Path | None = None
+        audit: Path,
+        slopify_url: str,
+        runbook: Path = RUNBOOK,
+        bundle: Path | None = None,
+        witness: WitnessSource | None = None,
     ) -> str:
         night_bundle = tmp_path / "bundle"
         if bundle is None:
             bundle = night_bundle if night_bundle.exists() else signed_bundle(night_bundle)
         viewer = Viewer(
             feed=AuditFeed(audit, load_signed_sentences(runbook, bundle)),
+            check=LogCheck(audit, witness),
             state=SlopifyState(slopify_url),
             static=load_static(),
             allowed_hosts=allowed_hosts("127.0.0.1"),

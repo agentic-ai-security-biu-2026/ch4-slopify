@@ -9,9 +9,13 @@ from collections.abc import Sequence
 from pathlib import Path
 
 from clausewall.liveview.auditfeed import AuditFeed
+from clausewall.liveview.integrity import LogCheck
 from clausewall.liveview.sentences import load_signed_sentences
 from clausewall.liveview.server import Viewer, allowed_hosts, load_static, make_server
 from clausewall.liveview.slopify_state import SlopifyState, StateUrlError
+from clausewall.liveview.witnessed import WitnessSource
+from clausewall.signed_link import decode_key
+from clausewall.witness.protocol import DEFAULT_LOG_ID, is_lab_key
 
 DEFAULT_RUNBOOK = Path("policies/slopify-runbook.md")
 DEFAULT_BUNDLE = Path("build/demo-bundle")
@@ -32,18 +36,42 @@ def _parser() -> argparse.ArgumentParser:
         default=DEFAULT_BUNDLE,
         help="the compiled bundle; a runbook sentence is shown only if this bundle signed it",
     )
+    parser.add_argument(
+        "--witness",
+        type=Path,
+        metavar="FILE",
+        help="the audit witness's file of signed statements, or one exported from it (read); "
+        "without it the page says that no signature was checked",
+    )
+    parser.add_argument("--witness-key", metavar="BASE64", help="the witness's PUBLIC key")
+    parser.add_argument("--witness-log", metavar="ID", default=DEFAULT_LOG_ID)
     return parser
+
+
+def _witness(opts: argparse.Namespace) -> WitnessSource | None:
+    """Raises ValueError: half a configuration would look like a check that passed."""
+    if opts.witness is None and opts.witness_key is None:
+        return None
+    if opts.witness is None or opts.witness_key is None:
+        raise ValueError("--witness and --witness-key go together")
+    try:
+        public = decode_key(opts.witness_key)
+    except ValueError as exc:
+        raise ValueError(f"--witness-key is {exc}") from exc
+    return WitnessSource(opts.witness, public, opts.witness_log, is_lab_key(public))
 
 
 def main(argv: Sequence[str] | None = None) -> int:
     opts = _parser().parse_args(argv)
     try:
         state = SlopifyState(opts.slopify)
-    except StateUrlError as exc:
+        witness = _witness(opts)
+    except (StateUrlError, ValueError) as exc:
         print(f"liveview refused to start: {exc}", file=sys.stderr)
         return 2
     viewer = Viewer(
         feed=AuditFeed(opts.audit, load_signed_sentences(opts.runbook, opts.bundle)),
+        check=LogCheck(opts.audit, witness),
         state=state,
         static=load_static(),
         allowed_hosts=allowed_hosts(opts.host),

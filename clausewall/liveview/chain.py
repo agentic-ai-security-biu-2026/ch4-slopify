@@ -5,7 +5,8 @@ that ``prev_hash`` is the previous line's ``hash`` and that ``hash`` is the sha2
 without ``hash`` and ``sig``. It never sees the receipt key, so it cannot check ``sig``: anyone
 who can write the file can append lines with correct hashes and made-up signatures, and they pass
 this check. Only ``clausewall audit verify`` (with the key) tells a real line from a forged one,
-so the page says "consistent", never "verified".
+so the page says "consistent", never "verified". What the separate witness signed about these
+hashes can be checked without a secret: ``clausewall.liveview.witnessed``.
 
 ``step`` checks one line against the chain so far; the feed uses it line by line, so it shows
 nothing after the first line that breaks the chain (a forged ``seq`` cannot move the page on).
@@ -89,18 +90,50 @@ def step(raw: bytes, at: Link) -> tuple[Line | None, str | None, Link]:
     return line, None, Link(at.seq + 1, digest)
 
 
-def check_chain(data: bytes) -> ChainReport:
-    """Recompute the hash chain of a whole log; stops at the first broken link."""
-    *complete, tail = data.split(b"\n")
-    at = START
-    for number, raw in enumerate(complete, start=1):
+@dataclass(frozen=True)
+class Progress:
+    """How far a log has been checked: ``size`` bytes, whose lines have the hashes ``heads``. What
+    comes after them is in ``lines``, ``problem`` and ``partial_tail`` only."""
+
+    size: int = 0
+    at: Link = START
+    heads: tuple[str, ...] = ()
+    lines: int = 0
+    problem: str | None = None
+    partial_tail: bool = False
+
+
+def extend(data: bytes, done: Progress) -> Progress:
+    """Check the lines of ``data`` after its first ``done.size`` bytes, which the caller knows are
+    the ones already checked. Stops at the first broken link; the next call tries it again."""
+    *complete, tail = data[done.size :].split(b"\n")
+    size, at, problem = done.size, done.at, None
+    heads: list[str] = []
+    for raw in complete:
         _, problem, at = step(raw, at)
         if problem is not None:
-            return ChainReport(len(complete), False, number, problem, partial_tail=bool(tail))
+            break
+        heads.append(at.head)
+        size += len(raw) + 1
+    lines = len(done.heads) + len(complete)
+    return Progress(size, at, (*done.heads, *heads), lines, problem, bool(tail))
+
+
+def report(progress: Progress) -> ChainReport:
+    good = len(progress.heads)
+    if progress.problem is not None:
+        return ChainReport(
+            progress.lines, False, good + 1, progress.problem, partial_tail=progress.partial_tail
+        )
     return ChainReport(
-        lines=len(complete),
+        lines=progress.lines,
         consistent=True,
-        head_seq=at.seq - 1 if complete else None,
-        head_hash=at.head if complete else None,
-        partial_tail=bool(tail),
+        head_seq=good - 1 if good else None,
+        head_hash=progress.at.head if good else None,
+        partial_tail=progress.partial_tail,
     )
+
+
+def check_chain(data: bytes) -> ChainReport:
+    """Recompute the hash chain of a whole log; stops at the first broken link."""
+    return report(extend(data, Progress()))

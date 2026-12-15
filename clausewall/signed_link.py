@@ -9,12 +9,11 @@ import json
 import secrets
 import socket
 import threading
-import time
 from collections.abc import Mapping
 from contextlib import suppress
-from http.server import BaseHTTPRequestHandler
 from urllib.parse import urlsplit
 
+from clausewall.bounded_http import MAX_CONNECTIONS, BoundedHandler, BoundedServer
 from clausewall.canonical import CanonicalJsonError, canonical_json
 from clausewall.signing import EngineerKeys, verify
 
@@ -122,22 +121,6 @@ def exchange(
 # --- the server's side ------------------------------------------------------------------------
 
 
-def read_exactly(handler: BaseHTTPRequestHandler, size: int, seconds: float) -> bytes | None:
-    """``size`` bytes of the request's body within ``seconds``, all told and not per packet."""
-    deadline, body = time.monotonic() + seconds, b""
-    try:
-        while len(body) < size:
-            handler.connection.settimeout(max(deadline - time.monotonic(), 0.001))
-            part = handler.rfile.read1(size - len(body))
-            if not part:
-                return None
-            body += part
-        handler.connection.settimeout(seconds)
-    except OSError:  # a timeout or a reset
-        return None
-    return body
-
-
 def refusal(status: int, code: str, detail: str = "") -> Answer:
     return status, canonical_json({"ok": False, "error": code, "detail": detail}) + b"\n"
 
@@ -165,7 +148,7 @@ def port_number(env: Mapping[str, str], name: str, default: str) -> int:
     return int(port)
 
 
-class JsonHandler(BaseHTTPRequestHandler):
+class JsonHandler(BoundedHandler):
     timeout = SOCKET_TIMEOUT_SECONDS
     server_version = "clausewall"
     sys_version = ""
@@ -186,4 +169,9 @@ class JsonHandler(BaseHTTPRequestHandler):
         length = self.headers.get("Content-Length", "")
         if not length.isascii() or not length.isdigit() or int(length) > MAX_BODY_BYTES:
             return None
-        return read_exactly(self, int(length), self.timeout)
+        return self.read_exactly(int(length))
+
+
+def serve_json(host: str, port: int, handler: type[JsonHandler]) -> BoundedServer:
+    """A server for one client, the gateway's host: no cap per address below the total."""
+    return BoundedServer((host, port), handler, per_host=MAX_CONNECTIONS)

@@ -2,7 +2,7 @@
 
   GET /                 the page (static/index.html); /view.js and /view.css beside it
   GET /api/events?after=SEQ   feed items with seq > SEQ (at most 200; ``more`` if there are more)
-  GET /api/integrity    the audit log's hash chain, recomputed keylessly (signatures unchecked)
+  GET /api/integrity    the audit log's hash chain and the witness's signatures over it
   GET /api/state        Slopify's /state, reduced to what the page shows
   GET /api/meta         the fixed facts of this viewer (what it checks, what it cannot)
 
@@ -20,10 +20,11 @@ import traceback
 import urllib.parse
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from importlib import resources
 
+from clausewall.bounded_http import BoundedHandler, BoundedServer
 from clausewall.liveview.auditfeed import AuditFeed
+from clausewall.liveview.integrity import LogCheck
 from clausewall.liveview.slopify_state import SlopifyState
 
 SOCKET_TIMEOUT_SECONDS = 10
@@ -51,7 +52,8 @@ STATIC: Mapping[str, tuple[str, str]] = {
 }
 NO_HEADERS: Mapping[str, str] = {}
 CHAIN_NOTE = (
-    "hash chain recomputed here; signatures are not checked here: run `clausewall audit verify`"
+    "hash chain and the witness's signatures are checked here, with its public key if one is "
+    "configured; line HMACs and anchors are not: run `clausewall audit verify`"
 )
 # A Host header is a name (or a bracketed IPv6 literal) and an optional port, nothing else: no
 # userinfo, path, query or second host for a lenient URL parser to pick the "real" one from.
@@ -65,9 +67,10 @@ def load_static() -> Mapping[str, tuple[bytes, str]]:
 
 @dataclass(frozen=True)
 class Viewer:
-    """Everything a request can reach. No key, no token: nothing here is secret."""
+    """Everything a request can reach. No secret key, no token: nothing here is secret."""
 
     feed: AuditFeed
+    check: LogCheck
     state: SlopifyState
     static: Mapping[str, tuple[bytes, str]]
     allowed_hosts: frozenset[str]
@@ -87,7 +90,7 @@ def host_name(header: str | None) -> str | None:
     return match["name"].strip("[]").lower() if match else None
 
 
-class ViewHandler(BaseHTTPRequestHandler):
+class ViewHandler(BoundedHandler):
     viewer: Viewer  # set by make_server on a per-server subclass
     timeout = SOCKET_TIMEOUT_SECONDS
     server_version = "clausewall-liveview"
@@ -120,7 +123,6 @@ class ViewHandler(BaseHTTPRequestHandler):
         self._send(status, raw, "application/json", extra)
 
     def _not_allowed(self) -> None:
-        self.close_connection = True
         self._json(405, {"error": "method_not_allowed"}, {"Allow": "GET"})
 
     def __getattr__(self, name: str) -> Callable[[], None]:
@@ -130,7 +132,7 @@ class ViewHandler(BaseHTTPRequestHandler):
             return self._not_allowed
         raise AttributeError(name)
 
-    def do_GET(self) -> None:
+    def do_GET(self) -> None:  # noqa: N802
         try:
             self._route()
         except Exception:  # never crash the thread, never echo internals
@@ -146,7 +148,7 @@ class ViewHandler(BaseHTTPRequestHandler):
             return self._send(200, *static)
         api: Mapping[str, Callable[[str], None]] = {
             "/api/events": self._events,
-            "/api/integrity": lambda _q: self._json(200, self.viewer.feed.integrity()),
+            "/api/integrity": lambda _q: self._json(200, self.viewer.check.integrity()),
             "/api/state": lambda _q: self._json(200, self.viewer.state.snapshot()),
             "/api/meta": lambda _q: self._json(200, {"chain_note": CHAIN_NOTE}),
         }
@@ -165,8 +167,6 @@ class ViewHandler(BaseHTTPRequestHandler):
         self._json(200, self.viewer.feed.events(int(raw)))
 
 
-def make_server(host: str, port: int, viewer: Viewer) -> ThreadingHTTPServer:
+def make_server(host: str, port: int, viewer: Viewer) -> BoundedServer:
     handler = type("LiveViewHandler", (ViewHandler,), {"viewer": viewer})
-    server = ThreadingHTTPServer((host, port), handler)
-    server.daemon_threads = True
-    return server
+    return BoundedServer((host, port), handler)

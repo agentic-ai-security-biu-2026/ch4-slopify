@@ -13,10 +13,17 @@ import json
 import sys
 from collections.abc import Mapping
 from dataclasses import dataclass
-from http.server import ThreadingHTTPServer
 from urllib.parse import parse_qs, urlsplit
 
-from clausewall.signed_link import Answer, JsonHandler, is_nonce, refusal, signature_problem
+from clausewall.bounded_http import BoundedServer
+from clausewall.signed_link import (
+    Answer,
+    JsonHandler,
+    is_nonce,
+    refusal,
+    serve_json,
+    signature_problem,
+)
 
 from .protocol import RefusedError, is_checkpoint
 from .store import StoreError, WitnessStore
@@ -93,6 +100,6 @@ class WitnessHandler(JsonHandler):
         self.send_answer(answer)
 
 
-def make_server(host: str, port: int, witness: Witness) -> ThreadingHTTPServer:
+def make_server(host: str, port: int, witness: Witness) -> BoundedServer:
     handler = type("ClausewallWitnessHandler", (WitnessHandler,), {"witness": witness})
-    return ThreadingHTTPServer((host, port), handler)
+    return serve_json(host, port, handler)

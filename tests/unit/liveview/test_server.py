@@ -171,7 +171,10 @@ def test_a_missing_log_is_no_gateway_not_an_error(
         "more": False,
         "broken": None,
     }
-    assert _get(view, "/api/integrity") == {"exists": False}
+    assert _get(view, "/api/integrity") == {
+        "exists": False,
+        "signatures": {"state": "not_checked", "detail": "no witness public key configured"},
+    }
 
 
 def test_an_empty_log_is_empty_and_intact(
@@ -214,7 +217,8 @@ def test_integrity_on_the_live_log_and_on_a_tampered_one(
     play_black_friday(night)
     data = _get(view, "/api/integrity")
     assert isinstance(data, dict)
-    assert data["hash_chain"] == "consistent" and data["signatures_checked"] is False
+    assert data["hash_chain"] == "consistent"
+    assert data["signatures"]["state"] == "not_checked"
     assert data["lines"] == night.audit_path.read_bytes().count(b"\n")
     tampered = tmp_path / "tampered.jsonl"
     raw = night.audit_path.read_bytes()
@@ -225,8 +229,8 @@ def test_integrity_on_the_live_log_and_on_a_tampered_one(
     meta = _get(view, "/api/meta")
     assert meta == {
         "chain_note": (
-            "hash chain recomputed here; signatures are not checked here: "
-            "run `clausewall audit verify`"
+            "hash chain and the witness's signatures are checked here, with its public key if "
+            "one is configured; line HMACs and anchors are not: run `clausewall audit verify`"
         )
     }
 

@@ -14,10 +14,10 @@ from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
-from http.server import ThreadingHTTPServer
 
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
+from clausewall.bounded_http import BoundedServer
 from clausewall.canonical import CanonicalJsonError, sha256_json, utc_text
 from clausewall.signed_link import (
     Answer,
@@ -26,6 +26,7 @@ from clausewall.signed_link import (
     exchange,
     is_nonce,
     refusal,
+    serve_json,
 )
 
 from .protocol import (
@@ -149,6 +150,6 @@ class CheckerHandler(JsonHandler):
         self.send_answer(answer)
 
 
-def make_server(host: str, port: int, checker: Checker) -> ThreadingHTTPServer:
+def make_server(host: str, port: int, checker: Checker) -> BoundedServer:
     handler = type("ClausewallCheckerHandler", (CheckerHandler,), {"checker": checker})
-    return ThreadingHTTPServer((host, port), handler)
+    return serve_json(host, port, handler)
