@@ -15,7 +15,9 @@ change configuration, restart services and manage environments. To keep the agen
 broad credentials to every environment, including production.
 
 Slopify had good rules. They were written in its operations runbook, in plain English, and
-pasted into the agent's system prompt:
+pasted into the agent's system prompt. This was the old, loose wording; our compiler refuses all
+three sentences and asks what they mean. The rules it compiles are in
+[policies/slopify-runbook.md](policies/slopify-runbook.md):
 
 - *"During a change freeze, nobody touches production."*
 - *"Deleting a production environment needs two engineers."*

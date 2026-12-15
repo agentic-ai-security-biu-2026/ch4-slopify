@@ -97,7 +97,7 @@ agent ──► Clausewall gateway ──► (optional preflight) lab mcp-gatewa
 | `clausewall/sql_statements.py` | The approved SQL writes of `policies/statements.yaml`, and the tokens both SQL readers use |
 | `clausewall/witness/` | Separate service: signs the audit log's length and head, and never signs a shorter or different one |
 | `clausewall/checker/` | Separate service: runs the safety checks, probes the environments, signs what it found |
-| `clausewall/auditcheck/` | `clausewall audit check`: an independent checker that re-derives every decision from the signed audit log, without importing the gateway's decision code; it verifies Ed25519 signatures with its own code (`ed25519.py`) |
+| `clausewall/auditcheck/` | `clausewall audit check`: an independent checker that re-checks every executed call from the signed audit log, without importing the gateway's decision code; it verifies Ed25519 signatures with its own code (`ed25519.py`) |
 | `clausewall/suggest/` | `clausewall suggest`: a language model proposes a rule in the grammar's shapes (from any language); only a sentence the real parser accepts is shown, and nothing is written or signed by it |
 | `clausewall/second_reader/` | The measured, not wired-in, language-model reader for status posts ([TRACE.md §14](TRACE.md#14-a-live-model-through-the-gateway)) |
 | `clausewall/liveview/` | The read-only live view for the projector (GET only, loopback) |

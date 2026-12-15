@@ -88,7 +88,7 @@ What the gateway trusts (CONTRACTS §14): its own clock, the pinned bundle (incl
 
 ## 4. Threats and the control for each
 
-Status: **blocked** (held before the red-team), **fixed** (worked once, fixed, test kept), **residual** (documented in §5). Proof is a test function in tests/redteam/ (or in tests/unit/, marked "unit"), a TRACE section or a demo act. `.venv/bin/pytest -m redteam` runs them; 16 are strict expected failures that document the open gaps (15 for R4, 1 for R1).
+Status: **blocked** (held before the red-team), **fixed** (worked once, fixed, test kept), **residual** (documented in §5). Proof is a test function in tests/redteam/ (or in tests/unit/, marked "unit"), a TRACE section or a demo act. `.venv/bin/pytest -m redteam` runs them; 16 are strict expected failures that document the open gaps (14 for R4, 1 for R1).
 
 | ID | Attacker | Threat | Control | Proof | Status |
 |---|---|---|---|---|---|

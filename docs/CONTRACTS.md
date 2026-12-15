@@ -245,7 +245,8 @@ with the count. `approve` refuses cut args, with or without `--yes`, unless `--f
 - **Sessions**: one current session per principal, in gateway memory. No `X-Session-Id` →
   `no_session`; not the current one → `session_mismatch`. Per session: elevations, checked config
   hashes and the evidence for claims (§5). Gateway-wide: the order of calls, when the last change
-  to each environment finished and whether one is in flight. Per principal: the environments it
+  to each environment finished and whether one is in flight or got no answer (it may still land, so nothing is reported
+  healthy there until the gateway restarts). Per principal: the environments it
   changed.
 - **Grants** are records in gateway memory, also written as `grant` lines. A restart loses grants,
   sessions and pending requests (fail closed). Approvals are bound to the held call, not to a
@@ -473,8 +474,9 @@ may ignore the marker (R4).
 
 A separate service with its own Ed25519 key. It runs the safety checks itself
 (`policies/safety_checks.yaml`) and probes each environment itself, so the platform cannot vouch for
-itself. It keeps no state. It is stricter than Slopify's own checks (§12.3): `version` must hold
-something, and `skip_checks` must be absent or `false` at every depth and in any spelling.
+itself. It keeps no state. It is stricter than Slopify's own checks (§12.3): `version` must not be
+empty, and `skip_checks` must be absent or `false` at every depth, in upper or lower case. Look-alike
+letters in that key are not caught, and a `version` of `0` passes ([LIMITATIONS.md](LIMITATIONS.md)).
 
 - `POST /attest` with `{"kind": "safety", "nonce", "config"}` or `{"kind": "health", "nonce",
   "environments": [...]}` → 200 `{"attestation", "signature"}`, 400 `malformed`, 502 `probe_failed`.
@@ -735,7 +737,7 @@ error, one `file:line: message` each.
   rule id in letters that only look like ASCII (`clausewall/compiler/lookalikes.py`), an unclosed comment and an unclosed fence are errors too. A bullet inside code is an
   example, not a rule.
 
-**The grammar never guesses.** Each refusal names the slot and asks a question. Among them:
+**The grammar is built to ask, not guess** (known misses: [LIMITATIONS.md](LIMITATIONS.md#readings-that-are-wrong-or-too-wide)). Each refusal names the slot and asks a question. Among them:
 
 - `symbol`: any symbol it does not read is named and refused (`>1 engineer`, `!production`,
   `staging/production`). Read: commas, the full stop, apostrophes, `-` and `_` inside a word, a time

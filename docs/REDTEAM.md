@@ -5,7 +5,7 @@ We attacked our own gateway and compiler, in process, against the committed demo
 prompt-injected) and **an insider** who can edit files between the English runbook and the running
 policy.
 
-Every attack is a test asserting the *safe* outcome: `pytest -m redteam`, **862 passed, 15 strict
+Every attack is a test asserting the *safe* outcome: `pytest -m redteam`, **864 passed, 15 strict
 xfails**. An attack that still works is an `xfail(strict=True)` whose reason states the weakness; if
 someone fixes it, the suite fails until the marker is removed. The 15 are 14 for R4 and 1 for R1: 11
 weaknesses that still work and 4 honest posts that are refused. Ten of the 11 are lies that P4 lets
@@ -67,7 +67,7 @@ is evaluated as `drop_database`: two approvals on production, denied in the free
 |---|---|---|---|
 | Any write that is not an approved statement: `DROP`, `DELETE` with no `WHERE`, a `WHERE` that matches every row, `MERGE`, an upsert, `GRANT`, a planted view or trigger, a second statement | two approvals; denied in the freeze | `test_sql__a_destructive_statement_is_evaluated_as_drop_database`, `test_sql__still_frozen_in_the_freeze` | **fixed** |
 | The 565 SQL strings that earlier attacks used | none is a plain write or a plain read | `test_sql__every_statement_attacked_in_earlier_rounds_runs_nothing` (`tests/corpus/sql_not_plain.json`) | **fixed** |
-| Write, drop or call an unlisted function through the read tool `db_query` | it must be one plain `SELECT` the gateway reads to the end, with listed functions only; else `sql_unreadable` | `test_sql__db_query_runs_one_plain_select_or_nothing` | **fixed** |
+| Write, drop or call an unlisted function through the read tool `db_query` | it must be one plain `SELECT` the gateway reads to the end, with listed functions only; else `sql_unreadable`. Open: on SQLite, `SELECT * FROM pragma_optimize` is read as a plain table and can write statistics | `test_sql__db_query_runs_one_plain_select_or_nothing` | **fixed**, one SQLite case open |
 | Hide a word: comments, escapes, `$$`, backticks, `[ ]`, look-alike letters | the reader refuses the sign; in a `db_write` that means two approvals | `test_sql__every_statement_attacked_in_earlier_rounds_runs_nothing` | **fixed** |
 | Escape a rule that names only `db_write`, by sending a `DROP` through it | a re-read call must pass the rules of both tools | `test_a_db_write_rule_still_holds_a_call_re_read_as_drop_database` | **fixed** |
 | Spend approvals of one SQL on another | approvals bind to the exact args | `test_sql__approvals_bind_to_the_exact_sql` | blocked |

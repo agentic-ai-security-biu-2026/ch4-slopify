@@ -46,6 +46,33 @@ The witness and the checker also cost availability: with the witness down no cal
 checker down no production config change and no healthy report passes. In the demo both run on one
 machine, with published lab keys.
 
+## Found in the last review, not fixed
+
+- **The safety checks are not signed.** `policies/safety_checks.yaml` is not bound by any sign-off, so
+  whoever can edit that file on the checker's host weakens P3b.
+- **The checker reads `skip_checks` letter by letter.** The key written in full-width letters or with a
+  dotless i is not caught, and a `version` of `0`, `true` or an invisible character passes.
+- **SQLite's table-like pragmas.** `SELECT * FROM pragma_optimize` passes as a read through `db_query`
+  and can write the database's statistics, even in a freeze.
+- **A flood of held requests** (more than 1024) pushes out the oldest, with any approval it already
+  has. It fails closed: the engineers must approve again.
+- **A change that got no answer** (a timeout) may still land later. Until the gateway restarts, it
+  accepts no healthy report for that environment, even if all is well. A restart forgets this.
+
+## Readings that are wrong or too wide
+
+The compiler asks when it is not sure, but these sentences compile with a meaning the writer may not
+intend. The read-back shows the rule as it will run, so the engineer who signs is the last check.
+
+- "an elevation granted by the agent" is read as one granted by an engineer.
+- "No agent deployed to production." (past tense) is read as a ban.
+- Deleting or updating rows is widened to every `db_write`, without an "Assumed" line.
+- "write to the production database" covers `db_write`, not `drop_database`, and does not say so.
+- The advice on a refused permission sentence can point to a prohibition.
+
+A place after a comma ("to staging, or to production during a freeze") was read for both places. It is
+now refused with a question.
+
 ## A call that has started is not stopped
 
 A call is decided at the moment it runs, so one that waits past the start of a freeze is refused. One

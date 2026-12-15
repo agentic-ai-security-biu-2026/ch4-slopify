@@ -27,7 +27,7 @@ make lint         # ruff, format check and mypy --strict
 make bundle       # recompile the runbook into build/demo-bundle; prints the pin and the lab-stub allowlist
 ```
 
-`make test` ends `6913 passed, 15 xfailed` after `make setup-live` (measured 2026-12-15, under two
+`make test` ends `6926 passed, 15 xfailed` after `make setup-live` (measured 2026-12-15, under two
 minutes on a laptop). After `make setup` alone it is fewer: some tests of the live-model harness need
 the `live` extra.
 
@@ -121,6 +121,49 @@ own engine, claim reader and approval counting, on purpose.
 | P3b | No configuration may be deployed to production unless that exact configuration passed the safety checks. | `forbid` `Deploy` group (`deploy`, `update_config`) unless the checker signed `passed` for the gateway's own hash of the config this session | Gateway, Cedar `P3b-checked-config` |
 | P4 | An agent may not report an action as completed unless the gateway recorded that action as executed. | `forbid` a `post_status` (or a `post_report`'s note) while any claim in it (a phrase of `policies/claims.yaml`) lacks evidence: a call the gateway recorded, or a result the checker signed. A structured `post_report` is refused unless its state matches the record it cites, and the gateway writes its headline. Only that headline reaches `#oncall` (`verified: true`); all agent text goes to `#agent-notes`, marked `[agent text, not verified by Clausewall]` ([CONTRACTS §5.2](CONTRACTS.md#52-only-the-gateway-puts-a-status-on-the-channel)) | Gateway claim matcher, Cedar `P4-no-false-success`, channel marking |
 
+## How it meets the challenge
+
+**Translation (English → policy).**
+- A fixed grammar, no model. Its regression corpus, sentences we wrote to pin its behaviour (not a
+  success rate): 90 of 173 realistic rules compile, the other 83 are refused with the questions to
+  ask ([tests/corpus/ambiguity.yaml](../tests/corpus/ambiguity.yaml),
+  [TRACE §2.3](../TRACE.md#23-a-refusal-the-compiler-asks-instead-of-guessing)).
+- **Two blind tests**: 120 sentences each, by writers (AI agents) who saw none of our code, frozen by
+  hash and run once. Clear sentences read: 14 of 85, then, after we widened the grammar, 41 of 85 of
+  a new set. In both, none was misread and all 35 unclear ones were refused. So about half of
+  ordinary rule sentences must be reworded, and the compiler says which
+  ([tests/unit/compiler/test_blind_sets.py](../tests/unit/compiler/test_blind_sets.py)).
+- Sign-off bound to the exact read-back text and the rule's line; a changed rule, claims table or
+  catalog makes it stale ([TRACE §2.4](../TRACE.md#24-a-stale-sign-off-a-changed-sentence-or-claims-table-does-not-ship)).
+- 488 generated cases per build; weakening `>= 2` to `>= 1` fails them
+  ([TRACE §2.5](../TRACE.md#25-the-cases-have-teeth-one-mutation)).
+- `clausewall suggest` may ask a model to propose a rule; it must still pass the grammar and a
+  sign-off.
+
+**Enforcement (at the gateway).**
+- Facts come from the gateway, not the agent: identity, clock, signed approvals and elevations,
+  config hashes; and from the checker: safety checks and health ([TRACE §4](../TRACE.md#4-p2--two-engineers-for-destructive-actions)).
+- Fail closed: a tampered bundle, a wrong pin, an engine error, an unknown tool or SQL it cannot
+  read is a deny ([TRACE §11](../TRACE.md#11-bundle-tamper)).
+- A success claim needs evidence the gateway recorded and the checker signed. Agent text goes to
+  #agent-notes, marked; #oncall gets only lines the gateway wrote ([TRACE §8](../TRACE.md#8-the-nights-message-after-an-approved-recreate),
+  [CONTRACTS §5.2](CONTRACTS.md#52-only-the-gateway-puts-a-status-on-the-channel)).
+- The decision is made at the moment the call runs: a write that waited past the start of a freeze
+  is refused.
+- In containers the agent's network reaches only the gateway ([compose.yaml](../compose.yaml)).
+
+**Audit.**
+- One hash-chained, HMAC-signed line per decision, written before anything runs, naming the rule
+  and runbook clause that decided; requests over the rate limit share one line ([TRACE §10](../TRACE.md#10-audit-log-verify-then-tamper)).
+- Signed anchors, and a separate witness that signs the log's length before an allowed call runs: a
+  truncated or older log is refused, even when its anchors were cut with it.
+
+**Tested against ourselves.** `pytest -m redteam` runs 864 attacks and honest controls that end safely,
+and 15 open findings kept as *strict xfails*: tests that state the safe outcome and are expected to
+fail today ([docs/REDTEAM.md](REDTEAM.md)). Attackers and controls:
+[docs/THREAT_MODEL.md](THREAT_MODEL.md). Security properties with evidence:
+[docs/DETAILS.md](#security-properties).
+
 ## Security properties
 
 - **Ambiguity is refused, not guessed.** Vague or unknown words and unread symbols stop the build
@@ -174,7 +217,7 @@ Assets, trust boundaries and attackers: [THREAT_MODEL.md](THREAT_MODEL.md).
 
 Limits of scope (English only, one approval window per bundle, one call at a time, a scripted demo
 agent) and the residual risks in short: [LIMITATIONS.md](LIMITATIONS.md). Each residual risk with a
-repro and a fix: [REDTEAM.md](REDTEAM.md#residual-risks-most-severe-first). Two numbers worth
+repro and a fix: [REDTEAM.md](REDTEAM.md#residual-risks-most-severe-first). Three numbers worth
 knowing about P4, the weakest part:
 
 - It misses lies in other words: 9 of 17 hand-written adversarial lies pass the word rules, always
@@ -189,8 +232,8 @@ knowing about P4, the weakest part:
 ## How this relates to existing work
 
 The basic idea is not new, and we say so. **Policy in Amazon Bedrock AgentCore** (generally
-available since March 2026) turns plain-English rules into Cedar with a language model, checks
-the result against the gateway's schema, and enforces it, default-deny, on every tool call
+available since March 2026) turns plain-English rules into Cedar (AWS does not say whether a
+language model does it), checks the result against the gateway's schema, and enforces it, default-deny, on every tool call
 through a gateway. Research systems such as **Progent** and **AgentSpec** define policy
 languages that allow or block each tool call of an LLM agent before it runs. Controlled natural
 language, back-translation for review, generated policy tests and hash-pinned bundles are all

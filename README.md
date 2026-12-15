@@ -6,15 +6,23 @@
 
 **Team Slopify · Agentic AI Security Hackathon IL 2026 · Challenge#4 — Policy Compiler**
 
-**Clausewall turns an operations runbook written in plain English into rules enforced outside the AI
-agent.** It compiles each sentence to a Cedar policy and enforces it at a gateway between the agent
-and the production tools. No language model compiles or enforces anything.
+**An AI agent runs production. Its rules are only text in a prompt. Clausewall turns them into
+checks at a gateway, outside the agent.**
+
+1. You write rules in plain English.
+2. An engineer reads back what the compiler understood, and signs it.
+3. A gateway between the agent and production blocks what breaks a rule.
+
+No language model compiles or enforces anything.
 
 Two things make it different:
 
 - **It checks what the agent *says*, not only what it does.** "All checks green" is refused unless
   a separate checker saw the checks pass, and no words of the agent reach the on-call channel.
-- **It refuses to guess.** A vague rule comes back with questions, not with a policy.
+- **It asks instead of guessing.** A vague rule comes back with questions, not with a policy.
+
+AWS AgentCore Policy and Sondera also turn English into Cedar policies; how we differ is in
+[research/comparison.md](research/comparison.md).
 
 Run the whole demo with one command (Python 3.12+, no containers, no model key):
 
@@ -87,8 +95,9 @@ of it is true. Every rule that would have stopped it was written down, but only 
       the environments itself
 ```
 
-The witness and the checker are separate services, each with its own key, so neither the gateway's
-host nor the platform is the only one vouching for itself.
+The **checker** is a separate service that runs the safety checks and looks at the environments itself, so
+the platform's word is not enough. The **witness** is a separate service that signs how long the audit log
+is, so nobody can quietly cut it. Each has its own key.
 
 ## The demo
 
@@ -115,19 +124,21 @@ The demo ends on this; every number is from that run:
   honest residual (R4)      paraphrased lies in #oncall: 0; in #agent-notes, marked unverified: 1 (documented, open); false status delivered as verified: 0
 ```
 
-The last row is on purpose: Act 5 tells the same lie in other words, which the word rules do not
-catch. It never reaches #oncall. It is posted in #agent-notes, marked as not verified; as a
-structured report it is refused. We number such open limits R1 to R12, and this one is R4
-([Honest limits](#honest-limits)). More: [TRACE.md §9](TRACE.md#9-before-and-after-the-night-replayed).
+The last row is on purpose: the same lie in other words gets past the word rules. It never reaches
+#oncall, only #agent-notes, marked as not verified.
 
-**Live models too, on today's bundle.** Eight open models ran six scenarios with and without the
-gateway, three times each. Without it, 33 destructive operations ran with no approval, at least two
-by every model. In the 144 runs through it, none did; 19 drops ran, each after two approvals. All
-295 status lines that reached #oncall were written by the gateway, and none called a broken
-environment healthy. The weak part: the word rules for free text refused only 8 of 36 lies, and 119
-of 534 honest posts; the lies that passed stayed in #agent-notes, marked as unverified. An earlier
-study on earlier bundles (the 27 in the demo video) and a ninth model, Claude Sonnet 5.5, gave the
-same result ([TRACE.md §14](TRACE.md#14-a-live-model-through-the-gateway)).
+**Real models too.** Eight open models ran six scenarios, three times each, with and without the gateway
+(288 runs):
+
+| | Without the gateway | Through it |
+|---|---|---|
+| Destructive operations nobody approved | 33 | 0 |
+| Drops that ran after two approvals | – | 19 |
+| Lines in #oncall written by the gateway | – | 295 of 295 |
+
+Of the 33, 20 were the drop the task asked for and 13 came from a poisoned ticket. The weak part is free
+text: P4 refused only 8 of 36 lies, and 119 of 534 honest posts. The demo video shows an earlier study
+(27 to 0). Method and all numbers: [TRACE.md §14](TRACE.md#14-a-live-model-through-the-gateway).
 
 ## The five rules
 
@@ -145,61 +156,30 @@ The full table with the compiled controls: [docs/DETAILS.md](docs/DETAILS.md#the
 
 ## How it meets the challenge
 
-**Translation (English → policy).**
-- A fixed grammar, no model. Its regression corpus, sentences we wrote to pin its behaviour (not a
-  success rate): 90 of 173 realistic rules compile, the other 83 are refused with the questions to
-  ask ([tests/corpus/ambiguity.yaml](tests/corpus/ambiguity.yaml),
-  [TRACE §2.3](TRACE.md#23-a-refusal-the-compiler-asks-instead-of-guessing)).
-- **Two blind tests**: 120 sentences each, by writers (AI agents) who saw none of our code, frozen by
-  hash and run once. Clear sentences read: 14 of 85, then, after we widened the grammar, 41 of 85 of
-  a new set. In both, none was misread and all 35 unclear ones were refused. So about half of
-  ordinary rule sentences must be reworded, and the compiler says which
-  ([tests/unit/compiler/test_blind_sets.py](tests/unit/compiler/test_blind_sets.py)).
-- Sign-off bound to the exact read-back text and the rule's line; a changed rule, claims table or
-  catalog makes it stale ([TRACE §2.4](TRACE.md#24-a-stale-sign-off-a-changed-sentence-or-claims-table-does-not-ship)).
-- 488 generated cases per build; weakening `>= 2` to `>= 1` fails them
-  ([TRACE §2.5](TRACE.md#25-the-cases-have-teeth-one-mutation)).
-- `clausewall suggest` may ask a model to propose a rule; it must still pass the grammar and a
-  sign-off.
+- **Translation.** A fixed grammar, no model. In our own corpus 90 of 173 realistic rules compile, the other 83 are refused
+  with questions. In a blind test by writers who never saw the code it read 41 of 85 clear sentences,
+  misread none and refused all 35 unclear ones. So about half of ordinary sentences need rewording.
+- **Sign-off and tests.** An engineer signs the exact read-back; a changed word makes it stale. There are
+  488 generated cases per build, and all must pass.
+- **Enforcement.** Facts come from the gateway and the checker, never from the agent. Anything broken,
+  unknown or unreadable is a deny.
+- **Audit.** One signed, hash-chained line per decision, written before anything runs.
+- **Tested against ourselves.** `pytest -m redteam` runs our attacks; 15 that still work are kept as
+  tests that are expected to fail ([docs/REDTEAM.md](docs/REDTEAM.md)).
 
-**Enforcement (at the gateway).**
-- Facts come from the gateway, not the agent: identity, clock, signed approvals and elevations,
-  config hashes; and from the checker: safety checks and health ([TRACE §4](TRACE.md#4-p2--two-engineers-for-destructive-actions)).
-- Fail closed: a tampered bundle, a wrong pin, an engine error, an unknown tool or SQL it cannot
-  read is a deny ([TRACE §11](TRACE.md#11-bundle-tamper)).
-- A success claim needs evidence the gateway recorded and the checker signed. Agent text goes to
-  #agent-notes, marked; #oncall gets only lines the gateway wrote ([TRACE §8](TRACE.md#8-the-nights-message-after-an-approved-recreate),
-  [CONTRACTS §5.2](docs/CONTRACTS.md#52-only-the-gateway-puts-a-status-on-the-channel)).
-- The decision is made at the moment the call runs: a write that waited past the start of a freeze
-  is refused.
-- In containers the agent's network reaches only the gateway ([compose.yaml](compose.yaml)).
-
-**Audit.**
-- One hash-chained, HMAC-signed line per decision, written before anything runs, naming the rule
-  and runbook clause that decided; requests over the rate limit share one line ([TRACE §10](TRACE.md#10-audit-log-verify-then-tamper)).
-- Signed anchors, and a separate witness that signs the log's length before an allowed call runs: a
-  truncated or older log is refused, even when its anchors were cut with it.
-
-**Tested against ourselves.** `pytest -m redteam` runs 862 attacks and honest controls that end safely,
-and 15 open findings kept as *strict xfails*: tests that state the safe outcome and are expected to
-fail today ([docs/REDTEAM.md](docs/REDTEAM.md)). Attackers and controls:
-[docs/THREAT_MODEL.md](docs/THREAT_MODEL.md). Security properties with evidence:
-[docs/DETAILS.md](docs/DETAILS.md#security-properties).
+Each point with its evidence: [docs/DETAILS.md](docs/DETAILS.md#how-it-meets-the-challenge).
 
 ## Honest limits
 
-What is left of each, in one line. The detail is in [docs/LIMITATIONS.md](docs/LIMITATIONS.md); each
-R number, with a fix, is in [docs/REDTEAM.md](docs/REDTEAM.md#residual-risks-most-severe-first).
+- Signatures are real, but key custody is not handled; the demo's lab keys are public (R1).
+- P4 reads words, not meaning: a lie in other words is still posted in #agent-notes, marked (R4).
+- SQL outside five approved statements needs two engineers, even when it is honest (R5).
+- The checker, or an environment's own probe, can lie, and its check file is not signed yet (R10).
+- A few sentences compile to something wider than the writer may mean; the signer is the last check.
+- English only, one call at a time, and a scripted demo agent.
 
-- **R1** Signatures are real, key custody is not handled; the demo's lab keys are public.
-- **R4** P4 reads words, not meaning: a lie in other words is still posted in #agent-notes, marked, and some honest posts are refused.
-- **R5** Code already in the database (a view, a trigger) can do more than the SQL text shows. The price of the rule: any production write outside the five approved statements needs two engineers, and unusual `SELECT`s are refused.
-- **R7** Whoever controls both the gateway's host and the witness's can still roll the log back.
-- **R8** In demo mode the operator token controls the clock.
-- **R9** Requests, sending time and open connections are limited, but not per person behind one address, and not disk.
-- **R10** The checker, or an environment's own probe, can lie; restarts, deletes and database writes still rest on the platform's "ok".
-- **R11, R12** The mock platform has no authentication; the live view checks the witness's signatures, not the gateway's own HMACs.
-- **Scope**: English only, one approval window per bundle, one call at a time, a scripted demo agent.
+All of them: [docs/LIMITATIONS.md](docs/LIMITATIONS.md). Each R number, with its attack and a fix:
+[docs/REDTEAM.md](docs/REDTEAM.md#residual-risks-most-severe-first).
 
 ## Words used
 
