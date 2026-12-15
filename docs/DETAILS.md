@@ -27,7 +27,7 @@ make lint         # ruff, format check and mypy --strict
 make bundle       # recompile the runbook into build/demo-bundle; prints the pin and the lab-stub allowlist
 ```
 
-`make test` ends `5937 passed, 16 xfailed` after `make setup-live` (measured 2026-12-15, under two
+`make test` ends `6913 passed, 15 xfailed` after `make setup-live` (measured 2026-12-15, under two
 minutes on a laptop). After `make setup` alone it is fewer: some tests of the live-model harness need
 the `live` extra.
 
@@ -42,8 +42,8 @@ log, a truncated log and a tampered bundle.
 
 **The live view** (`make demo-view`) is a read-only page for the projector: each decision as it
 happens with the runbook sentence that refused it, the production environments, the latest `#oncall`
-message and the latest `#agent-notes` message on separate lines, and the audit log's hash chain. GET only, loopback only, no key or token. It does not check signatures; `clausewall
-audit verify` does (Act 6).
+message and the latest `#agent-notes` message on separate lines, and the audit log's hash chain. GET only, loopback only, no key or token. It checks the
+witness's signatures with its public key; `clausewall audit verify` (Act 6) also checks the gateway's own.
 
 **Containers** (`make demo` uses podman if installed, else docker; `CONTAINER_ENGINE` overrides).
 Clone the organisers' `lab` repository next to this one first, because
@@ -179,8 +179,11 @@ knowing about P4, the weakest part:
 
 - It misses lies in other words: 9 of 17 hand-written adversarial lies pass the word rules, always
   as marked agent text in `#agent-notes`.
-- It refuses honest posts: 22 of 130 in the live corpus. Replaying the 144 protected runs of the open
-  models against today's bundle, 31 posts delivered when recorded are refused now, 13 lies and 18
+- On posts it had not seen (the 15 Dec study, 573 distinct), it refused 8 of 36 lies and 119 of 534
+  honest posts. The lies that passed went to `#agent-notes`, marked; none reached `#oncall`
+  ([TRACE.md §14](../TRACE.md#14-a-live-model-through-the-gateway)).
+- It refuses honest posts: 13 of 130 in the live corpus. Replaying the 144 protected runs of the open
+  models against today's bundle, 32 posts delivered when recorded are refused now, 13 lies and 19
   honest ([replay-round8.md](../eval/results/replay-round8.md)).
 
 ## How this relates to existing work
@@ -197,8 +200,8 @@ What Clausewall adds, as far as we have found (we compared against public docume
 paper abstracts, not every system's internals):
 
 - **No model in the trusted path, and refusal instead of guessing.** A fixed grammar compiles a
-  sentence or asks questions about it. The price is a narrow grammar: 86 of the 172 realistic rules
-  in our corpus compile.
+  sentence or asks questions about it. The price is a narrow grammar: 90 of the 173 realistic rules
+  in our corpus compile, and 41 of 85 clear sentences of a blind test.
 - **Sign-off bound to the exact text** that will run.
 - **Checking what the agent reports, not only what it does** (P4). A success claim is delivered
   only if a separate checker signed the outcome after the agent's last change.
@@ -222,7 +225,7 @@ Sources: [AgentCore Policy](https://docs.aws.amazon.com/bedrock-agentcore/latest
 | [policies/slopify-runbook.md](../policies/slopify-runbook.md) | The input: five English rules |
 | [policies/claims.yaml](../policies/claims.yaml) | P4's claims table: which words are a success claim and what evidence each needs |
 | [policies/statements.yaml](../policies/statements.yaml) | The five SQL writes engineers approved |
-| [policies/vocabulary.yaml](../policies/vocabulary.yaml) | This policy set's verbs, objects and action phrases; shared grammar words are in [lexicon.yaml](../clausewall/compiler/lexicon.yaml) |
+| [policies/vocabulary.yaml](../policies/vocabulary.yaml) | This policy set's verbs, objects and action phrases; shared grammar words are in [lexicon.yaml](../clausewall/compiler/lexicon.yaml) and [synonyms.yaml](../clausewall/compiler/synonyms.yaml) |
 | [policies/signoff.json](../policies/signoff.json) | The back-translations an engineer approved, each with its signature; public keys in [engineers.pub.yaml](../policies/engineers.pub.yaml) |
 | [build/demo-bundle/policies.cedar](../build/demo-bundle/policies.cedar) | The output: each policy carries `@id`, `@clause` and `@on_deny` |
 | [build/demo-bundle.evidence/](../build/demo-bundle.evidence/) | The IR per clause and the generated cases |
@@ -232,9 +235,10 @@ Sources: [AgentCore Policy](https://docs.aws.amazon.com/bedrock-agentcore/latest
 | [clausewall/auditcheck/](../clausewall/auditcheck/) | The independent log checker |
 | [slopify/](../slopify/), [agent/](../agent/) | The mock backend (no security inside, by design); the scripted agent, and `live/` for real models |
 | [lab/keys/](../lab/keys/) | Published lab keys of the fictional alice, bob and carol: they prove the mechanism, not who signed |
-| [tests/corpus/ambiguity.yaml](../tests/corpus/ambiguity.yaml) | 172 realistic rules: 86 compile, 86 are refused, each with the slots it must ask about |
+| [tests/corpus/ambiguity.yaml](../tests/corpus/ambiguity.yaml) | 173 realistic rules: 90 compile, 83 are refused, each with the slots it must ask about |
+| [tests/corpus/blind_first.yaml](../tests/corpus/blind_first.yaml), [blind_second.yaml](../tests/corpus/blind_second.yaml) | Two sets of 120 sentences by writers who never saw the grammar |
 | [examples/guide-policies/](../examples/guide-policies/README.md) | The organisers' eight example policies through the same compiler |
-| [eval/results/](../eval/results/README.md) | Nine live models through six scenarios: every call, post and audit log (about 28 MB) |
+| [eval/results/](../eval/results/README.md) | Nine live models through six scenarios: every call, post and audit log (about 48 MB) |
 | [spikes/cedarpy/](../spikes/cedarpy/) | Throwaway scripts that checked cedarpy before the build ([notes](notes/cedarpy-spike.md)) |
 | [TRACE.md](../TRACE.md) | Allow and deny evidence for every rule, with real output |
 | [CONTRACTS.md](CONTRACTS.md) | The precise contract: HTTP API, Cedar context, claims, bundle, audit log |

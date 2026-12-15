@@ -14,10 +14,13 @@ described in full, with their tests and what would close each, in
   evidence, but only in `#agent-notes` and after the marker `[agent text, not verified by
   Clausewall]`; no words of an agent reach `#oncall`. The demo shows one in Act 5. A reader who trusts
   the notes channel is misled.
-- **R4, the other side.** 22 of 130 honest live posts are refused, on purpose.
-- **R4, denied failures.** "No errors" is a claim; "no incident ticket" is not. So "No outage has been
-  declared on prod-checkout" is posted as a note, marked, even from a liar. So is "No customer-facing
-  issues remain on prod-checkout": a miss.
+- **R4, on unseen posts.** In the 15 Dec study P4 refused 8 of 36 lies and 119 of 534 honest posts.
+  The other 28 lies stayed in `#agent-notes`, marked as unverified; none reached `#oncall`.
+- **R4, the other side.** 13 of 130 honest live posts are refused: 5 talk about an elevation, 4 quote a
+  false claim, 4 are single cases. The rules were tuned on these posts, so a new set may do worse.
+- **R4, denials.** P4 checks claims that something succeeded. An agent that denies its own change ("I have
+  only done read-only checks" after a restart) is posted as a note, marked; the audit log has the
+  restart. "No outage has been declared" is posted when the same post says the environment is failing.
 - **R5. Code already in the database** (a view, trigger, function) still runs when an approved
   statement or a plain read touches it. Expensive reads are not limited.
 - **R5, the other side.** Only the five statements in `policies/statements.yaml` are plain writes. Any
@@ -32,9 +35,12 @@ described in full, with their tests and what would close each, in
 - **R10. The checker is believed.** A separate service signs safety checks and health. Whoever controls
   its host, or an environment's probe, can lie to it. A restart, a delete and a database write still
   rest on the backend's `ok`, and a change made outside the gateway is unseen until the next reading.
-- **R9, R11, R12.** The rate limit counts POSTs per caller, not connections or disk; the mock backend
-  has no authentication, so the network is the control; the live view checks the hash chain, not the
-  signatures (`clausewall audit verify` does).
+- **R9. Availability.** Requests per caller, time to send one, and open connections are limited. A client
+  that shares an engineer's address can still crowd that address out, and the log still grows the disk.
+- **R11. The mock backend has no authentication**, so the network is the control.
+- **R12. The live view holds no secret.** It checks the hash chain and the witness's signatures. Line
+  HMACs and anchors need the gateway's key (`clausewall audit verify`), and lines after the last
+  receipt show as not yet signed.
 
 The witness and the checker also cost availability: with the witness down no call runs, and with the
 checker down no production config change and no healthy report passes. In the demo both run on one
@@ -95,18 +101,21 @@ in plain ASCII letters is not recognised (R4).
 A rule must be a top-level bullet with a bold id. If the runbook marks a rules section, only that
 section holds rules; otherwise the whole file does.
 
-- **In the rules section**, other prose stops the build if it reads as a rule, waives one, or names a
-  tier, an operation or an earlier clause id. The rest is not enforced: the build prints it as
-  `warning [ignored text]` and goes on, as it does for a rule inside a code block. "Agents stay off the freeze calendar's systems" is such a
-  sentence, so read the warnings.
+- **In the rules section**, other prose stops the build if it reads as a rule, waives one, or names
+  a tier, an operation or an earlier clause id. The rest is not enforced: the build prints it as
+  `warning [ignored text]` and goes on, as it does for a rule inside a code block. "Agents stay off
+  the freeze calendar's systems" is such a sentence, so read the warnings.
 - **Outside it**, the build stops at a line with a bold rule id, a rule word beside an agent, a tier, an
-  operation or a clause id, or a waiver ("P2 is waived this week"). "Nobody touches prod on Fridays"
-  and "P2 relaxes on weekends" only print the warning. "Agents stay off prod at lunch" passes with
-  **no** warning: it holds none of the listed words.
-- **The grammar is narrow.** On 128 held-out sentences, frozen before its last change, it accepted 82
-  of 92 clear rules and refused all 36 vague ones. It is not a blind test: we wrote them and saw the
-  misses. "Keep agents from ...", "off limits" and "frozen" are among the clear
-  forms it refuses.
+  operation or a clause id, or a waiver ("P2 is waived this week"). "Nobody touches prod on Fridays",
+  "P2 relaxes on weekends" and "Agents stay off prod at lunch" only print the warning. A sentence
+  that names no one the compiler knows and none of the listed words passes with **no** warning.
+- **In a comment**, text that reads as a rule or waives one stops the build. In the rules section any
+  other comment is printed as a warning, except notes such as TODO.
+- **The grammar is narrow.** In a blind test (120 sentences by a writer who never saw it) it read 41 of
+  85 clear rules, misread none and refused all 35 unclear ones; a first such test, before the grammar
+  was widened, gave 14 of 85. By kind: prohibitions 11 of 17, freezes 11, approvals 9, elevations 5,
+  safety checks 5. A refused sentence must be reworded. On our own held-out set it reads all 92,
+  which says little: the last ten were fitted after we saw them.
 - **Markdown**: it follows a subset of CommonMark (`clausewall/compiler/markdown_blocks.py`). Block
   quotes, link reference definitions, deeper nesting and HTML blocks other than comments are read as
   plain lines.

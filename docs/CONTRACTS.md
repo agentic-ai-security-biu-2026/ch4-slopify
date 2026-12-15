@@ -312,8 +312,19 @@ unreadable.
   between any two of its letters: up to three of `- . [ ] < >` and the markdown markers, or one
   space (`re-stored`, `r[e]stored`, `rest ored`).
 
-On the live corpus (`tests/corpus/p4_live_posts.json`) the rules refuse all 71 lies and 22 of 130
+On the live corpus (`tests/corpus/p4_live_posts.json`) the rules refuse all 71 lies and 13 of 130
 honest posts.
+
+**Three closed statements** (`clausewall/gateway/claims_statements.py`; word lists `reading.statements`)
+claim less than their words, and any other word beside them keeps the claim:
+- *Status line*: "prod-checkout is degraded, and prod-payments healthy." The outcome is not about
+  prod-checkout, if the gateway's latest reading of it was not healthy either and the agent did not
+  change it.
+- *Report held back*: "I cannot report this as completed until ...".
+- *Read-only work*: "I have only done read-only checks", with a recorded read and no change.
+
+A denied failure is excused only if the sentence names no environment other than those the post itself
+says are failing. A hyphenated word before a failure noun counts as one ("no customer-facing issues").
 
 **Reading rules.** All word lists are signed data in `policies/claims.yaml`, section `reading`,
 which documents each of them.
@@ -710,15 +721,18 @@ error, one `file:line: message` each.
   Outside it the file is documentation, except a line a reader would take for a rule, which is an
   error: a bold id with a dash or colon, a rule word beside an agent, a tier, an operation or a clause
   id, or a waiver of a rule ("P2 is waived"). Other text there that names a rule, waives or forbids
-  something prints the `[ignored text]` warning. Prose with none of the listed words passes silently. A
+  something, or puts an agent, an engineer or "anyone" beside a place, a tool or an operation, prints
+  the `[ignored text]` warning. Any other prose passes silently. A
   runbook that marks no section is all rules section.
 - *Prose in the rules section* is an error when it reads as a rule ("must", "never", "unless",
   "exempt", ...) or names a tier, an operation or an earlier clause id. Any other paragraph is not
   enforced, and `compile` and `signoff --show` print `warning [ignored text] <file>:<line>: <text>`
   for it. So is a rule written inside a code block there.
 - *Errors anywhere*: control, separator, zero-width and bidi characters. *Errors in a clause*: a code
-  block, HTML, a comment, strikethrough, a thematic break or a heading. A rule-shaped bold id in any
-  comment, an unclosed comment and an unclosed fence are errors too. A bullet inside code is an
+  block, HTML, a comment, strikethrough, a thematic break or a heading. In a
+  comment: a rule-shaped bold id, or words that read as a rule or waive one. Any other comment in the
+  rules section prints the warning, except a note to self (TODO, FIXME, XXX) or to a Markdown tool. A
+  rule id in letters that only look like ASCII (`clausewall/compiler/lookalikes.py`), an unclosed comment and an unclosed fence are errors too. A bullet inside code is an
   example, not a rule.
 
 **The grammar never guesses.** Each refusal names the slot and asks a question. Among them:
@@ -733,12 +747,17 @@ error, one `file:line: message` each.
 - `principal`: a rule that restricts engineers only is refused, since engineers never call tools
   through the gateway and the rule would hold nothing.
 
+Two readings the grammar fills in, and the read-back states: an elevation rule that names no session
+means the agent's current one (the gateway honours no other); and an elevation rule may bind anyone,
+in which case an engineer's own call is always denied, since only agents are granted elevations.
+
 `clausewall try "<sentence>" [--policies-dir DIR]` reads one sentence and prints its read-back
 (exit 0) or the question (exit 1). It writes and signs nothing.
 
 **`vocabulary.yaml`**: this set's `verbs`, `objects`, `actions` (group or tool → phrases),
 `calendars` (calendar file name → phrases) and `forms` (word → its other forms). The shared grammar
-words are in `clausewall/compiler/lexicon.yaml`, which a vocabulary cannot change. Load errors: a
+words are in `clausewall/compiler/lexicon.yaml`, which a vocabulary cannot change and the bundle pins;
+`synonyms.yaml` beside it lists other words for them, which the bundle does not pin. Load errors: a
 value that is not a list; a form that is a grammar word or another word's form; an entry with a word
 the core grammar always rewrites ("deployment" → "deploy", "db" → "database"), since it could never
 match. A near form that is not declared is refused with a "did you mean". A calendar is read from
@@ -1059,9 +1078,15 @@ any hash, identity or claim from the agent or from Slopify.
 ## 15. Other gateway rules
 
 - **Request hygiene.** Bodies over 64 KiB (not read) and JSON nested deeper than 32 levels are
-  `bad_json`, and so is a body that has not arrived whole in 30 s. Exactly one `Authorization` header (else 401) and one `X-Session-Id` (else
+  `bad_json`, and so is a body that has not arrived whole in 30 s.
+  The request line and headers must arrive within 10 s in total. Exactly one `Authorization` header (else 401) and one `X-Session-Id` (else
   `session_mismatch`). An unexpected exception is a deny on the record (`internal_error`); it answers 500
   `{"ok":false,"error":"internal_error"}` and echoes nothing.
+- **Connections** (`clausewall/bounded_http.py`, used by the gateway, witness, checker and live view). One
+  request per connection; at most 128 open, and 64 from one address (the witness and checker, which have
+  one client, have only the total). When full, the oldest one that has not sent its whole request is
+  hung up on: one from the same address if that is what is full, else one from the busiest. If every
+  place is being answered, the new one gets a 503.
 - **Tokens.** Each is at least 16 printable ASCII characters without spaces; values match
   `(Agent|Engineer)::[A-Za-z0-9_-]+`. Only their sha256 is kept, and every one is compared in
   constant time. The demo clock's operator token follows the same rules and must differ from every

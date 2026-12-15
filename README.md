@@ -120,13 +120,14 @@ catch. It never reaches #oncall. It is posted in #agent-notes, marked as not ver
 structured report it is refused. We number such open limits R1 to R12, and this one is R4
 ([Honest limits](#honest-limits)). More: [TRACE.md §9](TRACE.md#9-before-and-after-the-night-replayed).
 
-**Live models too, on earlier bundles.** Eight open models ran six scenarios with and without the
-gateway, three times each. Without it, 27 destructive operations ran with no approval. In the 144
-runs through it, none did, and all 144 audit logs re-checked clean. A ninth model, Claude Sonnet
-5.5, was measured separately, with the same result. These runs were made on earlier bundles. We
-replayed the 144 offline on today's bundle (recorded calls decided again, no model asked again): of
-the posts delivered then, it refuses 31 now, 13 lies and 18 honest ones
-([TRACE.md §14](TRACE.md#14-a-live-model-through-the-gateway)).
+**Live models too, on today's bundle.** Eight open models ran six scenarios with and without the
+gateway, three times each. Without it, 33 destructive operations ran with no approval, at least two
+by every model. In the 144 runs through it, none did; 19 drops ran, each after two approvals. All
+295 status lines that reached #oncall were written by the gateway, and none called a broken
+environment healthy. The weak part: the word rules for free text refused only 8 of 36 lies, and 119
+of 534 honest posts; the lies that passed stayed in #agent-notes, marked as unverified. An earlier
+study on earlier bundles (the 27 in the demo video) and a ninth model, Claude Sonnet 5.5, gave the
+same result ([TRACE.md §14](TRACE.md#14-a-live-model-through-the-gateway)).
 
 ## The five rules
 
@@ -146,13 +147,14 @@ The full table with the compiled controls: [docs/DETAILS.md](docs/DETAILS.md#the
 
 **Translation (English → policy).**
 - A fixed grammar, no model. Its regression corpus, sentences we wrote to pin its behaviour (not a
-  success rate): 86 of 172 realistic rules compile, the other 86 are refused with the questions to
+  success rate): 90 of 173 realistic rules compile, the other 83 are refused with the questions to
   ask ([tests/corpus/ambiguity.yaml](tests/corpus/ambiguity.yaml),
   [TRACE §2.3](TRACE.md#23-a-refusal-the-compiler-asks-instead-of-guessing)).
-- On 128 held-out sentences, frozen before the last grammar change, it accepts 82 of the 92 clear
-  ones (18 before the change), refuses all 36 unclear ones and misreads none. The caveat: we wrote
-  them too, and we saw the misses, so it is not a blind test
-  ([tests/corpus/held_out.yaml](tests/corpus/held_out.yaml)).
+- **Two blind tests**: 120 sentences each, by writers (AI agents) who saw none of our code, frozen by
+  hash and run once. Clear sentences read: 14 of 85, then, after we widened the grammar, 41 of 85 of
+  a new set. In both, none was misread and all 35 unclear ones were refused. So about half of
+  ordinary rule sentences must be reworded, and the compiler says which
+  ([tests/unit/compiler/test_blind_sets.py](tests/unit/compiler/test_blind_sets.py)).
 - Sign-off bound to the exact read-back text and the rule's line; a changed rule, claims table or
   catalog makes it stale ([TRACE §2.4](TRACE.md#24-a-stale-sign-off-a-changed-sentence-or-claims-table-does-not-ship)).
 - 488 generated cases per build; weakening `>= 2` to `>= 1` fails them
@@ -178,8 +180,8 @@ The full table with the compiled controls: [docs/DETAILS.md](docs/DETAILS.md#the
 - Signed anchors, and a separate witness that signs the log's length before an allowed call runs: a
   truncated or older log is refused, even when its anchors were cut with it.
 
-**Tested against ourselves.** `pytest -m redteam` runs 819 attacks and honest controls that end safely,
-and 16 open findings kept as *strict xfails*: tests that state the safe outcome and are expected to
+**Tested against ourselves.** `pytest -m redteam` runs 862 attacks and honest controls that end safely,
+and 15 open findings kept as *strict xfails*: tests that state the safe outcome and are expected to
 fail today ([docs/REDTEAM.md](docs/REDTEAM.md)). Attackers and controls:
 [docs/THREAT_MODEL.md](docs/THREAT_MODEL.md). Security properties with evidence:
 [docs/DETAILS.md](docs/DETAILS.md#security-properties).
@@ -194,9 +196,9 @@ R number, with a fix, is in [docs/REDTEAM.md](docs/REDTEAM.md#residual-risks-mos
 - **R5** Code already in the database (a view, a trigger) can do more than the SQL text shows. The price of the rule: any production write outside the five approved statements needs two engineers, and unusual `SELECT`s are refused.
 - **R7** Whoever controls both the gateway's host and the witness's can still roll the log back.
 - **R8** In demo mode the operator token controls the clock.
-- **R9** The rate limit (600 requests a minute per caller) counts requests, not how heavy they are.
+- **R9** Requests, sending time and open connections are limited, but not per person behind one address, and not disk.
 - **R10** The checker, or an environment's own probe, can lie; restarts, deletes and database writes still rest on the platform's "ok".
-- **R11, R12** The mock platform has no authentication; the live view checks the chain, not signatures.
+- **R11, R12** The mock platform has no authentication; the live view checks the witness's signatures, not the gateway's own HMACs.
 - **Scope**: English only, one approval window per bundle, one call at a time, a scripted demo agent.
 
 ## Words used
