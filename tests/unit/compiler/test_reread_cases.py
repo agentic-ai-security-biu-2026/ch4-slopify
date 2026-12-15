@@ -14,9 +14,8 @@ import pytest
 
 from clausewall.bundle import MANIFEST, POLICIES, load_bundle, seal_bundle
 from clausewall.canonical import sha256_json
+from clausewall.cases import case_runner, generate_cases, run_cases
 from clausewall.catalog import load_catalog, load_inventory
-from clausewall.compiler import case_runner
-from clausewall.compiler.cases import generate_cases, run_cases
 from clausewall.compiler.ir import RULE, load_calendar, load_rule
 from clausewall.gateway import engine
 

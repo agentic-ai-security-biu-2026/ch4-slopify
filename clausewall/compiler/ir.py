@@ -81,7 +81,7 @@ class Signoff(_Frozen):
     back_translation: Name  # exactly the text that was signed (head read, detail bound by hash)
     signed_by: Name
     signed_at: UtcTime
-    # sha256 of the signed statement (clausewall.compiler.statement) and the signature over it;
+    # sha256 of the signed statement (clausewall.signoff_text.statement) and the signature over it;
     # optional only so an old store still parses: the compiler refuses a sign-off without them
     statement_sha256: Sha256 | None = None
     signature: SignatureRecord | None = None

@@ -8,10 +8,10 @@ from pathlib import Path
 import pytest
 
 from clausewall.bundle import POLICIES, seal_bundle
+from clausewall.cli_compile import add_compiler_commands
 from clausewall.compiler import build
-from clausewall.compiler.backtranslate import STALE
 from clausewall.compiler.clauses import read_clauses
-from clausewall.compiler.cli import add_compiler_commands
+from clausewall.signoff_text.backtranslate import STALE
 
 ROOT = Path(__file__).resolve().parents[3]
 RUNBOOK = Path("policies/slopify-runbook.md")
@@ -211,14 +211,14 @@ def _manifest(directory: Path, runbook: str, tools: str) -> Path:
 def test_test_bundle_defaults_to_the_inputs_its_manifest_records(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from clausewall.compiler import cli
+    from clausewall import cli_compile
 
     bundle = _manifest(tmp_path / "b", "elsewhere/book.md", "elsewhere/set/tools.yaml")
-    assert cli.recorded_inputs(bundle) == (Path("elsewhere/book.md"), Path("elsewhere/set"))
-    assert cli.recorded_inputs(tmp_path / "missing") == (None, None)
+    assert cli_compile.recorded_inputs(bundle) == (Path("elsewhere/book.md"), Path("elsewhere/set"))
+    assert cli_compile.recorded_inputs(tmp_path / "missing") == (None, None)
     seen: list[tuple[Path, Path]] = []
     monkeypatch.setattr(
-        cli, "check_bundle", lambda _r, book, pol, *_: seen.append((book, pol)) or ()
+        cli_compile, "check_bundle", lambda _r, book, pol, *_: seen.append((book, pol)) or ()
     )
     assert run("test-bundle", str(bundle)) == 0
     assert run("test-bundle", str(bundle), "--runbook", "mine.md", "--policies-dir", "p") == 0

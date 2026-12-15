@@ -1,7 +1,7 @@
 """The checker's own Ed25519 verification of sign-offs, approvals and elevations (residual R1).
 
 Written from docs/CONTRACTS.md (sections 2.3, 2.4, 8, 10), not imported from
-``clausewall.signing`` or ``clausewall.compiler.statement``: a bug there cannot make a forged
+``clausewall.signing`` or ``clausewall.signoff_text.statement``: a bug there cannot make a forged
 signature pass both the gateway (or compiler) and this checker. It builds each signed payload,
 encodes it as canonical JSON and verifies it with ``cryptography`` directly, by the key the
 bundle's manifest pins under ``engineer_keys``. ``tests/unit/auditcheck/test_ed25519.py`` checks
@@ -129,7 +129,7 @@ def signoff_payload(
 def definitions_payload(
     *, definitions_sha256: str, status: str, signed_by: str, signed_at: str
 ) -> dict[str, object]:
-    """What the sign-off of the shared definitions signs (``clausewall.compiler.definitions``):
+    """What the sign-off of the shared definitions signs (``clausewall.signoff_text.definitions``):
     the sha256 of their text, the status, the signer and the time. Its own type, so it can
     never be replayed as a clause sign-off or the reverse."""
     return {

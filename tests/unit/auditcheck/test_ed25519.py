@@ -1,5 +1,5 @@
 """The checker's own Ed25519 code (``clausewall.auditcheck.ed25519``) and the signer's
-(``clausewall.signing``, ``clausewall.compiler.statement``) are two implementations of
+(``clausewall.signing``, ``clausewall.signoff_text.statement``) are two implementations of
 CONTRACTS.md: they must agree on every recorded payload, and disagree with neither on a forgery."""
 
 import json
@@ -9,9 +9,7 @@ import pytest
 
 from clausewall.auditcheck import ed25519 as mine
 from clausewall.canonical import canonical_json
-from clausewall.compiler.backtranslate import runbook_name
 from clausewall.compiler.ir import Signoff, load_rule
-from clausewall.compiler.statement import payload_for
 from clausewall.signing import (
     approval_payload,
     elevation_payload,
@@ -19,6 +17,8 @@ from clausewall.signing import (
     keys_from_manifest,
     verify,
 )
+from clausewall.signoff_text.backtranslate import runbook_name
+from clausewall.signoff_text.statement import payload_for
 
 from .conftest import AGENT, ALICE, BOB, BUNDLE, EVIDENCE, PIN, PROD, History
 

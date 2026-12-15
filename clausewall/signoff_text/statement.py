@@ -4,7 +4,7 @@ An engineer cannot really read 2,000 words of claims table before signing. What 
 short statement: the clause line (the runbook's file name, the line and the hash of the
 sentence), the summary, every assumed line, then the sha256 of the detail, for rule P4 of the
 claims table, and for a rule that reaches a SQL re-read of the shared definitions
-(``clausewall.compiler.definitions``: how SQL is read and how a re-read call is decided, signed
+(``clausewall.signoff_text.definitions``: how SQL is read and how a re-read call is decided, signed
 once per bundle, not once per rule). About ten lines are read; the detail is still bound,
 because changing one word of it changes its hash and so the statement. It is shown whole on
 request (``clausewall signoff <clause> --full``).
@@ -21,10 +21,10 @@ statement, position and status.
 
 from clausewall.canonical import sha256_hex
 from clausewall.catalog import Catalog
-from clausewall.compiler.backtranslate import BackTranslation, runbook_name
-from clausewall.compiler.definitions import definitions_text
 from clausewall.compiler.ir import AnyRule, SignatureRecord, Signoff
 from clausewall.signing import EngineerKeys, definitions_payload, signoff_payload, verify
+from clausewall.signoff_text.backtranslate import BackTranslation, runbook_name
+from clausewall.signoff_text.definitions import definitions_text
 
 BOUND_HEAD = "Bound by sha256, not shown (`clausewall signoff {clause} --full` prints it):"
 UNSIGNED = "unsigned: the sign-off carries no Ed25519 signature; sign it with `clausewall signoff`"

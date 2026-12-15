@@ -9,7 +9,7 @@ What is signed is canonical JSON (docs/CONTRACTS.md section 10) of a small paylo
 
 - a sign-off (``signoff_payload``): the clause id, where it stands (file and line), the hash of
   its sentence, the sha256 of the *signed statement* (the summary, the assumed lines and the
-  sha256 of the detail; ``clausewall.compiler.statement``), the status, the signer and the time;
+  sha256 of the detail; ``clausewall.signoff_text.statement``), the status, the signer and the time;
 - an approval (``approval_payload``): the request id, the approver, the held call exactly as
   the gateway holds it (requester, tool, resource, args_sha256, evaluated_as), the random nonce
   the gateway drew when it held the call, the sha256 of the bundle it runs, and the time the
@@ -154,7 +154,7 @@ def signoff_payload(
 def definitions_payload(
     *, definitions_sha256: str, status: str, signed_by: str, signed_at: str
 ) -> dict[str, object]:
-    """What the sign-off of the shared definitions signs (``clausewall.compiler.definitions``):
+    """What the sign-off of the shared definitions signs (``clausewall.signoff_text.definitions``):
     the sha256 of their text, the status, the signer and the time. Its own type, so it can
     never be replayed as a clause sign-off or the reverse."""
     return {

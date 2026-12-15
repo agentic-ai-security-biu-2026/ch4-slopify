@@ -19,8 +19,6 @@ from pathlib import PurePosixPath
 from clausewall.canonical import utc_text
 from clausewall.catalog import Catalog, Inventory
 from clausewall.claim_table import ClaimTable
-from clausewall.compiler.backtranslate_claims import claims_lines, ids
-from clausewall.compiler.definitions import definitions_sha256, rereads, uses_definitions
 from clausewall.compiler.ir import (
     AnyRule,
     ApprovalRule,
@@ -34,6 +32,8 @@ from clausewall.compiler.ir import (
     Signoff,
     WindowRule,
 )
+from clausewall.signoff_text.backtranslate_claims import claims_lines, ids
+from clausewall.signoff_text.definitions import definitions_sha256, rereads, uses_definitions
 from clausewall.sql_statements import READ_SQL_TOOL, WRITE_TOOL
 
 STALE = (
@@ -109,7 +109,7 @@ def _sql_lines(rule: AnyRule, catalog: Catalog) -> list[str]:
     """For a rule covering a tool of a SQL re-read (``db_write`` read as ``drop_database``, ...):
     one short line. How SQL is read, and how a re-read call is decided (against both tools,
     fail-closed), is in the shared definitions, signed once and bound by hash in the statement
-    (``clausewall.compiler.definitions``), not repeated here."""
+    (``clausewall.signoff_text.definitions``), not repeated here."""
     tools = _covered(rule, catalog)
     pairs = [
         f"{tool} read as {evaluated}"
@@ -378,7 +378,7 @@ def _summary_lines(
 class BackTranslation:
     """A back-translation in parts. ``head``: the clause line, the summary and the assumed
     lines, what an engineer reads and signs; ``detail``: the gateway's exact reading after
-    ``DETAIL_HEAD``, bound to the signature by its sha256 (``clausewall.compiler.statement``);
+    ``DETAIL_HEAD``, bound to the signature by its sha256 (``clausewall.signoff_text.statement``);
     ``claims`` and ``sql``: the claims table (rule P4) and the SQL line within the detail;
     ``definitions``: the sha256 of the shared definitions the rule uses (SQL re-reads), bound in
     its statement, or None."""

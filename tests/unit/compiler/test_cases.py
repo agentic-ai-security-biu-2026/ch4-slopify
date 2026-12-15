@@ -9,9 +9,9 @@ import pytest
 
 from clausewall.bundle import MANIFEST, POLICIES, load_bundle, seal_bundle
 from clausewall.canonical import sha256_json
-from clausewall.compiler import case_runner
-from clausewall.compiler.cases import (
+from clausewall.cases import (
     Case,
+    case_runner,
     cases_from_json,
     cases_to_json,
     generate_cases,

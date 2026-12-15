@@ -23,6 +23,9 @@ the parser from slots and read back before it is offered):
 - when the rule holds, said in a sentence of its own ("... This applies during a change freeze");
 - "<who> may only <action> ... with an elevation ...": 'only' may limit the action or the places
   as well as the condition, so it is refused with the elevation shape, 'only' moved;
+- "<who> may only <action> ... if <condition>", "<who> may <action> only if <condition>" (also
+  when, after, once; can, must, "are only allowed to"): refused for the same reason, with the
+  prohibition "<who> must not <action> ... unless <condition>";
 - any other second sentence in the bullet ("No agent may drop a table. Truncate is fine."): one
   sentence per bullet, so a note is never read as words of the rule;
 - "must run the safety checks before ...", "without first running the safety checks": the
@@ -221,6 +224,8 @@ def misshapen(text: str, raw: str, principals: Mapping[str, str], suggest: Sugge
             f"never guessed. Say who it binds: {_fix(everyone, _GENERIC)}"
             f"{also}."
         )
+    if ONLY_CONDITION.match(text):  # refused for its 'only', whoever the passive names
+        return _second_sentence(raw)
     return _passive(text, principals, suggest) or _second_sentence(raw)
 
 
@@ -270,4 +275,44 @@ def only_elevation(raw: str) -> str:
         "before its condition: 'An agent may <action> on <tiers> only with an elevation granted "
         f"to it less than <N> <unit> ago in its current session.'{moved} If the action must "
         "also be forbidden elsewhere, add that as its own prohibition."
+    )
+
+
+_WHEN = r"(?:if|when|whenever|after|once)"
+_MAY = r"(?:may|can|must|shall|(?:is|are) (?:allowed|permitted)(?: to)?)"
+_MAY_ONLY = rf"(?:{_MAY} only|(?:is|are) only (?:allowed|permitted)(?: to)?)"
+# "<who> may only <action> if <condition>", "<who> may <action> only if <condition>" and "only if
+# <condition> may <who> <action>", on the normalized sentence
+ONLY_CONDITION = re.compile(
+    rf"(?!no |only (?!{_WHEN} ))(?:\S.*? {_MAY_ONLY} (?:.+? )??{_WHEN}"
+    rf"|\S.*? {_MAY} (?!not |never )(?:.+? )??only {_WHEN}"
+    rf"|only {_WHEN}(?= .+ {_MAY} )) (?P<cond>.+)"
+)
+# the same condition on a prohibition: "No agent may X only if Y", "Agents must not X only if Y"
+NEGATED_ONLY_CONDITION = re.compile(
+    rf"(?:no .+? {_MAY}|.+? (?:{_MAY} (?:not|never)|cannot)) (?:only .+?|.+? only) {_WHEN} "
+)
+# the two active forms as written, for the prohibition the refusal offers
+_RAW_ONLY_WHEN = re.compile(
+    rf"(?P<who>\S.*?) (?:{_MAY_ONLY}|{_MAY}(?= .+\bonly {_WHEN} ))(?: only)? (?P<act>.+?)"
+    rf",?(?: but)?(?: if and)?(?: only)? {_WHEN} (?P<cond>.+)",
+    re.IGNORECASE,
+)
+
+
+def only_condition(raw: str, compiles: Callable[[str], bool]) -> str:
+    """'<who> may only <action> if <condition>' is refused as ``only_elevation`` is. The refusal
+    offers the prohibition the condition lifts, filled in only if it ``compiles``."""
+    moved = ""
+    if said := _RAW_ONLY_WHEN.fullmatch(" ".join(raw.split())):
+        rule = f"{said['who']} must not {said['act']} unless {said['cond']}"
+        if compiles(rule):
+            moved = f" If the condition is all that is meant, write: '{rule}'"
+    return (
+        "'may only <action> ... if <condition>' (or 'only if', 'only when', 'only after', 'only "
+        "once') can mean that the action is denied unless the condition holds, or also that it "
+        "is allowed nowhere and in no other way (only this action, only on these tiers), and "
+        "which is meant is never guessed. Write the prohibition and what lifts it: 'Agents must "
+        f"not <action> on <tiers> unless <condition>.'{moved} If the action must also be "
+        "forbidden elsewhere, add that as its own prohibition."
     )

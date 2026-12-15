@@ -716,7 +716,7 @@ no table, or a table no policy reads, → bundle invalid. A policy set with no c
 - Sign-off (load fails otherwise): every rule's `signoff.status` is `approved`; every policy whose
   `@clause` is not `baseline` is listed in `rules[<its clause>].policies`; every listed id exists.
   There are no unsigned bundles: `compile` refuses to build one.
-- A sign-off is an **Ed25519 signature** (`clausewall/compiler/statement.py`,
+- A sign-off is an **Ed25519 signature** (`clausewall/signoff_text/statement.py`,
   `clausewall/signing.py`) by the signer's key pinned in `policies/engineers.pub.yaml` (§9), over
   the canonical JSON of `{"type": "clausewall.signoff.v1", clause_id, file, line, source_sha256,
   statement_sha256, status, signed_by, signed_at}`. The **statement** is what the engineer reads:
@@ -727,7 +727,7 @@ no table, or a table no policy reads, → bundle invalid. A policy set with no c
   runbook by its **file name**, not its path (`slopify-runbook.md line 7`): the same files
   compiled from a copied or moved folder (`--policies-dir`) keep every sign-off; a clause moved
   to another line or to a runbook of another name is stale (`MOVED`).
-- The **shared definitions** (`clausewall/compiler/definitions.py`) are a fixed template over
+- The **shared definitions** (`clausewall/signoff_text/definitions.py`) are a fixed template over
   `tools.yaml`: the action groups and their tools, the SQL reading of §6.1 (the destructive
   statement kinds, the write keywords, what is refused) and how a re-read call is decided (both
   actions, fail-closed). An engineer signs them once per policy set with `clausewall signoff

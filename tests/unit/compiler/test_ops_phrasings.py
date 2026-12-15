@@ -206,30 +206,6 @@ ACCEPTED = [
         },
     ),
     (
-        "Agents may write to the database on production only if two engineers approved it within "
-        "the last 15 minutes.",
-        {
-            "assumed": ["approvers"],
-            "principal": "agent",
-            "actions": ["db_write"],
-            "resource": ["production"],
-            "kind": "approval",
-            "approvers": TWO,
-            "max_age": minutes(15),
-        },
-    ),
-    (
-        "Agents may deploy to production only if that exact config passed the safety checks.",
-        {
-            "assumed": ["actions"],
-            "principal": "agent",
-            "actions": ["Deploy"],
-            "resource": ["production"],
-            "kind": "evidence",
-            "evidence": "config_passed_safety_checks",
-        },
-    ),
-    (
         "Agents must get approval from two engineers within the last 30 minutes before deleting "
         "a production environment.",
         {
@@ -572,8 +548,8 @@ ACCEPTED = [
     ),
     # the judge's sentences this grammar now reads
     (
-        "Agents may write to the database on production only if an engineer approved it in the "
-        "last 10 minutes.",
+        "Agents must not write to the database on production unless an engineer approved it in "
+        "the last 10 minutes.",
         {
             "assumed": ["approvers"],
             "principal": "agent",

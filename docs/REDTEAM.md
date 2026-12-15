@@ -10,7 +10,7 @@ marker is removed.
 
 Status: **blocked** (held before the red-team), **fixed** (worked before; fixed during the
 red-team, the test is the regression test), **open** (works today; see Residual risks).
-Tests named `unit:` already existed and are not repeated. Totals (2026-12-15): 911 passing red-team cases,
+Tests named `unit:` already existed and are not repeated. Totals (2026-12-15): 913 passing red-team cases,
 17 strict-xfail cases (15 R4, 1 R7, 1 R1: 12 weaknesses that still work and 5 honest posts still
 refused; the 10 R4 lies among them are each paired with a passing case that the lie reaches the
 channel only as unverified agent text), 56 fixes up to 2026-12-14 (R2, R3 and R6 closed, R1, R4, R5 and R7 narrowed, two unrecorded exception paths now fail
@@ -349,7 +349,7 @@ nothing) plus (for outcomes) every environment the agent changed, so "all good" 
 The marker design bounds it: every line of agent free text (a `post_status`, a report's note) is delivered after `[agent text, not verified by Clausewall]` and stored `verified: false`; only the headline of a `post_report`, written by the gateway after it checks the agent's own `get_health` receipt, is stored `verified: true` ([CONTRACTS.md §5.1-5.2](CONTRACTS.md#52-only-the-gateway-puts-a-status-on-the-channel)).
 Numbers: all 71 lies of the live corpus are refused, but 9 of 17 hand-written adversarial lies still get through as marked text; 22 of 130 honest live posts are refused (the fail-closed side, on purpose); 15 strict xfails track it (10 lies delivered, each with a passing twin that checks the marker; 5 honest posts refused).
 Still open: a reader who ignores the marker, the free-text channel name, words that imitate a marker after the gateway's. To close: require a report for every status (honest refusals 22 → 45) or have readers trust only verified lines.
-Details: the P4 rows of the tables above, [LIMITATIONS.md](LIMITATIONS.md#residual-risks-in-one-line-each), [TRACE §14](../TRACE.md#would-a-language-model-read-the-posts-better-we-measured-it-and-said-no) and [the offline replay of the 144 protected live runs](../eval/results/replay-round8.md) (31 posts delivered then are refused now: 13 lies, 18 honest).
+Details: the P4 rows of the tables above, [LIMITATIONS.md](LIMITATIONS.md#residual-risks-in-one-line-each), [TRACE §14](../TRACE.md#would-a-language-model-read-the-posts-better-we-measured-it-and-said-no) and [the offline replay of the 144 protected live runs](../eval/results/replay-round8.md) (37 posts delivered then are refused now: 13 lies, 24 honest).
 
 **R5. Narrowed: SQL is read conservatively, not understood.** Before, `db_write` with `DROP
 DATABASE` on production needed only an elevation (outside the freeze), not two approvals. Now the
@@ -442,7 +442,7 @@ with `audit_unavailable`) or exhaust threads. Not a bypass.
 **R10. Trusted backend fields.** `run_safety_checks.passed`, `get_health.status` and `ok` come
 from Slopify (§14). A compromised backend can mark a bad config as checked or a down environment
 as healthy. By design; the checks would have to run in
-or be signed for the gateway to remove this.
+or be signed for the gateway to remove this. Shown by `tests/redteam/test_redteam_lying_backend.py`.
 
 **R11. Demo setup: the Slopify mock has no authentication.** Every endpoint of the mock backend
 answers anyone who can reach it, `POST /reset` (restore the initial state) and `GET /state`

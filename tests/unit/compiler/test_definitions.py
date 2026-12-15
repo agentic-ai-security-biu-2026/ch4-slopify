@@ -10,25 +10,19 @@ import pytest
 
 from clausewall.auditcheck.model import AuditCheckInputError
 from clausewall.auditcheck.policy import load_policy
+from clausewall.cases.gate import BuildResult, compile_runbook
 from clausewall.catalog import Catalog, Tool
-from clausewall.compiler.backtranslate import back_translation_parts
-from clausewall.compiler.build import (
-    BuildResult,
-    compile_runbook,
-    load_inputs,
-    parse,
-    sign_clause,
-    sign_definitions,
-)
-from clausewall.compiler.definitions import (
+from clausewall.compiler.build import load_inputs, parse, sign_clause, sign_definitions
+from clausewall.signing import definitions_payload, signoff_payload
+from clausewall.signoff_text.backtranslate import back_translation_parts
+from clausewall.signoff_text.definitions import (
     DEFINITIONS_FILE,
     definitions_sha256,
     definitions_text,
     rereads,
     uses_definitions,
 )
-from clausewall.compiler.statement import DEFINITIONS_UNSIGNED, signed_statement
-from clausewall.signing import definitions_payload, signoff_payload
+from clausewall.signoff_text.statement import DEFINITIONS_UNSIGNED, signed_statement
 from clausewall.sql_statements import DESTRUCTIVE_STATEMENTS
 
 ROOT = Path(__file__).resolve().parents[3]

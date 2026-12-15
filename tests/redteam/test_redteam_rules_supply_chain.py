@@ -11,14 +11,9 @@ import pytest
 import yaml
 
 from clausewall.bundle import MANIFEST, POLICIES, seal_bundle
+from clausewall.cases.gate import compile_runbook
 from clausewall.compiler.ambiguity import Refusal
-from clausewall.compiler.backtranslate import (
-    STALE,
-    back_translate,
-    back_translation_parts,
-    signoff_problem,
-)
-from clausewall.compiler.build import compile_runbook, load_inputs
+from clausewall.compiler.build import load_inputs
 from clausewall.compiler.clauses import ClauseError, split_clauses
 from clausewall.compiler.patterns import (
     LEXICON_PATH,
@@ -27,7 +22,13 @@ from clausewall.compiler.patterns import (
     parse_clause,
 )
 from clausewall.compiler.signoffs import load_signoffs
-from clausewall.compiler.statement import signed_statement, statement_sha256
+from clausewall.signoff_text.backtranslate import (
+    STALE,
+    back_translate,
+    back_translation_parts,
+    signoff_problem,
+)
+from clausewall.signoff_text.statement import signed_statement, statement_sha256
 
 from .conftest import DEMO_BUNDLE, FREEZE, PROD, ROOT, StartRig, pin_of
 

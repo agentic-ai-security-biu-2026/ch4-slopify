@@ -11,16 +11,10 @@ import pytest
 
 from clausewall.bundle import MANIFEST, POLICIES, load_bundle, seal_bundle
 from clausewall.canonical import sha256_json
+from clausewall.cases import cases_from_json, render_results, run_cases
+from clausewall.cases.gate import CASES_NAME, BuildResult, compile_runbook, evidence_dir
 from clausewall.compiler.ambiguity import Refusal
-from clausewall.compiler.build import (
-    CASES_NAME,
-    BuildResult,
-    compile_runbook,
-    evidence_dir,
-    load_inputs,
-    parse,
-)
-from clausewall.compiler.cases import cases_from_json, render_results, run_cases
+from clausewall.compiler.build import load_inputs, parse
 
 ROOT = Path(__file__).resolve().parents[3]
 SET = ROOT / "examples" / "guide-policies"

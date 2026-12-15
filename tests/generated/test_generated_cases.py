@@ -11,8 +11,7 @@ import pytest
 
 from clausewall.bundle import MANIFEST, load_bundle
 from clausewall.canonical import sha256_json
-from clausewall.compiler.build import CASES_NAME, evidence_dir
-from clausewall.compiler.cases import (
+from clausewall.cases import (
     cases_from_json,
     cases_to_json,
     generate_cases,
@@ -20,6 +19,7 @@ from clausewall.compiler.cases import (
     render_results,
     run_cases,
 )
+from clausewall.cases.gate import CASES_NAME, evidence_dir
 
 ROOT = Path(__file__).resolve().parents[2]
 DEMO = ROOT / "build" / "demo-bundle"

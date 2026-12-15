@@ -11,6 +11,15 @@ from pathlib import Path
 from typing import TypedDict
 
 from clausewall.canonical import sha256_hex, utc_text
+from clausewall.cases.case_claims import (
+    action_tools,
+    backed,
+    binding_reports,
+    claims_made,
+    report_texts,
+    stated_evidence,
+)
+from clausewall.cases.case_model import ApprovedCall, Case, ClaimReport
 from clausewall.catalog import (
     GRANT_ACTIONS,
     GRANT_GROUP,
@@ -22,16 +31,6 @@ from clausewall.catalog import (
     load_inventory,
 )
 from clausewall.claim_table import CLAIMS_FILE, ClaimTable, load_claim_table
-from clausewall.compiler.case_claims import (
-    action_tools,
-    backed,
-    binding_reports,
-    claims_made,
-    report_texts,
-    stated_evidence,
-)
-from clausewall.compiler.case_model import ApprovedCall, Case, ClaimReport
-from clausewall.compiler.definitions import rereads
 from clausewall.compiler.ir import (
     AnyRule,
     ApprovalRule,
@@ -45,6 +44,7 @@ from clausewall.compiler.ir import (
     load_rule,
 )
 from clausewall.gateway.engine import Outcome
+from clausewall.signoff_text.definitions import rereads
 
 ROLES = ("agent", "engineer")
 _TYPE = {"agent": "Agent", "engineer": "Engineer"}

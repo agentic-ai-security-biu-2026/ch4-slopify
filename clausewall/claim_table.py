@@ -8,7 +8,7 @@ hand-edited bundle copy no longer matches the pin.
 
 Each row says which phrases in a status report make a claim and what kind of claim it is; the
 kind fixes what the gateway itself must have observed for the claim to stand (worded for the
-signer in ``clausewall.compiler.backtranslate``, computed by ``gateway.facts.evidence_for``):
+signer in ``clausewall.signoff_text.backtranslate``, computed by ``gateway.facts.evidence_for``):
 
 - ``outcome``: the environment is in a good state now. Backed only by the gateway's own most
   recent health reading of that environment in this session, from ``get_health`` or from a

@@ -36,10 +36,9 @@ it does not understand is still refused:
 - emphasis on a prohibition: "..., ever", "at any time", "under any circumstances", "may ever"
   and "must not ever" (", ever" next to a condition is not touched, so it is asked about);
 - punctuation: a comma before "unless", "without", "only if" or "only with";
-- the permission forms of a condition ("No <who> may ... only if" is not one: it is refused):
-  "<who> may <action> only if <condition>" is
-  "no <who> may <action> unless <condition>" ("<who> may only <action> with an elevation ..." is
-  not rewritten: 'only' may limit the places too, so it is refused in ``patterns``);
+- the permission forms of a condition are never rewritten: "<who> may only <action> if ...",
+  "<who> may <action> only if <condition>" and "<who> may only <action> with an elevation ..."
+  may limit the action or the places too, so ``patterns`` refuses them;
 - the obligation forms of an approval: "<who> must get approval ... before <action>" and
   "approval ... is required to <action>".
 
@@ -263,12 +262,7 @@ def _order(text: str, principals: Mapping[str, str], tiers: str) -> str:
 
 
 def _conditions(text: str, principals: Mapping[str, str]) -> str:
-    """The permission and obligation forms of a condition, as 'no <who> may ... unless|without'."""
-    m = re.fullmatch(r"(?P<who>.+?) may (?:only )?(?P<act>.+?) only if (?P<cond>.+)", text)
-    if m and not m["who"].startswith("no "):  # "No agent may X only if Y" is refused, not read
-        return f"no {m['who']} may {m['act']} unless {m['cond']}"
-    if m := re.fullmatch(r"(?P<who>.+?) may only (?P<act>.+?) if (?P<cond>.+)", text):
-        return f"no {m['who']} may {m['act']} unless {m['cond']}"
+    """The obligation forms of a condition, as 'no <who> may ... unless|without'."""
     for pattern in (_GET_BEFORE, _BEFORE_GET):
         if (m := pattern.fullmatch(text)) and m["who"] in principals:
             return f"no {m['who']} may {m['act']} without approval{m['tail']}"

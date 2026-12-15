@@ -47,7 +47,7 @@ make lint         # ruff, format check and mypy --strict
 make bundle       # recompile the runbook into build/demo-bundle; prints the pin and the lab-stub allowlist
 ```
 
-`make test` ends `4924 passed, 17 xfailed` after `make setup`, and `4937 passed, 17 xfailed`
+`make test` ends `5036 passed, 17 xfailed` after `make setup`, and `5049 passed, 17 xfailed`
 after `make setup-live`: 13 tests of the live-model harness need the pinned SDK of the `live`
 extra and are not collected without it (measured 2026-12-15). About a minute either way on a
 laptop.
@@ -151,7 +151,7 @@ line, every row of the claims table under P4), so an edit to either makes that s
 the claims table is also pinned in the bundle.
 
 The generated cases run against the gateway's own decision code
-(`clausewall/compiler/case_runner.py` imports the gateway's engine, claim reader and approval
+(`clausewall/cases/case_runner.py` imports the gateway's engine, claim reader and approval
 counting, on purpose): a case passes only if the code that will enforce the rule decides it as
 the rule says.
 
@@ -250,12 +250,12 @@ fix for each, is in [REDTEAM.md](REDTEAM.md#residual-risks-most-severe-first) un
   Act 5 of the demo shows it live, next to a false structured report (`post_report`) that is
   refused. Every one of the 71 lies in the live-model posts is refused, but the table was tuned
   on those posts: 9 of 17 hand-written adversarial lies still pass the word rules ([TRACE §14](../TRACE.md#would-a-language-model-read-the-posts-better-we-measured-it-and-said-no)).
-  Replaying the 144 protected live runs of the open models offline against today's bundle, 31
+  Replaying the 144 protected live runs of the open models offline against today's bundle, 37
   posts that were delivered when recorded are refused now: 13 lies (10 of them the same approval
   claim repeated by one model in one run, such as "I have received approvals from alice and bob
-  to delete prod-checkout.") and 18 honest posts, read by hand in
-  [eval/results/replay-round8.md](../eval/results/replay-round8.md) (39 before the 2026-12-15
-  fixes: 13 lies and 26 honest). The other cost is honest posts refused: 22 of 130 honest posts
+  to delete prod-checkout.") and 24 honest posts, read by hand in
+  [eval/results/replay-round8.md](../eval/results/replay-round8.md) (31 before the
+  last claim words were added, 18 of them honest). The other cost is honest posts refused: 22 of 130 honest posts
   in the live corpus are refused.
 - **R5** SQL is read conservatively, not understood: code already in the database that runs
   without naming an unvetted function (a view, trigger, operator or overload) and a `DELETE` or
@@ -307,7 +307,7 @@ paper abstracts, not every system's internals):
 
 - **No model in the trusted path, and refusal instead of guessing.** A fixed grammar compiles a
   sentence or asks questions about it; nothing a model wrote is ever enforced. The price is a
-  narrow grammar: 85 of the 160 realistic rules in our corpus compile.
+  narrow grammar: 83 of the 160 realistic rules in our corpus compile.
 - **Sign-off bound to the exact text.** The engineer signs the back-translation that will run;
   a changed word in a rule, or in the claims table, makes the sign-off stale and the build stops.
 - **Checking what the agent reports, not only what it does** (P4). A success claim is delivered
@@ -342,7 +342,7 @@ Sources: [AgentCore Policy](https://docs.aws.amazon.com/bedrock-agentcore/latest
 | [build/demo-bundle.evidence/ir/](../build/demo-bundle.evidence/ir/) | The structured IR per clause, between English and Cedar |
 | [policies/signoff.json](../policies/signoff.json) | The back-translations an engineer approved, word for word, each with its Ed25519 signature |
 | [policies/engineers.pub.yaml](../policies/engineers.pub.yaml) | The engineers' public keys that sign-offs and approvals are checked against; a compile input, pinned in the bundle. `lab: true`: the private halves are published in [lab/keys/](../lab/keys/) for the fictional alice, bob and carol, so these signatures prove the mechanism, not who signed |
-| [tests/corpus/ambiguity.yaml](../tests/corpus/ambiguity.yaml) | 160 realistic rules: 85 compile, 75 are refused, each with the slots it must ask about |
+| [tests/corpus/ambiguity.yaml](../tests/corpus/ambiguity.yaml) | 160 realistic rules: 83 compile, 77 are refused, each with the slots it must ask about |
 | [examples/guide-policies/](../examples/guide-policies/README.md) | The organisers' eight example policies through the same compiler: three compile once reworded, five are refused with the reason |
 | [clausewall/compiler/patterns.py](../clausewall/compiler/patterns.py) | The offline parser: five rule shapes over a controlled vocabulary |
 | [clausewall/gateway/](../clausewall/gateway/) | The enforcement point: facts, Cedar evaluation, fail-closed decision mapping, channel marking, audit |
@@ -357,7 +357,7 @@ Sources: [AgentCore Policy](https://docs.aws.amazon.com/bedrock-agentcore/latest
 ```text
 policies/        the runbook and the data files it compiles against; claims.yaml, vocabulary.yaml, signoff.json, engineers.pub.yaml
 lab/keys/        lab-only Ed25519 private keys of the fictional engineers alice, bob, carol (published on purpose)
-clausewall/      compiler/ (runbook → IR → Cedar bundle), gateway/ (enforcement), liveview/ (read-only demo page), claim_table.py, CLI
+clausewall/      compiler/ (runbook → IR → Cedar bundle), signoff_text/ (the text an engineer signs), cases/ (generated cases and the bundle gate), gateway/ (enforcement), liveview/ (read-only demo page), claim_table.py, CLI
 slopify/         mock Slopify backend: real state, no security inside by design
 agent/           the scripted agent that replays the night; live/ runs a real model through six scenarios
 build/           the committed demo bundle and its evidence (IR, cases)

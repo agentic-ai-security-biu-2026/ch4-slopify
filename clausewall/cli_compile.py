@@ -14,19 +14,16 @@ from pathlib import Path
 
 from clausewall.bundle import MANIFEST, BundleError
 from clausewall.canonical import utc_text
+from clausewall.cases import render_results
+from clausewall.cases.gate import BuildResult, check_bundle, compile_runbook, evidence_dir
 from clausewall.compiler.build import (
-    BuildResult,
     RuleResult,
-    check_bundle,
     compile_preview,
-    compile_runbook,
     definitions_preview,
-    evidence_dir,
     remove_signoff,
     sign_clause,
     sign_definitions,
 )
-from clausewall.compiler.cases import render_results
 from clausewall.compiler.clauses import ClauseError
 from clausewall.compiler.ir import Signoff
 from clausewall.compiler.removals import REMOVALS_NAME

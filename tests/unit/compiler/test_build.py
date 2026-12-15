@@ -10,17 +10,10 @@ import pytest
 
 from clausewall.bundle import BUNDLE_FILES, CLAIMS, MANIFEST, Bundle, load_bundle
 from clausewall.canonical import sha256_json
+from clausewall.cases.gate import BuildResult, compile_runbook, evidence_dir
 from clausewall.compiler import build as build_module
-from clausewall.compiler.backtranslate import MOVED, STALE, STALE_TEXT
-from clausewall.compiler.build import (
-    BuildError,
-    BuildResult,
-    check_baseline,
-    compile_runbook,
-    evidence_dir,
-    remove_signoff,
-    sign_clause,
-)
+from clausewall.compiler.build import BuildError, check_baseline, remove_signoff, sign_clause
+from clausewall.signoff_text.backtranslate import MOVED, STALE, STALE_TEXT
 
 ROOT = Path(__file__).resolve().parents[3]
 DEMO = ROOT / "build" / "demo-bundle"

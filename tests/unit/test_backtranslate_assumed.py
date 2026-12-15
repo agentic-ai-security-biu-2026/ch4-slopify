@@ -6,8 +6,8 @@ import json
 from pathlib import Path
 
 from clausewall.catalog import load_catalog, load_inventory
-from clausewall.compiler.backtranslate import back_translate
 from clausewall.compiler.ir import RULE, load_calendar
+from clausewall.signoff_text.backtranslate import back_translate
 
 ROOT = Path(__file__).resolve().parents[2]
 POLICIES = ROOT / "policies"

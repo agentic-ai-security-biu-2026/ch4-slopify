@@ -42,18 +42,19 @@ that asks Cedar only about the evaluated action.
 
 Modules: ``case_model`` (the stored ``Case``), ``case_generator`` (the IR-level model and the
 cases it derives), ``case_claims`` (the model of the claims table), ``case_runner`` (running
-and rendering). This module is their public face.
+and rendering). This module is their public face. ``gate`` uses it to let a bundle be written only
+if its cases pass; it sits above both the compiler and the gateway, which never import it.
 """
 
-from clausewall.compiler.case_generator import ROLES, generate_cases, load_inputs
-from clausewall.compiler.case_model import (
+from clausewall.cases.case_generator import ROLES, generate_cases, load_inputs
+from clausewall.cases.case_model import (
     ApprovedCall,
     Case,
     ClaimReport,
     cases_from_json,
     cases_to_json,
 )
-from clausewall.compiler.case_runner import CaseResult, render_results, run_case, run_cases
+from clausewall.cases.case_runner import CaseResult, render_results, run_case, run_cases
 
 __all__ = [
     "ROLES",

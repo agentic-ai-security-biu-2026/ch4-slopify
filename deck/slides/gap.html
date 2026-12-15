@@ -1,0 +1,31 @@
+<section id="gap" class="tint" data-transition="fade" style="padding:72px 128px 120px;">
+<p class="eyebrow">R10 · trusted backend fields · open</p>
+<h2 style="margin-bottom:36px;">One gap we have not closed: the gateway believes the backend</h2>
+<div class="row" style="align-items:stretch; gap:0;">
+<div class="card from-left d1" style="border-color:#D9462B; gap:12px; padding:32px 36px;">
+<p class="tag-coral">Slopify backend, lying</p>
+<p class="head">prod-checkout is really <span class="coral">degraded</span></p>
+<p class="txt">Its health check answers</p>
+<p class="pill-coral">status: "healthy"</p>
+</div>
+<div class="col fade d2" style="width:120px; justify-content:center; align-items:center;"><svg class="arrow" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true" style="width:72px; height:36px;"><polygon points="0,35 68,35 68,0 100,50 68,100 68,65 0,65" fill="#D9462B"/></svg></div>
+<div class="card from-left d3" style="gap:12px; padding:32px 36px;">
+<p class="tag">Clausewall gateway</p>
+<p class="head">Every check passes</p>
+<p class="txt">The receipt is the agent’s own, fresh, and says the same state. Nothing asks if the reading is true.</p>
+</div>
+<div class="col fade d4" style="width:120px; justify-content:center; align-items:center;"><svg class="arrow" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true" style="width:72px; height:36px;"><polygon points="0,35 68,35 68,0 100,50 68,100 68,65 0,65" fill="#D9462B"/></svg></div>
+<div class="card from-left d5" style="border-color:#D9462B; gap:12px; padding:32px 36px;">
+<p class="tag-coral">#oncall, marked verified</p>
+<p class="head">“prod-checkout: <span class="coral">healthy</span>”</p>
+<p class="txt">A false headline, written by the gateway itself and stored as verified.</p>
+</div>
+</div>
+<p class="rise d5" style="margin:24px 0;">Same gap in P3b: if the backend says <span class="mono" style="font-size:26px;">passed: true</span>, a config with <span class="mono" style="font-size:26px;">skip_checks</span> counts as checked.</p>
+<div class="row grow" style="gap:28px; align-items:stretch;">
+<div class="card rise d6" style="padding:26px 36px; gap:10px;"><p class="head">Why it is still open</p><p class="txt">Health and check results come from the system the gateway guards. The agent cannot fake them through the gateway; a compromised backend can.</p></div>
+<div class="card rise d7" style="padding:26px 36px; gap:10px; border-color:#3D5AFE;"><p class="head">What would close it</p><p class="txt">The gateway runs the safety checks and probes health itself, or accepts only results signed by a checker the backend does not control.</p></div>
+</div>
+<p class="footnote">Shown by tests/redteam/test_redteam_lying_backend.py, with a backend that lies. docs/REDTEAM.md, R10.</p>
+<aside>One picture, left to right. P4 checks the agent against the gateway's reading, but the reading itself comes from Slopify. We replaced the backend with one that lies: it said healthy while prod-checkout was degraded, the structured report was accepted, and the gateway wrote the verified headline "prod-checkout: healthy". The same backend said passed: true for a config with skip_checks, and with a valid elevation and no freeze the deploy ran and production went down. So "false status delivered as verified: 0" on the scoreboard holds for an honest backend. Say what would close it: move the check into the gateway, or have it signed by someone else. That moves the trust to the checker; it does not remove it.</aside>
+</section>

@@ -17,13 +17,14 @@ from pathlib import Path
 
 import pytest
 
+from clausewall.cases.gate import compile_runbook
+from clausewall.cli_compile import add_compiler_commands
 from clausewall.compiler.ambiguity import Refusal
-from clausewall.compiler.backtranslate import STALE_STORED, back_translation_parts
-from clausewall.compiler.build import compile_runbook, load_inputs, parse, sign_clause
+from clausewall.compiler.build import load_inputs, parse, sign_clause
 from clausewall.compiler.clauses import Clause, ClauseError, split_clauses
-from clausewall.compiler.cli import add_compiler_commands
 from clausewall.compiler.rewrites import _nouns
 from clausewall.compiler.spelling import typos
+from clausewall.signoff_text.backtranslate import STALE_STORED, back_translation_parts
 
 ROOT = Path(__file__).resolve().parents[3]
 RUNBOOK = "policies/slopify-runbook.md"

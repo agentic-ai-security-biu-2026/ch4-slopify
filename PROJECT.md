@@ -49,7 +49,7 @@ differ, CONTRACTS.md wins.
    `claims.yaml` are copied into the bundle and covered by its manifest.
 7. **Gate.** Allow/deny cases generated from the same IR (boundaries, neighbouring tools and tiers,
    pairs of rules; 483 for the runbook) must all pass against the staged bundle. They run on the
-   gateway's own decision code (`compiler/case_runner.py` imports its engine, claim reader and
+   gateway's own decision code (`cases/case_runner.py` imports its engine, claim reader and
    approval counting, on purpose), so a case tests the code that will enforce the rule. Only then
    is the bundle written and sealed; `bundle_sha256` is the pin the gateway is started with.
 
@@ -93,7 +93,9 @@ agent ──► Clausewall gateway ──► (optional preflight) lab mcp-gatewa
 
 | Path | Role |
 |---|---|
-| `clausewall/compiler/` | clause splitter, parser (`patterns.py` rule shapes, `phrases.py` slot phrases, `lexicon.py` shared grammar words plus the policy set's vocabulary), IR validation, back-translation, sign-offs, Cedar emitter, case generator, build |
+| `clausewall/compiler/` | clause splitter, parser (`patterns.py` rule shapes, `phrases.py` slot phrases, `lexicon.py` shared grammar words plus the policy set's vocabulary), IR validation, sign-offs, Cedar emitter, build up to a staged bundle; never imports the gateway |
+| `clausewall/signoff_text/` | the text an engineer signs (back-translation, shared definitions, statement), shared by the compiler and the audit checker |
+| `clausewall/cases/` | above the compiler and the gateway: generates the allow/deny cases, runs them on the gateway's decision code, and writes the bundle only if all pass (`gate.py`) |
 | `clausewall/claim_table.py` | P4's claims table: format, loading, and the checks against the catalog |
 | `clausewall/gateway/` | HTTP server, authentication and sessions, facts, claim matcher (P4), Cedar engine, grants, pending approvals, audit log |
 | `clausewall/auditcheck/` | `clausewall audit check`: an independent checker that re-derives every decision from the signed audit log, without importing the gateway's decision code; it verifies Ed25519 signatures with its own code (`ed25519.py`) |

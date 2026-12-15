@@ -1,19 +1,18 @@
-"""The build pipeline: runbook -> clauses -> rules -> signed-off check -> sealed, tested bundle.
+"""The build: runbook -> clauses -> rules -> signed-off check -> staged, sealed bundle.
 
 No bundle is written if any clause is refused, the rules conflict, a rule is not approved over
 exactly its current back-translation, or a signed clause is no longer in the runbook (a rule
 cannot disappear silently: it must be retired on purpose by a signed removal, ``remove_signoff``,
 ``removals.py``). The
-bundle is staged, sealed and loaded with ``load_bundle``; then the cases generated from the same
-rules run against it. Only if every case passes does it replace ``out``, with the IR and the
-cases beside it in ``<out>.evidence`` (outside the hash).
+bundle is staged, sealed and loaded with ``load_bundle``. Running the generated cases against it,
+and writing it to ``out`` only if they all pass, is the caller's (``clausewall.cases.gate``): the
+compiler never imports the gateway they run on.
 
 Output is reproducible: same inputs, same bytes and the same bundle hash. Paths in the manifest
 are POSIX paths relative to ``root``; there is no build time in it.
 """
 
 import json
-import shutil
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -27,33 +26,18 @@ from clausewall.bundle import (
     BASELINE_CLAUSE,
     CLAIMS,
     ENTITIES,
-    MANIFEST,
     POLICIES,
     SCHEMA,
     TOOLS,
+    Bundle,
     load_bundle,
     seal_bundle,
 )
-from clausewall.canonical import sha256_hex, sha256_json, utc_text
+from clausewall.canonical import sha256_hex, utc_text
 from clausewall.catalog import Catalog, Inventory
 from clausewall.claim_table import ClaimTable, ClaimTableError, load_claim_table
 from clausewall.compiler.ambiguity import Refusal
-from clausewall.compiler.backtranslate import (
-    CLAIMS_EVIDENCE,
-    STALE,
-    STALE_STORED,
-    BackTranslation,
-    back_translation_parts,
-    signoff_problem,
-)
-from clausewall.compiler.cases import CaseResult, cases_to_json, generate_cases, run_cases
 from clausewall.compiler.clauses import Clause, split_clauses
-from clausewall.compiler.definitions import (
-    DEFINITIONS_FILE,
-    definitions_text,
-    load_definitions_signoff,
-    record_definitions_signoff,
-)
 from clausewall.compiler.emit_cedar import (
     emit_entities,
     emit_policies,
@@ -94,15 +78,6 @@ from clausewall.compiler.signoffs import (
     load_signoffs,
     record_signoff,
 )
-from clausewall.compiler.statement import (
-    definitions_payload_for,
-    definitions_problem,
-    payload_for,
-    signature_problem,
-    signature_record,
-    signed_statement,
-    statement_sha256,
-)
 from clausewall.compiler.validate import Problem, durations, overlap_problems, validate_rules
 from clausewall.signing import (
     KEYS_FILE,
@@ -114,10 +89,32 @@ from clausewall.signing import (
     sign,
     signing_key,
 )
+from clausewall.signoff_text.backtranslate import (
+    CLAIMS_EVIDENCE,
+    STALE,
+    STALE_STORED,
+    BackTranslation,
+    back_translation_parts,
+    signoff_problem,
+)
+from clausewall.signoff_text.definitions import (
+    DEFINITIONS_FILE,
+    definitions_text,
+    load_definitions_signoff,
+    record_definitions_signoff,
+)
+from clausewall.signoff_text.statement import (
+    definitions_payload_for,
+    definitions_problem,
+    payload_for,
+    signature_problem,
+    signature_record,
+    signed_statement,
+    statement_sha256,
+)
 
 BASELINE_NAME = "baseline.cedar"
 INVENTORY_NAME = "inventory.yaml"
-CASES_NAME = "cases.json"
 # With no approval rule no policy reads fresh_approver_count, so this value decides nothing; the
 # smallest positive value keeps it fail-closed (an approval is fresh for under a second).
 NO_APPROVAL_MAX_AGE_SECONDS = 1
@@ -156,24 +153,20 @@ class RuleResult:
 
 
 @dataclass(frozen=True)
-class BuildResult:
-    clauses: tuple[Clause, ...]
+class Draft:
+    """The runbook's rules with everything that stops them from being built."""
+
     rules: tuple[RuleResult, ...]
     refusals: tuple[Refusal, ...]
     problems: tuple[Problem, ...]  # across rules
-    cases: tuple[CaseResult, ...]  # empty: the build stopped before the cases gate
-    bundle_sha256: str | None  # None: no bundle was written
-    orphaned: tuple[str, ...] = ()  # signed clause ids that are no longer in the runbook
-    warnings: tuple[Problem, ...] = ()  # across rules, reported but not blocking
+    orphaned: tuple[str, ...]  # signed clause ids that are no longer in the runbook
+    warnings: tuple[Problem, ...]  # across rules, reported but not blocking
 
     @property
-    def unsigned(self) -> tuple[RuleResult, ...]:
-        return tuple(result for result in self.rules if result.problem is not None)
-
-
-def evidence_dir(out: Path) -> Path:
-    """Where the IR and the cases of the bundle ``out`` are written: a sibling directory."""
-    return out.with_name(f"{out.name}.evidence")
+    def blocked(self) -> bool:
+        return bool(
+            self.refusals or self.problems or self.orphaned or any(r.problem for r in self.rules)
+        )
 
 
 def _relative(path: Path, root: Path) -> str:
@@ -429,40 +422,17 @@ def _bundle_files(inputs: Inputs, results: tuple[RuleResult, ...]) -> dict[str, 
     return files
 
 
-def write_bundle(
-    out: Path, inputs: Inputs, results: tuple[RuleResult, ...]
-) -> tuple[str | None, tuple[CaseResult, ...]]:
-    """Stage, seal and load the bundle and run its cases; move it to ``out`` only if all pass."""
-    staging = out.with_name(f".{out.name}.tmp")
-    shutil.rmtree(staging, ignore_errors=True)
-    bundle, evidence = staging / "bundle", staging / "evidence"
-    try:
-        (evidence / "ir").mkdir(parents=True)
-        bundle.mkdir()
-        for name, data in _bundle_files(inputs, results).items():
-            (bundle / name).write_bytes(data)
-        bundle_sha256 = seal_bundle(bundle, _parameters(results), _metadata(inputs, results))
-        loaded = load_bundle(bundle, bundle_sha256)
-        expected = check_baseline(inputs.baseline) | {i for r in results for i in r.policy_ids}
-        if set(loaded.annotations) != expected:
-            raise BuildError(f"emitted policies {sorted(loaded.annotations)} != {sorted(expected)}")
-        rules = [r.rule for r in results]
-        cases = generate_cases(
-            rules, inputs.catalog, inputs.inventory, inputs.calendars, inputs.claims
-        )
-        checked = run_cases(loaded, cases)
-        if not all(result.passed for result in checked):
-            return None, checked
-        for rule in rules:
-            ir = json.dumps(rule.model_dump(mode="json"), indent=2) + "\n"
-            (evidence / "ir" / f"{rule.clause_id}.json").write_text(ir, encoding="utf-8")
-        (evidence / CASES_NAME).write_text(cases_to_json(cases), encoding="utf-8")
-        for source, target in ((bundle, out), (evidence, evidence_dir(out))):
-            shutil.rmtree(target, ignore_errors=True)
-            source.rename(target)
-        return bundle_sha256, checked
-    finally:
-        shutil.rmtree(staging, ignore_errors=True)
+def stage_bundle(directory: Path, inputs: Inputs, results: tuple[RuleResult, ...]) -> Bundle:
+    """Write, seal and load the bundle of ``results`` in ``directory`` (empty, not yet ``out``)."""
+    for name, data in _bundle_files(inputs, results).items():
+        (directory / name).write_bytes(data)
+    loaded = load_bundle(
+        directory, seal_bundle(directory, _parameters(results), _metadata(inputs, results))
+    )
+    expected = check_baseline(inputs.baseline) | {i for r in results for i in r.policy_ids}
+    if set(loaded.annotations) != expected:
+        raise BuildError(f"emitted policies {sorted(loaded.annotations)} != {sorted(expected)}")
+    return loaded
 
 
 def parse(inputs: Inputs, clause: Clause) -> AnyRule | Refusal:
@@ -472,7 +442,8 @@ def parse(inputs: Inputs, clause: Clause) -> AnyRule | Refusal:
     )
 
 
-def _parse(inputs: Inputs) -> list[AnyRule | Refusal]:
+def parse_all(inputs: Inputs) -> list[AnyRule | Refusal]:
+    """Every clause of the runbook, parsed or refused, in order."""
     return [parse(inputs, c) for c in inputs.clauses]
 
 
@@ -497,11 +468,10 @@ def _orphaned(inputs: Inputs, store: Mapping[str, Signoff], policies_dir: Path) 
     )
 
 
-def compile_runbook(root: Path, runbook: Path, policies_dir: Path, out: Path) -> BuildResult:
-    """Compile ``runbook`` against the data files in ``policies_dir`` into the bundle ``out``."""
-    inputs = load_inputs(root, runbook, policies_dir)
+def draft_rules(inputs: Inputs, policies_dir: Path) -> Draft:
+    """Parse every clause and check the rules, their sign-offs and the retired clauses."""
     check_baseline(inputs.baseline)
-    parsed = _parse(inputs)
+    parsed = parse_all(inputs)
     refusals = tuple(p for p in parsed if isinstance(p, Refusal))
     store = load_signoffs(policies_dir / STORE_NAME)
     results = tuple(_result(r, store, inputs) for r in parsed if not isinstance(r, Refusal))
@@ -514,11 +484,7 @@ def compile_runbook(root: Path, runbook: Path, policies_dir: Path, out: Path) ->
         *elevation_age_problems([r.rule for r in results], inputs.claims),
     )
     orphaned = _orphaned(inputs, store, policies_dir)
-    blocked = refusals or problems or orphaned or any(r.problem for r in results)
-    sha, cases = (None, ()) if blocked else write_bundle(out, inputs, results)
-    return BuildResult(
-        inputs.clauses, results, refusals, problems, cases, sha, orphaned, tuple(warnings)
-    )
+    return Draft(results, refusals, problems, orphaned, tuple(warnings))
 
 
 def elevation_age_problems(rules: list[AnyRule], claims: ClaimTable | None) -> tuple[Problem, ...]:
@@ -540,31 +506,6 @@ def elevation_age_problems(rules: list[AnyRule], claims: ClaimTable | None) -> t
         )
         for claim_id, row in claims.items()
         if row.elevation_max_age_seconds is not None and {row.elevation_max_age_seconds} != windows
-    )
-
-
-def check_bundle(
-    root: Path, runbook: Path, policies_dir: Path, directory: Path, pin: str | None
-) -> tuple[CaseResult, ...]:
-    """Regenerate the cases from the input files the bundle's manifest pins; run them on it."""
-    manifest = json.loads((directory / MANIFEST).read_bytes())
-    bundle = load_bundle(directory, pin or sha256_json(manifest))
-    recorded = manifest.get("sources")
-    if sha256_json(manifest) != bundle.sha256 or not isinstance(recorded, dict):
-        raise BuildError("the manifest records no sources to regenerate the cases from")
-    inputs = load_inputs(root, runbook, policies_dir)
-    names = {*recorded, *inputs.sources}
-    changed = sorted(n for n in names if recorded.get(n) != inputs.sources.get(n))
-    if changed:
-        raise BuildError(f"the bundle was not built from these files: {changed}")
-    parsed = _parse(inputs)
-    refused = [p.clause_id for p in parsed if isinstance(p, Refusal)]
-    if refused:
-        raise BuildError(f"clauses no longer parse: {refused}")
-    rules = [p for p in parsed if not isinstance(p, Refusal)]
-    return run_cases(
-        bundle,
-        generate_cases(rules, inputs.catalog, inputs.inventory, inputs.calendars, inputs.claims),
     )
 
 
@@ -647,7 +588,7 @@ def sign_definitions(
     signed_at: str,
     key: Path | None = None,
 ) -> str:
-    """Sign today's shared definitions (``clausewall.compiler.definitions``) once for the policy
+    """Sign today's shared definitions (``clausewall.signoff_text.definitions``) once for the policy
     set, with ``signer``'s private key, and record it; returns the text signed."""
     inputs = load_inputs(root, runbook, policies_dir)
     if signer not in inputs.inventory.engineers:

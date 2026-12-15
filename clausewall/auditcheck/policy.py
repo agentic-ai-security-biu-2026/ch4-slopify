@@ -26,9 +26,13 @@ from pydantic import BaseModel, ValidationError
 from clausewall.canonical import sha256_hex, sha256_json
 from clausewall.catalog import Catalog, Environment, Inventory
 from clausewall.claim_table import CLAIMS_FILE, ClaimTable, ClaimTableError, load_claim_table
-from clausewall.compiler.backtranslate import back_translation_parts, runbook_name, signoff_problem
 from clausewall.compiler.ir import AnyRule, Calendar, Signoff, load_rule
-from clausewall.compiler.statement import signed_statement
+from clausewall.signoff_text.backtranslate import (
+    back_translation_parts,
+    runbook_name,
+    signoff_problem,
+)
+from clausewall.signoff_text.statement import signed_statement
 
 from .ed25519 import (
     PinnedKeyError,
@@ -127,7 +131,7 @@ def _signed_problem(
     definitions: Mapping[str, object] | None = None,
 ) -> str | None:
     """Today's text must be the signed one, and the signer's pinned key must have signed
-    today's statement (``clausewall.compiler.statement``); a rule that binds the shared
+    today's statement (``clausewall.signoff_text.statement``); a rule that binds the shared
     definitions needs their sign-off in the manifest (``definitions``) to verify too."""
     problem = signoff_problem(rule, catalog, inventory, calendars, claims)
     if problem is not None:

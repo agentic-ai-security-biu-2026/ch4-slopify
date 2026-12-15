@@ -1,7 +1,8 @@
 """Edge cases of the rule grammar a skeptic reviewer probed: each is refused with the reason that
 is actually true, or compiles exactly as written. Nothing here is guessed.
 
-- "may only <action> ... with an elevation" is refused (``only`` may limit the places too);
+- "may only <action> ... with an elevation" is refused (``only`` may limit the places too),
+  and so is "may only <action> ... if|when|after|once <condition>", however it is said;
 - a policy set declares word forms in its vocabulary, plurals of its objects need no entry, and
   the core lexicon holds no word of the guide example's domain;
 - a calendar window whose id repeats its calendar's name ("close-2026-12" of "close") is read as
@@ -81,6 +82,82 @@ def test_may_only_with_an_elevation_after_a_comma_is_refused_too() -> None:
         "less than 15 minutes ago in its current session."
     )
     assert questions(SLOPIFY, said)[0][0] == "sentence"
+
+
+# ---- 1b. "may only <action> if <condition>", "may <action> only if <condition>" ----
+
+CHECKED = "that exact config passed the safety checks"
+APPROVED = "two engineers approved it within the last 15 minutes"
+ONLY_FORMS = (
+    "Agents may only deploy to production {word} {condition}.",
+    "Agents may only deploy to production, {word} {condition}.",
+    "Agents may deploy to production only {word} {condition}.",
+    "Agents may deploy to production, but only {word} {condition}.",
+    "Agents may only deploy to production only {word} {condition}.",
+    "Agents can only deploy to production {word} {condition}.",
+    "Agents can deploy to production only {word} {condition}.",
+    "Agents must only deploy to production {word} {condition}.",
+    "Agents are only allowed to deploy to production {word} {condition}.",
+    "Agents are allowed to deploy to production only {word} {condition}.",
+    "Agents are permitted to only deploy to production {word} {condition}.",
+)
+
+
+@pytest.mark.parametrize("word", ["if", "when", "after", "once"])
+@pytest.mark.parametrize("form", ONLY_FORMS)
+@pytest.mark.parametrize(
+    ("condition", "kind"), [(CHECKED, "evidence"), (APPROVED, "approval")], ids=["checks", "people"]
+)
+def test_a_permission_with_an_only_condition_is_refused_with_the_rule_that_compiles(
+    condition: str, kind: str, form: str, word: str
+) -> None:
+    ((slot, question),) = questions(SLOPIFY, form.format(word=word, condition=condition))
+    assert slot == "sentence" and "never guessed" in question
+    assert "must not <action> on <tiers> unless <condition>" in question
+    fixed = f"Agents must not deploy to production unless {condition}."
+    assert f"write: '{fixed}'" in question
+    rule = read(SLOPIFY, fixed)
+    assert not isinstance(rule, Refusal) and rule.kind == kind
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        f"If {CHECKED}, agents may only deploy to production.",
+        f"Once {CHECKED}, agents may only deploy to production.",
+        f"Only if {CHECKED} may agents deploy to production.",
+        f"Agents may deploy to production if and only if {CHECKED}.",
+        f"Configurations may only be deployed to production if {CHECKED}.",
+        f"Production databases may be dropped only if {APPROVED}.",
+        f"Production databases may only be dropped by agents if {APPROVED}.",
+        f"Production databases may be dropped by agents only after {APPROVED}.",
+        f"Deploys to production are allowed only if {CHECKED}.",
+        f"Deploys to production are only allowed if {CHECKED}.",
+    ],
+)
+def test_other_word_orders_of_an_only_condition_are_refused_for_the_same_reason(text: str) -> None:
+    ((slot, question),) = questions(SLOPIFY, text)
+    assert slot == "sentence" and "never guessed" in question
+    assert "must not <action> on <tiers> unless <condition>" in question
+
+
+def test_an_only_condition_the_gateway_cannot_check_gets_no_filled_in_rule() -> None:
+    ((_, question),) = questions(SLOPIFY, "Agents may only deploy to production if it is sunny.")
+    assert "never guessed" in question and "sunny" not in question
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        f"Agents may not deploy to production only if {CHECKED}.",
+        f"Agents must not deploy to production only when {CHECKED}.",
+        f"No agent may deploy to production only after {CHECKED}.",
+        f"No agent may only deploy to production if {CHECKED}.",
+    ],
+)
+def test_an_only_condition_on_a_prohibition_is_refused_as_one(text: str) -> None:
+    ((slot, question),) = questions(SLOPIFY, text)
+    assert slot == "sentence" and "puts a permission's condition on a prohibition" in question
 
 
 # ---- 2. word forms in a policy set's vocabulary ----

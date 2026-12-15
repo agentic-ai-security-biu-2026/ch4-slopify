@@ -72,7 +72,14 @@ from clausewall.compiler.lexicon import (
     load_lexicon,
     normalize,
 )
-from clausewall.compiler.misshapen import MAY_ONLY_WITH_ELEVATION, misshapen, only_elevation
+from clausewall.compiler.misshapen import (
+    MAY_ONLY_WITH_ELEVATION,
+    NEGATED_ONLY_CONDITION,
+    ONLY_CONDITION,
+    misshapen,
+    only_condition,
+    only_elevation,
+)
 from clausewall.compiler.phrases import ASSUMED, SlotReader, Slots, merge
 from clausewall.compiler.recurring import question as recurring_question
 from clausewall.compiler.recurring import recurring_windows
@@ -238,8 +245,6 @@ _ONLY_WITH_APPROVAL = re.compile(r" only with (?:\S+ )?approval\b")
 _HAS_ELEVATION = re.compile(
     r"(?:it|they|agent|he|she) (?:has|have|hold|holds|get|gets) elevation\b"
 )
-# "No agent may X only if Y": a prohibition with a permission's condition
-_NO_ONLY_IF = re.compile(r"no .+? (?:may|shall) .+? only if ")
 # grammar words a misspelling of which leaves no shape to match ("musnt", "nver"), spelt as
 # shown; the negations are tried first, so "musnt" is "mustn't" and not "must"
 _GRAMMAR_WORDS = (
@@ -302,13 +307,22 @@ class _Parser:
                 "without an elevation granted to it less than <N> <unit> ago in its current "
                 "session.'"
             )
-        if _NO_ONLY_IF.match(text):
+        if NEGATED_ONLY_CONDITION.match(text):
             return (
                 "'No <who> may <action> only if <condition>' puts a permission's condition on a "
                 "prohibition, and which one is meant is never guessed. Write 'No <who> may "
                 "<action> on <tiers> unless <condition>' (denied unless the condition holds)."
             )
+        if only := ONLY_CONDITION.match(text):
+            return _condition_question(only["cond"]) or only_condition(raw, self._compiles)
         return None
+
+    def _compiles(self, sentence: str) -> bool:
+        """Does ``sentence`` fill every slot of a shape, with nothing to ask?"""
+        quiet = QuestionList({})
+        text, _ = rewrite(self.lex.norm(rewrite_raw(sentence)), self.lex)
+        kind, slots = _Parser(self.lex, self.catalog, self.inventory, quiet).parse(text, sentence)
+        return kind in REQUIRED and not quiet.questions and slots.keys() >= set(REQUIRED[kind])
 
     def _mixed(self, text: str, raw: str, found: list[str]) -> str:
         """Why a sentence with two condition markers is refused, naming what each one really is:

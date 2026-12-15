@@ -5,8 +5,8 @@ from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 
 from clausewall.bundle import Bundle
+from clausewall.cases.case_model import ApprovedCall, Case
 from clausewall.catalog import NAMESPACE, EntityUid
-from clausewall.compiler.case_model import ApprovedCall, Case
 from clausewall.gateway.claims import unbacked_claims
 from clausewall.gateway.engine import Outcome, ToolContext, decide_reread
 from clausewall.gateway.facts import fresh_approver_count

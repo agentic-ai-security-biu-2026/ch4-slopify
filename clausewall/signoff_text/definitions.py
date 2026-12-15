@@ -4,7 +4,7 @@ Every rule that reaches a SQL tool used to repeat a ~250-word paragraph on how t
 SQL. That text is the same for every rule, so it is now one block, signed once by an engineer
 (``clausewall signoff --definitions``), stored beside the clause sign-offs in
 ``definitions.signoff.json``. A rule that uses it says so in one short detail line and binds its
-sha256 in its signed statement (``clausewall.compiler.statement``), so changing one word of the
+sha256 in its signed statement (``clausewall.signoff_text.statement``), so changing one word of the
 definitions makes those rules stale too: they must be read and signed again.
 
 The text is a fixed template over the catalog (no LLM): same ``tools.yaml`` in, byte-identical

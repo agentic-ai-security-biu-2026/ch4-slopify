@@ -47,8 +47,8 @@ make setup && make demo-fast
 Six acts in a few seconds: the compiler (a build, a refusal, a stale sign-off), the night
 without the gateway, the same night through it, each rule alone, the honest residual, and the
 audit log (tampered and truncated copies rejected). `make demo-local` pauses between acts,
-`make demo-view` adds a live view for the projector, `make test` runs the whole suite (4924
-passed after `make setup`, 4937 with the live extras from `make setup-live`; 17 strict xfails). Containers, every make target and the live view:
+`make demo-view` adds a live view for the projector, `make test` runs the whole suite (5036
+passed after `make setup`, 5049 with the live extras from `make setup-live`; 17 strict xfails). Containers, every make target and the live view:
 [docs/DETAILS.md](docs/DETAILS.md#running-it); step by step with Docker or Podman:
 [docs/RUNNING.md](docs/RUNNING.md).
 
@@ -98,7 +98,7 @@ The full table with the compiled controls: [docs/DETAILS.md](docs/DETAILS.md#the
 ## How each judging area is met
 
 **Translation (English → policy).**
-- A fixed grammar, no model: 85 of 160 realistic rules compile, the other 75 are refused with
+- A fixed grammar, no model: 83 of 160 realistic rules compile, the other 77 are refused with
   the questions to ask ([tests/corpus/ambiguity.yaml](tests/corpus/ambiguity.yaml),
   [TRACE §2.3](TRACE.md#23-a-refusal-the-compiler-asks-instead-of-guessing)).
 - Sign-off bound to the exact read-back text and the rule's line; a changed rule, claims table or
@@ -124,7 +124,7 @@ The full table with the compiled controls: [docs/DETAILS.md](docs/DETAILS.md#the
 - Signed anchors: a truncated or older copy is refused; the gateway will not start on an empty
   log with no anchors unless told `--init-audit`.
 
-**Tested against ourselves.** `pytest -m redteam`: 911 passed and 17 strict xfails, the open
+**Tested against ourselves.** `pytest -m redteam`: 913 passed and 17 strict xfails, the open
 findings ([docs/REDTEAM.md](docs/REDTEAM.md)). Assets, trust boundaries and attackers:
 [docs/THREAT_MODEL.md](docs/THREAT_MODEL.md). All security properties with evidence:
 [docs/DETAILS.md](docs/DETAILS.md#security-properties).
@@ -169,6 +169,8 @@ Challenge rules: [GUIDE.md](GUIDE.md) (submission: [SUBMIT.md](SUBMIT.md)).
 | Shahar Didi | [@didi2468](https://github.com/didi2468) |
 
 Demo video (62 s, English voice-over): [demo/video/clausewall-demo.mp4](demo/video/clausewall-demo.mp4) · Hebrew voice-over: [demo/video/clausewall-demo-he.mp4](demo/video/clausewall-demo-he.mp4). Every number in it comes from this repo's own runs.
+
+Slides (PDF, 14 pages): [deck/clausewall-deck.pdf](deck/clausewall-deck.pdf)
 
 ## Licence
 

@@ -6,8 +6,8 @@ from collections.abc import Callable, Sequence
 from clausewall import __version__
 from clausewall.cli_audit import add_audit_commands
 from clausewall.cli_bundle import add_bundle_commands
+from clausewall.cli_compile import add_compiler_commands
 from clausewall.cli_grants import add_grant_commands
-from clausewall.compiler.cli import add_compiler_commands
 from clausewall.suggest.cli import add_suggest_command
 
 

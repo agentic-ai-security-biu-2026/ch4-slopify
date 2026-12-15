@@ -12,7 +12,7 @@ from pathlib import Path
 import pytest
 import yaml
 
-from clausewall.compiler.build import CASES_NAME, evidence_dir
+from clausewall.cases.gate import CASES_NAME, evidence_dir
 
 ROOT = Path(__file__).resolve().parents[2]
 DOCS = [

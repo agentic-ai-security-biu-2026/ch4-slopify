@@ -10,11 +10,11 @@ from pathlib import Path
 import pytest
 
 from clausewall.compiler.ambiguity import Refusal
-from clausewall.compiler.backtranslate import ASSUMED_HEAD, back_translate
 from clausewall.compiler.build import load_inputs, parse
 from clausewall.compiler.clauses import Clause
 from clausewall.compiler.ir import AnyRule
 from clausewall.compiler.validate import overlap_problems, validate_rule
+from clausewall.signoff_text.backtranslate import ASSUMED_HEAD, back_translate
 
 ROOT = Path(__file__).resolve().parents[3]
 INPUTS = load_inputs(ROOT, Path("policies/slopify-runbook.md"), Path("policies"))

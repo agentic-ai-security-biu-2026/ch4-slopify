@@ -10,9 +10,9 @@ gateway's own matcher, so a disagreement between the two shows up as a failing c
 import re
 from collections.abc import Iterator
 
+from clausewall.cases.case_model import ClaimReport
 from clausewall.catalog import Inventory
 from clausewall.claim_table import TOOL_BACKED_KINDS, ClaimRule, ClaimTable
-from clausewall.compiler.case_model import ClaimReport
 
 _MODEL_WORDS = re.compile(r"[a-z0-9]+")
 

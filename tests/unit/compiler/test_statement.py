@@ -10,24 +10,17 @@ import pytest
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
-from clausewall.compiler.backtranslate import DETAIL_HEAD, back_translation_parts
-from clausewall.compiler.build import (
-    BuildError,
-    BuildResult,
-    compile_runbook,
-    load_inputs,
-    parse,
-    sign_clause,
-    sign_definitions,
-)
-from clausewall.compiler.cli import add_compiler_commands
-from clausewall.compiler.statement import (
+from clausewall.cases.gate import BuildResult, compile_runbook
+from clausewall.cli_compile import add_compiler_commands
+from clausewall.compiler.build import BuildError, load_inputs, parse, sign_clause, sign_definitions
+from clausewall.signing import KEYS_FILE, lab_key_path
+from clausewall.signoff_text.backtranslate import DETAIL_HEAD, back_translation_parts
+from clausewall.signoff_text.statement import (
     BOUND_HEAD,
     UNSIGNED,
     signature_problem,
     signed_statement,
 )
-from clausewall.signing import KEYS_FILE, lab_key_path
 
 ROOT = Path(__file__).resolve().parents[3]
 RUNBOOK = "policies/slopify-runbook.md"

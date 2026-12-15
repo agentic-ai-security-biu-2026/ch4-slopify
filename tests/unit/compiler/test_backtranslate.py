@@ -6,7 +6,8 @@ import yaml
 
 from clausewall.catalog import Catalog, Environment, Tool, load_catalog, load_inventory
 from clausewall.claim_table import CLAIMS_FILE, ClaimTable, load_claim_table, parse_claim_table
-from clausewall.compiler.backtranslate import (
+from clausewall.compiler.ir import RULE, Calendar, Signoff, Window, load_calendar
+from clausewall.signoff_text.backtranslate import (
     DETAIL_HEAD,
     STALE,
     SUMMARY_HEAD,
@@ -14,7 +15,6 @@ from clausewall.compiler.backtranslate import (
     sign,
     signoff_problem,
 )
-from clausewall.compiler.ir import RULE, Calendar, Signoff, Window, load_calendar
 
 ROOT = Path(__file__).resolve().parents[3]
 POLICIES = ROOT / "policies"

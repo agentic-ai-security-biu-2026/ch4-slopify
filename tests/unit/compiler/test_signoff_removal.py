@@ -8,7 +8,8 @@ from pathlib import Path
 
 import pytest
 
-from clausewall.compiler.build import BuildError, compile_runbook, remove_signoff
+from clausewall.cases.gate import compile_runbook
+from clausewall.compiler.build import BuildError, remove_signoff
 from clausewall.compiler.removals import REMOVALS_NAME
 
 ROOT = Path(__file__).resolve().parents[3]
