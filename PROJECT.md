@@ -77,12 +77,17 @@ agent ──► Clausewall gateway ──► (optional preflight) lab mcp-gatewa
   engineer's bearer token alone neither approves nor elevates.
 - A status report can be structured (`post_report`: environment, state, the receipt of a
   `get_health`): the gateway checks it against its own reading and writes the headline itself.
+- Only the gateway puts a status on the channel: every line of agent free text (a `post_status`,
+  a report's note) is delivered after the marker `[agent text, not verified by Clausewall]` and
+  stored `verified: false`; only the gateway's headline is `verified: true`
+  ([CONTRACTS §5.2](docs/CONTRACTS.md#52-only-the-gateway-puts-a-status-on-the-channel)).
 - Cedar decides; anything other than a clean `Allow` is a deny. A `forbid` annotated
   `@on_deny("require_approval")` turns into a held call with a request id.
 - Every request writes one hash-chained, HMAC-signed audit line before anything runs, and the
   gateway appends signed checkpoints of the log's length and head to a separate anchor file; it
-  refuses to start on a log that is behind them, or on a non-empty log with no anchor file unless
-  an operator adopts it (`clausewall audit adopt`).
+  refuses to start on a log that is behind them, on a non-empty log with no anchor file unless
+  an operator adopts it (`clausewall audit adopt`), or on an empty log with no anchors unless the
+  operator declares a first start (`--init-audit` or `CLAUSEWALL_AUDIT_INIT=1`).
 
 ## Components
 
@@ -122,7 +127,8 @@ agent ──► Clausewall gateway ──► (optional preflight) lab mcp-gatewa
 
 Listed, most severe first, with a fix for each, in [docs/REDTEAM.md](docs/REDTEAM.md). In short:
 key custody and the published lab keys behind the signed sign-offs, approvals and elevations (R1, narrowed),
-free-text claims matched as words, not meaning (R4), SQL read
+free-text claims matched as words, not meaning (R4: a paraphrased lie is delivered only as marked
+unverified agent text; false status delivered as verified: 0), SQL read
 conservatively, not understood (R5, narrowed), a log and its anchors rolled back together by the
 key holder (R7, narrowed), and the demo clock (R8).
 Limits of scope that are not attacks: [docs/LIMITATIONS.md](docs/LIMITATIONS.md). The agent in the

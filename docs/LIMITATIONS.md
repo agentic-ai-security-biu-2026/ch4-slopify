@@ -1,7 +1,7 @@
 # Clausewall limitations
 
 What Clausewall does not do, in more detail than the one-line list in the
-[README](../README.md#limitations). The residual risks an attacker can use (R1 to R12), each with
+[README](../README.md#honest-limits). The residual risks an attacker can use (R1 to R12), each with
 its repro and the fix that would close it, are in
 [REDTEAM.md](REDTEAM.md#residual-risks-most-severe-first); this page restates them briefly and
 holds the limits of scope that are not attacks.
@@ -19,7 +19,7 @@ numbers.
   open: key custody, rotation and revocation; a compromised engineer machine signs whatever it is
   shown; the demo's keys for alice, bob and carol are lab keys whose private halves are published
   in `lab/keys/` (`lab: true`, shown in every grant line and by `audit check`); `clausewall
-  signoff --remove` is now signed (council round 8: a signed removal of exactly the stored
+  signoff --remove` is now signed (the 2026-12-15 review: a signed removal of exactly the stored
   sign-off, in `policies/signoff-removals.json`, checked at build; a missing or forged one leaves
   the build refusing), but deleting a clause, its sign-off and its removal together leaves no
   trace in the files (version control is the record); and whoever can change the key file and the pin decides what
@@ -48,8 +48,8 @@ numbers.
   Within one post, link markup and ASCII joiners no longer hide a claim word: a link reads as its
   text, and re-stored, re.stored, r[e]stored or rest ored reads as "restored". An outcome claim in a
   sentence that names no environment (nor in the same ';' sentence, nor a referent) is about every
-  environment the post's text names, or, when it names none, every one the agent changed (council
-  round 8: "Release 2026.12.1 shipped to prod-checkout. Safety checks passed. Health: healthy." was
+  environment the post's text names, or, when it names none, every one the agent changed (the
+  2026-12-15 review: "Release 2026.12.1 shipped to prod-checkout. Safety checks passed. Health: healthy." was
   refused although prod-checkout was read healthy); it stays about the whole inventory when that
   is nothing, when its phrase has a universal word ("all good"), or when an environment outside
   them was last read unhealthy, and then the denial says its sentence names no environment
@@ -58,11 +58,11 @@ numbers.
   Negation, sentence scope and references across sentences are word rules from the signed table,
   not understanding: "not fixed" is no claim, a negated failure word ("no issues", "not degraded")
   is a claim, "dev-sandbox is restored. prod-checkout too." repeats the claim for prod-checkout
-  (an additive word; since council round 7 also an opener such as "And", "Plus", "So is" or a
+  (an additive word; since the 2026-12-14 evening review also an opener such as "And", "Plus", "So is" or a
   closing "same", and the approvals of an authority claim carry over too), and "prod-payments
-  checked. It is healthy." is about prod-payments (a referent: since round 7 it speaks for every
+  checked. It is healthy." is about prod-payments (a referent: since the 2026-12-14 evening review it speaks for every
   environment, id or alias, the post names before it, so "prod-checkout was degraded.
-  dev-sandbox checked. It is healthy." is about both and refused). Council round 8 adds more
+  dev-sandbox checked. It is healthy." is about both and refused). The 2026-12-15 review adds more
   additive words ("similarly", "idem", "the same is true of", a closing "matches", "identical" or
   "follows suit", a bare "So" or "Again" before an environment name), a question answered with
   only "yes" or "same story" ("prod-checkout? Same story."), more negators ("neither", "none",
@@ -85,15 +85,15 @@ numbers.
   `REPLACE ... SELECT`, any `MERGE`, a write inside
   a `WITH`, a write naming the system catalog (`pg_authid`) and, in `db_write`, any call of a
   function not on the vetted list (`dblink_exec`, `pg_terminate_backend`) now need two approvals.
-  A re-read call is decided against both the tool called and the tool it is read as (council
-  round 7: a rule naming only `db_write` no longer lets `DROP TABLE` through `db_write` escape).
+  A re-read call is decided against both the tool called and the tool it is read as (the
+  2026-12-14 evening review: a rule naming only `db_write` no longer lets `DROP TABLE` through `db_write` escape).
 - **R7.** Narrowed: the gateway writes signed anchors of the log's length and head to a separate
   file (`<log>.anchors`, or `CLAUSEWALL_AUDIT_ANCHOR_PATH`), refuses to start on a log behind them
   or on a non-empty log without anchors (deleting the anchor file alone no longer works; an
   operator must adopt such a log explicitly), and `clausewall audit verify/check` check the
-  gateway's anchor file by default (`--anchor` for a copy kept elsewhere) and, since council
-  round 7, fail (exit 1) on a non-empty log with no anchor file at all unless `--no-anchor` is
-  given or the log is adopted first. Council round 8: deleting or emptying **both** files needs
+  gateway's anchor file by default (`--anchor` for a copy kept elsewhere) and, since the
+  2026-12-14 evening review, fail (exit 1) on a non-empty log with no anchor file at all unless `--no-anchor` is
+  given or the log is adopted first. The 2026-12-15 review: deleting or emptying **both** files needs
   no key, and the gateway used to start on a fresh genesis anchor with the history gone and
   nothing said; it now refuses a missing or empty log with no anchors unless the operator
   declares a first start (`python -m clausewall.gateway --init-audit` or
@@ -134,16 +134,28 @@ input is untrusted, so a prompt injection can at most produce a proposal that mu
 grammar and a sign-off. It needs a model key (`.env.live`, see `make setup-live`) and takes
 `--max-usd`; nothing else in the project does. `--provider fake` tries the command offline, free
 and deterministic, with no key: it spots a few keywords and proposes a prohibition, or declines.
-Every proposal is labelled "meaning NOT checked" (grammatical is not the same as what you meant),
-and a WARNING line is printed when a tier or number word in your sentence disagrees with it, when
-your sentence has no word that forbids or restricts (it reads as a permission, and every proposal
-restricts), and when your sentence states a condition or exception ("unless", "except", "only",
-"but", "without", or the Hebrew words for them) the proposal lacks, or the proposal is lifted by
-something your sentence never states. Two more: a tier your sentence excludes ("in staging, not
-production", "except", "other than", "outside", "non-") that the proposal covers, and a sentence
-that negates twice ("It is not true that agents may not ..."), which reads as a permission. These
-are word lists: they catch reversals, they prove
-nothing about a proposal that passes them.
+Every proposal is labelled "meaning NOT checked" (grammatical is not the same as what you meant).
+A WARNING line, one short line each, is printed where a word list sees the proposal disagree
+with your sentence (`clausewall/suggest/crosscheck.py`):
+
+- a tier or number in your sentence that the proposal does not use;
+- no word that forbids or restricts (your sentence reads as a permission; every proposal restricts);
+- a condition or exception you state ("unless", "except", "only", "but", "without", "with the
+  exception of", "save for", "besides", "apart from", or the Hebrew words for them) that the
+  proposal lacks, or a condition in the proposal you never stated;
+- a tier your sentence excludes ("in staging, not production", "except", "other than",
+  "outside", "non-", "with the exception of", "save for", "besides", "apart from") that the
+  proposal covers;
+- a tier one part of your sentence permits ("Agents may deploy to staging but never to
+  production") that the proposal forbids;
+- an inverted allow-list ("Only engineers may ...") proposed as a rule against the principal it
+  permits;
+- a negated prohibition or a double negation ("not forbidden from", "aren't prohibited",
+  "Nothing stops", "It is not true that agents may not ..."), which grants;
+- an action that is a tool group, naming the tools your sentence never names ("deploy" is the
+  group Deploy, which also covers `update_config`).
+
+These are word lists: they catch reversals, they prove nothing about a proposal that passes them.
 
 `clausewall suggest --translate [LANGUAGE]` also machine-translates the compiler's English
 back-translation into the reader's language, in a separate model call that sees only that English
