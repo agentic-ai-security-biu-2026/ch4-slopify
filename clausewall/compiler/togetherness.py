@@ -9,6 +9,9 @@ production require approval", "production and staging") nothing is asked; action
 
 "This", "that" and "its" before a place or an object point at one thing the gateway does not
 know, so they are asked about too ("restart its service").
+
+A condition after a comma-separated place ("to staging, or to production during a freeze") can
+hold for both places or only for the last one, so that is asked about as well.
 """
 
 import re
@@ -28,6 +31,9 @@ _POINTER = r"(?:its|their|his|her|my|your|this|that|these|those)"
 _CONDITION = re.compile(
     r"\b(?:unless|without|only\s+(?:with|if|when)|requires?\s+approval|needs?\s+approval)\b.*",
     re.IGNORECASE | re.DOTALL,
+)
+_TRAILING = (
+    r"during|while|when|whenever|if|unless|without|until|till|before|after|except|only|outside"
 )
 _LEADING_UNLESS = re.compile(r"^\s*(?:unless|without)\b[^,]*,", re.IGNORECASE)
 
@@ -75,6 +81,30 @@ def and_question(act: str) -> str:
         "only doing them together, and which is meant is never guessed. If each one is "
         "forbidden, join them with 'or'."
     )
+
+
+def trailing_condition_question(raw: str, lexicon: Lexicon) -> str | None:
+    """'to staging, or to production during a freeze': is staging covered only in the freeze?"""
+    tiers = "|".join(re.escape(t) for t in sorted(lexicon.tables["tiers"], key=len, reverse=True))
+    # a verb after the last place ("... are forbidden during") makes the condition shared
+    shared = r"(?:is|are|may|must|can|cannot|should|has|have|needs?|requires?)"
+    split = re.compile(
+        rf"(?P<before>[^,]*\b(?:{tiers})\b[^,]*),\s*(?:or|and|nor|plus|as\s+well\s+as)\b"
+        rf"(?:(?!\b{shared}\b)[^,])*\b(?:{tiers})\b(?:(?!\b{shared}\b)[^,])*?"
+        rf"\b(?P<condition>{_TRAILING})\b",
+        re.IGNORECASE,
+    )
+    listed = re.compile(rf"\s*(?:{tiers})(?:\s+environments?)?\s*", re.IGNORECASE)
+    for match in split.finditer(raw):
+        if match.start() and listed.fullmatch(match["before"]):
+            continue  # "development, staging, or production during ...": one plain list
+        return (
+            f"The part from '{match['condition']}' on comes after a comma and a second place: it "
+            "can hold for both places or only for the last one, and which is meant is never "
+            "guessed. If for both, join the places without the comma ('on staging or "
+            "production'). If only for the last, write two bullets."
+        )
+    return None
 
 
 def pointer_question(raw: str, lexicon: Lexicon) -> str | None:

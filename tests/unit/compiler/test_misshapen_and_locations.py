@@ -264,3 +264,34 @@ def test_elevation_window_conflict_in_plain_words() -> None:
         and "allows 5 minutes" in p.message
         for p in problems
     )
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "No agent may deploy to staging, or to production during a change freeze.",
+        "No agent may deploy to production, or to staging unless the config passed the checks.",
+        "Agents may not write to staging, or to production without an elevation granted less than "
+        "15 minutes ago.",
+        "No agent may recreate an environment in development, or in staging or production during "
+        "a change freeze.",
+        "No agent may deploy to staging, as well as to production during a change freeze.",
+        "Deploying to staging, or to production during a change freeze is forbidden.",
+    ],
+)
+def test_a_condition_after_a_comma_separated_place_is_asked_about(text: str) -> None:
+    asked = " ".join(q.question for q in refusal(text).questions)
+    assert "both places or only for the last one" in asked
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "No agent may deploy to development, staging, or production during a change freeze.",
+        "During a change freeze, no agent may deploy to staging, or to production.",
+        "Deploys to staging, or to production are forbidden during a change freeze.",
+        "No agent may deploy to staging or production during a change freeze.",
+    ],
+)
+def test_a_condition_every_place_shares_is_read(text: str) -> None:
+    compiled(text)

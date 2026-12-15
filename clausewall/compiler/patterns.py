@@ -59,7 +59,11 @@ from clausewall.compiler.rewrites import rewrite, rewrite_raw
 from clausewall.compiler.slots import ASSUMED, Slots, merge
 from clausewall.compiler.symbols import symbol_question
 from clausewall.compiler.synonyms import spoken_raw
-from clausewall.compiler.togetherness import all_agents_question, pointer_question
+from clausewall.compiler.togetherness import (
+    all_agents_question,
+    pointer_question,
+    trailing_condition_question,
+)
 from clausewall.compiler.validate import validate_rule
 from clausewall.compiler.window_shape import WindowShape, named_window
 from clausewall.ir import RULE, AnyRule, Calendar, Source
@@ -386,6 +390,8 @@ def parse_clause(
     questions = QuestionList(answer_hints(lexicon, catalog, inventory))
     said = replace(clause, text=spoken_raw(clause.text))  # no "Please", no ", full stop"
     text, filled = _prepared(said, lexicon, calendars, questions)
+    if split := trailing_condition_question(said.text, lexicon):
+        questions.ask("resource", split, hint=())
     parser = _Parser(lexicon, catalog, inventory, questions)
     kind, slots = parser.parse(text, said.text)
     slots = merge(slots, {ASSUMED: filled})
