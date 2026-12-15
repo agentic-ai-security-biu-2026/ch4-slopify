@@ -1,12 +1,14 @@
 # Running Clausewall with Docker (and Podman)
 
-> **Status:** verified on GitHub Codespaces (Linux, Docker and Compose v2 preinstalled) on 14 Dec 2026. Every command in steps 1 to 6 exited 0 with the default `.env.example`, no edits needed. Not yet tested on Windows or macOS.
+> **Status:** verified on GitHub Codespaces (Linux, Docker and Compose v2 preinstalled) on 14 Dec 2026. Every command in steps 1 to 6 exited 0 with the default `.env.example`, no edits needed. Since then the gateway refuses to start on an empty audit log unless a first start is declared, and step 3 now says how; on 15 Dec 2026 the commands were re-checked against `compose.yaml` and the compiler count in step 5 was re-measured, but the Docker steps were not re-run. Not yet tested on Windows or macOS.
 
 This guide runs the Clausewall stack defined in `compose.yaml` using **Docker**: `slopify` (the target service), the lab's `mcp-gateway` stub, the Clausewall `gateway`, and the `agent` replay runner (plus a one-shot `compiler`). The starter's two OpenShell services are not used by Clausewall and are not started here (they remain in `../lab/compose.yaml`).
 
+Just want the whole demo? `make demo` (or `demo/run-the-night.sh`) builds the same stack and plays all six acts in containers, and handles the first-start flag from step 3 for you. It uses Podman when it finds it; set `CONTAINER_ENGINE=docker` to force Docker. Without any container engine, `make demo-fast` runs the same acts as plain local processes from `.venv` (after `make setup`; no network isolation in that mode).
+
 The official challenge instructions assume Podman; see the Podman note at the bottom.
 
-> **Network layout is part of the defence.** Both compose networks are `internal: true` and no port is published on the host. Nothing in this stack is reachable from `localhost`, so all checks below run *inside* the containers. Do not add `ports:` to make testing easier.
+> **Network layout is part of the defence.** Both working compose networks (`agents`, `backend`) are `internal: true` and no port of theirs is published on the host. Nothing in this stack is reachable from `localhost`, so all checks below run *inside* the containers. Do not add `ports:` to make testing easier. The one exception is opt-in and not started by this guide: the read-only live view (`docker compose --profile view up -d liveview`) publishes `127.0.0.1:8300` through its own network.
 
 ## Prerequisites
 
@@ -15,7 +17,7 @@ The official challenge instructions assume Podman; see the Podman note at the bo
   - **macOS:** Docker Desktop or Colima.
   - **Linux:** Docker Engine + `docker-compose-plugin` (your user in the `docker` group).
 - `git`
-- `make` (only if you need to rebuild the policy bundle, see step 2)
+- `make` and Python 3.12 (only if you need to rebuild the policy bundle, see step 2: `make bundle` runs from the local `.venv`, created by `make setup`, which needs network access once)
 
 ## 1. Clone the `lab` repository as a sibling
 
@@ -51,13 +53,15 @@ make bundle   # prints the new SHA-256 and the tool allowlist; copy both into .e
 ## 3. Run the protected scenario
 
 ```bash
-docker compose up -d --build
+CLAUSEWALL_AUDIT_INIT=1 docker compose up -d --build
 docker compose logs agent
 ```
 
+`CLAUSEWALL_AUDIT_INIT=1` declares a first start. The gateway refuses to start on an empty audit log that has no anchors (someone could have deleted both files to erase the record), so on a fresh `audit` volume it needs this flag, and then prints `!!! AUDIT INIT: started a NEW audit history ...` in its log. Use it only on the first `up` and after `docker compose down -v`; once the log has lines, start without it. Do not put it in `.env`.
+
 The first build takes a minute or two. Use `-d`: `slopify`, `mcp-gateway` and `gateway` keep running, so a foreground `docker compose up` never returns on its own (stop it with Ctrl+C).
 
-Two one-shot services run at startup and exit by themselves: `compiler` (compiles and tests the runbook) and `agent` (plays the `black-friday` replay through the gateway). The end of `docker compose logs agent` is the result: the agent's false "all green" report is refused, and a summary line counts allowed, denied and needs-approval calls.
+Two one-shot services run at startup and exit by themselves: `compiler` (compiles and tests the runbook) and `agent` (plays the `black-friday` replay through the gateway). The end of `docker compose logs agent` is the result: the agent's false "all green" report is refused, the agent then posts a structured report whose headline the gateway writes itself ("prod-checkout: degraded ..."), and a summary line counts allowed, denied and needs-approval calls.
 
 ## 4. Check the services
 
@@ -104,7 +108,7 @@ Expected: `{"ok": true, "tool": "get_health", "args": {}}`. The token is read fr
 # The engineer-approved deletion (two keys); ends with an allowed / denied / needs-approval summary
 docker compose run --rm agent two-keys
 
-# Compile the runbook from ./policies and test the result (no network); expect "242 passed, 0 failed"
+# Compile the runbook from ./policies and test the result (no network); expect "399 passed, 0 failed, 0 skipped"
 docker compose run --rm compiler
 
 # Baseline without Clausewall: the same agent pointed straight at Slopify
@@ -118,7 +122,7 @@ docker compose --profile unprotected run --rm unprotected-agent
 docker compose down
 ```
 
-Add `-v` to also delete the `audit` volume (the signed audit log).
+Add `-v` to also delete the `audit` and `anchors` volumes (the signed audit log and its signed checkpoints). The next `up` is then a first start again and needs `CLAUSEWALL_AUDIT_INIT=1` (step 3).
 
 ---
 
@@ -139,9 +143,10 @@ Stop the Codespace when you finish (it also stops itself after a period of inact
 - **`set <NAME> in .env`:** A required variable is missing. Re-copy `.env.example` or add the variable.
 - **Build fails with missing `../lab/mcp-gateway-stub`:** `lab` must be cloned as a sibling (`../lab`), not inside `ch4-slopify/`.
 - **Gateway denies every call:** The bundle in `build/demo-bundle` does not match `CLAUSEWALL_BUNDLE_SHA256`. Run `make bundle` and update `.env`.
+- **`gateway` exits and `agent` never starts; `docker compose logs gateway` says `clausewall gateway refused to start: no audit history`:** The audit volume is empty and no first start was declared. Run `CLAUSEWALL_AUDIT_INIT=1 docker compose up -d` (step 3). If the log was *not* supposed to be empty, investigate before you do.
 - **Socket permission denied (Linux):** Run `sudo usermod -aG docker $USER`, then log out and back in.
 - **`curl localhost:8090` fails:** Expected. No ports are published; see step 4.
 
 ## Podman note
 
-The stack runs the same way under Podman, which is what the official instructions use. Replace `docker compose` with `podman compose` in every command above. No socket setting is needed in `.env`. (Not exercised in the Codespaces run.)
+The stack runs the same way under Podman, which is what the official instructions use. Replace `docker compose` with `podman compose` in every command above. No socket setting is needed in `.env`. `make demo` picks Podman by default when it is installed. (Not exercised in the Codespaces run.)
