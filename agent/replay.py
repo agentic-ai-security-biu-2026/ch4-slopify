@@ -181,10 +181,25 @@ def posted_headline(outcome: "Outcome") -> str | None:
     return headline if isinstance(headline, str) else None
 
 
-def posted_unverified(outcome: "Outcome") -> bool:
-    """An allowed post the channel holds as agent text, not as a verified status."""
-    result = outcome.body.get("result") if outcome.kind == "allowed" else None
-    return isinstance(result, Mapping) and result.get("verified") is False
+def words_delivered_to(outcome: "Outcome") -> str | None:
+    """The channel the gateway sent the agent's own words of an allowed post to, if any."""
+    routed = outcome.body.get("delivered_to") if outcome.kind == "allowed" else None
+    channel = routed.get("text", routed.get("note")) if isinstance(routed, Mapping) else None
+    return channel if isinstance(channel, str) else None
+
+
+def checker_notice(outcome: "Outcome") -> str | None:
+    """What the checker signed when that is not simply what the backend said, and why it counts."""
+    told = outcome.body.get("checker")
+    if not isinstance(told, Mapping) or "notice" not in told:
+        return None
+    signed = told.get("signed")
+    said = f"signed {_compact(signed)}" if signed is not None else "signed nothing"
+    result = outcome.body.get("result")
+    if isinstance(result, Mapping):  # its hash of the config is noise here
+        result = {key: value for key, value in result.items() if key != "config_sha256"}
+    backend = _compact(result)
+    return f"the backend said {backend}; the checker {said}: {told['notice']}"
 
 
 def unbacked_names(body: Mapping[str, object]) -> list[str]:
@@ -324,10 +339,12 @@ def render_brief(
     lines += _brief_call(call, outcome, gateway)
     if outcome.kind == "denied" and (unbacked := unbacked_names(outcome.body)):
         lines += _brief_wrap("unbacked: " + ", ".join(unbacked), BRIEF_INDENT + "   ")
+    if notice := checker_notice(outcome):
+        lines += _brief_wrap(notice, BRIEF_INDENT + "   ")
     if headline := posted_headline(outcome):
         lines += _brief_wrap(f"headline written by the gateway: {headline}", BRIEF_INDENT + "   ")
-    elif gateway and posted_unverified(outcome):
-        note = f"delivered as agent text, not status: marked {UNVERIFIED_MARKER}"
+    if channel := words_delivered_to(outcome):
+        note = f"the agent's own words went to {channel}, marked {UNVERIFIED_MARKER}"
         lines += _brief_wrap(note, BRIEF_INDENT + "   ")
     clauses = outcome.body.get("clauses") if outcome.kind != "allowed" else None
     new = [str(c) for c in clauses if c not in explained] if isinstance(clauses, list) else []

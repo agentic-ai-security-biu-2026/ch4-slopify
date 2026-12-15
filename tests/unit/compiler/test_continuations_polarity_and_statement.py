@@ -22,7 +22,7 @@ from clausewall.cli_compile import add_compiler_commands
 from clausewall.compiler.ambiguity import Refusal
 from clausewall.compiler.build import load_inputs, parse, sign_clause
 from clausewall.compiler.clauses import Clause, ClauseError, split_clauses
-from clausewall.compiler.rewrites import _nouns
+from clausewall.compiler.rewrites import _compiled
 from clausewall.compiler.spelling import typos
 from clausewall.signoff_text.backtranslate import STALE_STORED, back_translation_parts
 
@@ -302,7 +302,7 @@ def test_ever_next_to_a_condition_is_not_dropped(condition: str) -> None:
 
 
 def test_the_noun_rewriter_is_compiled_once_per_lexicon() -> None:
-    assert _nouns(INPUTS.lexicon) is _nouns(INPUTS.lexicon)
+    assert _compiled(INPUTS.lexicon) is _compiled(INPUTS.lexicon)
 
 
 def test_a_misspelt_plural_is_suggested_as_the_plural() -> None:

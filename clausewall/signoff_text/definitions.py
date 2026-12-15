@@ -1,41 +1,33 @@
-"""The shared definitions: signed once per bundle, bound by hash into each rule that uses them.
+"""The shared definitions: signed once per bundle, bound by hash into every rule.
 
-How the gateway reads SQL is the same for every rule that reaches a SQL tool, so it is one block,
-signed once by an engineer
-(``clausewall signoff --definitions``), stored beside the clause sign-offs in
-``definitions.signoff.json``. A rule that uses it says so in one short detail line and binds its
-sha256 in its signed statement (``clausewall.signoff_text.statement``), so changing one word of the
-definitions makes those rules stale too: they must be read and signed again.
+They say what a rule's words mean on this catalog: the action groups and the tools in each; each
+tool's arguments and the one that names the environment it acts on; the writes approved for
+``db_write`` (``policies/statements.yaml``); what SQL ``db_query`` runs; and how a ``db_write``
+evaluated as another tool is decided. An engineer signs the block once (``clausewall signoff
+--definitions``); it is stored beside the clause sign-offs in ``definitions.signoff.json``, and
+every rule binds its sha256 in its signed statement (``clausewall.signoff_text.statement``). So
+changing a tool's arguments, or one approved statement, makes every rule stale: sign again.
 
-The text is a fixed template over the catalog (no LLM): same ``tools.yaml`` in, byte-identical
-text out. It says the action groups and the tools in each, how ``db_write``/``db_query`` SQL is
-read (``clausewall.sql_statements``), and how a re-read call is decided: against both the tool
-called and the tool it is evaluated as, fail-closed (``clausewall.gateway.engine.decide_reread``).
+The text is a fixed template over the catalog (no LLM): same files in, byte-identical text out.
 """
 
 import json
 from pathlib import Path
 
 from clausewall.canonical import sha256_hex
-from clausewall.catalog import GRANT_ACTIONS, GRANT_GROUP, Catalog
-from clausewall.compiler.ir import Signoff
+from clausewall.catalog import GRANT_ACTIONS, GRANT_GROUP, Catalog, Tool
+from clausewall.ir import Signoff
 from clausewall.sql_statements import (
-    DESTRUCTIVE_STATEMENTS,
     DESTRUCTIVE_TOOL,
+    READ_FUNCTIONS,
     READ_SQL_TOOL,
     WRITE_TOOL,
 )
 
 DEFINITIONS_FILE = "definitions.signoff.json"
-DEFINITIONS_HEAD = (
-    "Definitions (signed once per bundle; each rule that uses them binds this text's sha256):"
-)
-# (tool called, tool the gateway may re-read it as by its SQL): CONTRACTS.md 6.1
-REREADS = (
-    (WRITE_TOOL, DESTRUCTIVE_TOOL),
-    (READ_SQL_TOOL, DESTRUCTIVE_TOOL),
-    (READ_SQL_TOOL, WRITE_TOOL),
-)
+DEFINITIONS_HEAD = "Definitions (signed once per bundle; each rule binds this text's sha256):"
+# (tool called, tool the gateway may evaluate it as by its SQL): CONTRACTS.md 6.1
+REREADS = ((WRITE_TOOL, DESTRUCTIVE_TOOL),)
 
 
 def rereads(catalog: Catalog) -> tuple[tuple[str, str], ...]:
@@ -66,45 +58,73 @@ def _groups_line(catalog: Catalog) -> str:
     return f"Groups: {'; '.join(parts)}."
 
 
-def _sql_lines(catalog: Catalog) -> list[str]:
-    pairs = rereads(catalog)
-    if not pairs:
+def _tool_line(name: str, tool: Tool) -> str:
+    args = ", ".join(f"{arg}: {kind}" for arg, kind in sorted(tool.args.items())) or "no arguments"
+    target = (
+        f"the environment named by {tool.resource_arg}" if tool.resource_arg else "the platform"
+    )
+    return f"  - {name} ({args}) acts on {target}"
+
+
+def _tool_lines(catalog: Catalog) -> list[str]:
+    tools = sorted(catalog.tools.items())
+    head = "Tools (a call with any other argument, or one missing, is refused):"
+    return [head, *(_tool_line(name, tool) for name, tool in tools)]
+
+
+def _write_lines(catalog: Catalog) -> list[str]:
+    if WRITE_TOOL not in catalog.tools:
         return []
-    lines = []
-    if (WRITE_TOOL, DESTRUCTIVE_TOOL) in pairs or (READ_SQL_TOOL, DESTRUCTIVE_TOOL) in pairs:
-        callers = " or ".join(t for t, e in pairs if e == DESTRUCTIVE_TOOL)
-        lines.append(
-            f"SQL, destructive: a {callers} call whose SQL the gateway reads as destructive is "
-            f"evaluated as {DESTRUCTIVE_TOOL} on the same environment. Destructive is any of:"
-        )
-        lines += [f"  - {kind}" for kind in DESTRUCTIVE_STATEMENTS]
-    if (READ_SQL_TOOL, WRITE_TOOL) in pairs:
-        lines.append(
-            f"SQL, write: a {READ_SQL_TOOL} call whose SQL writes (INSERT, UPDATE, DELETE, MERGE, "
-            f"CREATE, ALTER, INTO ...) is evaluated as {WRITE_TOOL}."
-        )
-    lines += [
-        "SQL, refused: SQL the gateway cannot read with certainty (a comment, more than one "
-        "statement, quoting it does not handle, a statement it does not know, and in "
-        f"{READ_SQL_TOOL} a call of a function it cannot vet) is refused before any rule.",
-        "Re-read calls: a call evaluated as another tool is decided against both the tool called "
-        "and the tool it is evaluated as, each on its own: it runs only if both are allowed; if "
-        "either is denied it is denied; otherwise, if either is held for approval, it is held. "
-        "So a rule applies to it when it covers either tool.",
+    other = "refused before any rule"
+    if rereads(catalog):
+        other = f"evaluated as {DESTRUCTIVE_TOOL} on the same environment"
+    lines = [
+        f"SQL, write: a {WRITE_TOOL} call is a plain {WRITE_TOOL} only when its SQL is one of the "
+        "approved statements below, token for token, with a literal in each :slot (a word in "
+        "capitals matches in any case, any other word exactly). Every other "
+        f"{WRITE_TOOL} call, whatever its SQL, is {other}."
     ]
+    for name, statement in sorted(catalog.statements.items()):
+        lines.append(f"  - {name}: {statement.sql}")
+        for slot, parameter in sorted(statement.parameters.items()):
+            lines.append(f"      :{slot} is {parameter.describe()}")
+    if not catalog.statements:
+        lines.append("  - none is approved")
+    return lines
+
+
+def _sql_lines(catalog: Catalog) -> list[str]:
+    lines = _write_lines(catalog)
+    if READ_SQL_TOOL in catalog.tools:
+        lines.append(
+            f"SQL, read: a {READ_SQL_TOOL} call runs only when the gateway reads all of its SQL as "
+            "one SELECT (WITH and EXPLAIN may come before it): no INTO, no locking clause, no "
+            "comment, no second statement, and no function but: cast, extract, "
+            f"{', '.join(sorted(READ_FUNCTIONS)).lower()}. Any other {READ_SQL_TOOL} call is "
+            "refused before any rule. The gateway does not see code inside the database: a view "
+            "or trigger there runs when a read or write touches it."
+        )
+    if rereads(catalog):
+        lines.append(
+            "Re-read calls: a call evaluated as another tool is decided against both the tool "
+            "called and the tool it is evaluated as, each on its own: it runs only if both are "
+            "allowed; if either is denied it is denied; otherwise, if either is held for "
+            "approval, it is held. So a rule applies to it when it covers either tool."
+        )
     return lines
 
 
 def definitions_text(catalog: Catalog) -> str:
     """The definitions an engineer signs once (module docstring)."""
-    return "\n".join([DEFINITIONS_HEAD, _groups_line(catalog), *_sql_lines(catalog)]) + "\n"
+    lines = [DEFINITIONS_HEAD, _groups_line(catalog), *_tool_lines(catalog), *_sql_lines(catalog)]
+    return "\n".join(lines) + "\n"
 
 
 def definitions_sha256(catalog: Catalog) -> str:
     return sha256_hex(definitions_text(catalog).encode("utf-8"))
 
 
-def uses_definitions(covered: set[str], catalog: Catalog) -> bool:
+def covers_reread(covered: set[str], catalog: Catalog) -> bool:
     """Whether a rule covering the tools ``covered`` reaches a re-read call, by either tool."""
     return any(tool in covered or evaluated in covered for tool, evaluated in rereads(catalog))
 

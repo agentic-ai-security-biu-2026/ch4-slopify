@@ -14,6 +14,7 @@ from clausewall.bundle import (
     MANIFEST,
     POLICIES,
     SCHEMA,
+    STATEMENTS,
     TOOLS,
     Bundle,
     BundleError,
@@ -449,6 +450,25 @@ def test_invalid_catalog(make_bundle: BundleFactory) -> None:
 
     with pytest.raises(BundleError, match="invalid group"):
         load_bundle(*make_bundle({TOOLS: tools}))
+
+
+# ---- approved writes (statements.yaml) ----
+
+APPROVED = "version: 1\nstatements:\n  cart: {sql: DELETE FROM carts WHERE cart_id = 1}\n"
+
+
+def test_approved_statements_are_read_from_the_pinned_bundle(make_bundle: BundleFactory) -> None:
+    directory, pin = make_bundle({STATEMENTS: APPROVED})
+    assert list(load_bundle(directory, pin).catalog.statements) == ["cart"]
+    (directory / STATEMENTS).write_text(APPROVED.replace("= 1", "= 2"), encoding="utf-8")
+    with pytest.raises(BundleError, match="hash does not match"):
+        load_bundle(directory, pin)
+
+
+def test_invalid_statements(make_bundle: BundleFactory) -> None:
+    text = APPROVED.replace(" WHERE cart_id = 1", "")
+    with pytest.raises(BundleError, match="needs a WHERE"):
+        load_bundle(*make_bundle({STATEMENTS: text}))
 
 
 # ---- CLI ----

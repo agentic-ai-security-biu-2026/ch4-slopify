@@ -1,9 +1,10 @@
 """The prohibition, "no <who> may <action> on <tiers>", and the core every other shape shares.
 
-The negation may be written "no <who> may|shall" or "<who> may|must|shall not|never" (and
-"cannot"), "<who> are prohibited from|forbidden to|not allowed to", "<action> ... is forbidden
-[for <who>]", or as an imperative, "Never|Do not <action>". A form that names no one binds
-anyone, and records ``principal`` in ``assumed``. A second negation ("may never not") is refused.
+The negation may be written "no <who> may|shall" or "<who> may|must|shall not|never" ("can" and
+"cannot" are read as "may" and "may not"), "<who> are prohibited from|forbidden to|not allowed
+to", "<action> ... is forbidden [for <who>]", or as an imperative, "Never|Do not <action>". A
+form that names no one binds anyone, and records ``principal`` in ``assumed``. A second negation
+("may never not") is refused.
 
 A permission ("Agents may deploy to staging") is refused without its opposite filled in: offering
 "No agent may deploy on staging" would invite signing the reverse of what was written. A sentence
@@ -15,19 +16,19 @@ import re
 from typing import NamedTuple
 
 from clausewall.catalog import Catalog, Inventory
+from clausewall.compiler.after_action import calendar_question
 from clausewall.compiler.ambiguity import SHAPES, QuestionList, vague_hits
 from clausewall.compiler.hints import SUGGEST_LINE
 from clausewall.compiler.lexicon import ActionKey, Lexicon
 from clausewall.compiler.phrases import SlotReader
 from clausewall.compiler.slots import ASSUMED, Slots, merge
 from clausewall.compiler.spelling import did_you_mean, typos
-from clausewall.compiler.suggestions import prohibition_sentence
+from clausewall.compiler.suggestions import any_ban, rule_sentence
 from clausewall.compiler.togetherness import all_question, and_question, leads_with_all
 
 _CORES = (  # (pattern, is a prohibition); the first match wins
     (re.compile(r"no (?P<who>.+?) (?:may|shall) (?P<act>.+)"), True),
-    (re.compile(r"(?P<who>.+?) (?:may|must|shall|can) (?:not|never) (?P<act>.+)"), True),
-    (re.compile(r"(?P<who>.+?) cannot (?P<act>.+)"), True),
+    (re.compile(r"(?P<who>.+?) (?:may|must|shall) (?:not|never) (?P<act>.+)"), True),
     (re.compile(r"(?P<who>.+?) may (?P<act>.+)"), False),
 )
 _PASSIVE = re.compile(r"no (?P<obj>.+?) (?:may|shall) be (?P<verb>\S+)(?P<rest>.*)")
@@ -192,6 +193,8 @@ class ProhibitionShape:
         lead = "No supported rule shape matches this sentence."
         if core is not None:  # '<who> may <action>' with no prohibition
             return _join(f"{lead} Closest: {_PROHIBITION}.", self._permission(core, raw), hint)
+        if around := self._around_calendar(text):
+            return calendar_question(around)
         spelling = did_you_mean(self._grammar_typos(text.split()))
         for word, shape, needs in _CLOSEST:
             if word in text:
@@ -199,6 +202,13 @@ class ProhibitionShape:
                 return _join(closest, spelling, hint, SUGGEST_LINE)
         closest = f"{lead} Closest: {_PROHIBITION}, but no '<who> may' or 'no <who> may' was found."
         return _join(closest, spelling, hint, SUGGEST_LINE)
+
+    def _around_calendar(self, text: str) -> str | None:
+        """'outside change freezes', 'until the freeze ends': time around a calendar's windows."""
+        names = "|".join(map(re.escape, sorted(self.lex.tables["calendars"], key=len)[::-1]))
+        where = r"outside(?: of)?|except(?: during| in)?|before|after|until|not during"
+        match = re.search(rf"\b(?:{where}) (?:{names})\w*", text) if names else None
+        return match.group() if match else None
 
     def _grammar_typos(self, words: list[str]) -> list[tuple[str, str]]:
         """Misspelt grammar words and principals, for the generic refusal."""
@@ -233,35 +243,41 @@ class ProhibitionShape:
                 "restriction is meant, write it as one ('No <who> may <action> on <tiers>.'), or "
                 "add the condition the permission needs ('... only with an elevation ...')."
             )
-        rule = self.suggestion(_ALLOW_LIST[allowed], act) or "No <who> may <action> on <tiers>."
+        rule = self.suggestion(_ALLOW_LIST[allowed], act)
         return (
             f"'only {only['who']} may ...' is an allow-list: it permits {allowed}s and forbids "
             "everyone else, but a rule can only forbid. Write the prohibition for everyone else "
-            f"instead: '{rule}'"
+            f"instead: {repr(rule) if rule else any_ban(act)}"
         )
 
     def _outer_negation(self, who: str, act: str) -> str:
         """'It is not true that <who> may ...': the negation of a whole sentence is not read."""
         if who.startswith("no ") or re.search(r" (?:not|never)$", who):
             return _OUTER_LEAD + _NEGATED_BAN
-        said = self.suggestion(who, act) or "No <who> may <action> on <tiers>."
-        return f"{_OUTER_LEAD} State the prohibition itself: '{said}'"
+        rule = self.suggestion(who, act)
+        return f"{_OUTER_LEAD} State the prohibition itself: {repr(rule) if rule else any_ban(act)}"
 
     def suggestion(self, who: str, act: str) -> str | None:
-        """'No <who> may <act>.' rendered from the slots ``who`` and ``act`` fill, if they fill
-        them all without a question and the rendered sentence reads back to the same slots."""
-        quiet = QuestionList({})
-        reader = SlotReader(self.lex, self.catalog, quiet, self.slots.all_tiers, self.environments)
-        principal = reader.lookup("principal", "principals", who, "a principal")
-        slots = {**principal, **reader.action_scope(act)}
-        sentence = prohibition_sentence(slots, self.lex, self.catalog)
-        if quiet.questions or sentence is None or slots.get("principal") == "engineer":
+        """'No <who> may <act>' rendered from the slots it fills, with its condition, if it fills
+        them all without a question and the rendered sentence reads back to the same rule."""
+        kind, slots, asked = self._quietly(f"no {who} may {act}")
+        sentence = rule_sentence(kind, slots, self.lex, self.catalog)
+        who_is = slots.get("principal")  # nobody but an agent is ever granted an elevation
+        if who_is == "engineer" or (kind == "elevation" and who_is != "agent"):
             return None
-        check = QuestionList({})
-        parser = type(self)(self.lex, self.catalog, self.inventory, check)
-        kind, read = parser.parse(self.lex.norm(sentence), sentence)
-        same = all(read.get(k) == slots[k] for k in ("principal", "actions", "resource"))
-        return sentence if kind == "prohibition" and same and not check.questions else None
+        if asked or sentence is None:
+            return None
+        again, read, asked = self._quietly(self.lex.norm(sentence), sentence)
+        meant = {k: v for k, v in slots.items() if k != ASSUMED}
+        same = kind == again and meant == {k: v for k, v in read.items() if k != ASSUMED}
+        return sentence if same and not asked else None
+
+    def _quietly(self, text: str, raw: str = "") -> tuple[str | None, Slots, bool]:
+        """The shape and slots of a normalized sentence, and whether anything had to be asked."""
+        quiet = QuestionList({})
+        parser = type(self)(self.lex, self.catalog, self.inventory, quiet)
+        kind, slots = parser.parse(text, raw or text)
+        return kind, slots, bool(quiet.questions)
 
 
 def _join(*parts: str) -> str:

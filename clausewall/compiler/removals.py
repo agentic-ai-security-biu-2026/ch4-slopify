@@ -24,7 +24,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from clausewall.canonical import sha256_json
-from clausewall.compiler.ir import Signoff
+from clausewall.ir import Signoff
 from clausewall.signing import EngineerKeys, verify
 
 REMOVALS_NAME = "signoff-removals.json"

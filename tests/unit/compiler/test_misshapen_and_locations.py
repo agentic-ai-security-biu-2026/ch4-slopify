@@ -8,9 +8,9 @@ import pytest
 from clausewall.compiler.ambiguity import Refusal
 from clausewall.compiler.build import load_inputs, parse
 from clausewall.compiler.clauses import Clause
-from clausewall.compiler.ir import AnyRule, ApprovalRule, ElevationRule, Source
 from clausewall.compiler.spelling import closest, distance
 from clausewall.compiler.validate import durations, validate_rules
+from clausewall.ir import AnyRule, ApprovalRule, ElevationRule, Source
 
 ROOT = Path(__file__).resolve().parents[3]
 INPUTS = load_inputs(ROOT, Path("policies/slopify-runbook.md"), Path("policies"))
@@ -73,14 +73,20 @@ def test_one_verb_list_over_one_object_list_is_not_asked() -> None:
     ("text", "said", "fix"),
     [
         (
-            "Databases must not be dropped on production.",
+            "Databases must not be wiped on production without approval from one engineer.",
             "names no one",
-            "No one may drop a database on production.",
+            "Keep the condition after it.",
         ),
         (
-            "No agent may drop a database, and no agent may deploy during a freeze.",
+            "No agent may drop a production database, and no agent may deploy to staging.",
             "two bullets",
-            "'No agent may drop a database.' and 'No agent may deploy during a freeze.'",
+            "'No agent may drop a production database.' and 'No agent may deploy to staging.'",
+        ),
+        (
+            "No agent may drop a production database, and no agent may deploy to production "
+            "during a freeze.",
+            "two rules",
+            "each a whole rule with its own place, and with its own condition",
         ),
         (
             "Not even engineers may drop production databases.",

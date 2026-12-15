@@ -15,7 +15,7 @@ from clausewall.compiler.ambiguity import Refusal
 from clausewall.compiler.build import BuildError, Inputs, load_inputs, parse, uses_claims
 from clausewall.compiler.clauses import ClauseError, split_clauses
 from clausewall.compiler.hints import answer_hints
-from clausewall.compiler.ir import AnyRule
+from clausewall.ir import AnyRule
 from clausewall.signoff_text.backtranslate import back_translate
 
 PROPOSAL_FILE = "suggestion"  # provenance of a proposal checked in memory; never a real path

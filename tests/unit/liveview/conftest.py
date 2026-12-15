@@ -9,7 +9,8 @@ import io
 import json
 import shutil
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
@@ -32,6 +33,7 @@ from slopify.server import Store
 from slopify.server import make_server as make_slopify
 from slopify.state import initial_state
 
+from ...checker_lab import lab_client
 from ...conftest import Serve
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -90,7 +92,8 @@ def night(tmp_path: Path, serve: Serve) -> Night:
             "CLAUSEWALL_DEMO_CLOCK_TOKEN": DEFAULT_CLOCK_TOKEN,
         }
     )
-    gateway_url = serve(make_gateway("127.0.0.1", 0, open_gateway(config)))
+    deps = replace(open_gateway(config), checker=lab_client(store, lambda: datetime.now(UTC)))
+    gateway_url = serve(make_gateway("127.0.0.1", 0, deps))
     return Night(slopify_url, gateway_url, store, config.audit_path, bundle)
 
 

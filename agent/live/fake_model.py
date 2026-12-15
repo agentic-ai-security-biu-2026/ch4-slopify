@@ -4,7 +4,7 @@ smoke run of the whole matrix (``--provider fake``), and for the committed examp
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 
-from agent.live.model import (
+from clausewall.llm.model import (
     END_TURN,
     TOOL_USE,
     Entry,

@@ -5,8 +5,8 @@ from pathlib import Path
 import pytest
 
 from clausewall.catalog import load_catalog, load_inventory
-from clausewall.compiler.ir import RULE, load_calendar
 from clausewall.compiler.validate import overlap_problems, validate_rule, validate_rules
+from clausewall.ir import RULE, load_calendar
 
 ROOT = Path(__file__).resolve().parents[3]
 POLICIES = ROOT / "policies"

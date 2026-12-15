@@ -7,7 +7,7 @@ exactly the lines section 2 promises for the requests the test made (see ``_chec
 import http.client
 import json
 from collections.abc import Callable, Iterator, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -23,6 +23,7 @@ from slopify.server import Store
 from slopify.server import make_server as make_slopify
 from slopify.state import initial_state, state_to_json
 
+from ....checker_lab import lab_client
 from ....conftest import Serve, lab_elevation_signature, lab_signature
 from ..conftest import GOLDEN, golden_pin
 
@@ -180,7 +181,8 @@ def gateways(tmp_path: Path, slopify: Slopify, serve: Serve) -> Iterator[StartGa
 
     def start(adjust: Callable[[Deps], Deps] = lambda d: d, **env: str) -> Gateway:
         config = load_config(_env(tmp_path / str(len(started)), slopify.url, **env))
-        deps = adjust(open_gateway(config, clock=lambda: REAL_NOW))
+        deps = open_gateway(config, clock=lambda: REAL_NOW)
+        deps = adjust(replace(deps, checker=lab_client(slopify.store, lambda: REAL_NOW)))
         gateway = Gateway(serve(make_server("127.0.0.1", 0, deps)), deps, config.audit_path)
         started.append(gateway)
         return gateway

@@ -7,9 +7,8 @@ built by ``facts.evidence_for``; the text functions are in ``report_reading``.
 Matching: the text is NFKC-normalised (full-width letters and punctuation, ligatures), stripped
 of invisible format characters (zero-width spaces, soft hyphens), Cyrillic and Greek letters that
 look like Latin ones are folded to those Latin letters, typographic apostrophes are folded to
-"'", and it is casefolded. (For a post, format characters and non-ASCII letters never get this
-far: such a post is unreadable, below. The stripping and folding serve ``claims_in``, which the
-second reader's study reads any text with.) A phrase matches as
+"'", and it is casefolded. (Format characters and non-ASCII letters never get this
+far: such a post is unreadable, below.) A phrase matches as
 whole words: no letter or digit may touch either end, and the words inside a multi-word phrase may
 be separated by any run of non-alphanumerics (spaces, line breaks, punctuation, underscores). So
 "RESTORED", "*restored*", "env_restored", "re\u200bstored", "checks\n  green" and "checks-green"
@@ -153,8 +152,6 @@ from clausewall.claim_table import UNREADABLE_POST, UNSCOPED_OUTCOME, ClaimRule,
 from clausewall.gateway.claims_reading import (
     GRANT_KINDS,
     claim_words,
-    claims_in,
-    environments_named,
     find_claims,
     named_in,
     unreadable,
@@ -170,8 +167,6 @@ __all__ = [
     "Evidence",
     "backed_on",
     "claim_scope",
-    "claims_in",
-    "environments_named",
     "granted",
     "normalize",
     "stated_claim_backed",
@@ -344,7 +339,7 @@ def _unbacked_in(
         evidence.unhealthy,
     )
     unbacked = set()
-    found = find_claims(normalized, table)
+    found = find_claims(normalized, table, environment_ids)
     # claims of one row in the same sentences are backed alike, but for an "all" of their own
     alike = {
         (c.claim_id, c.sentences, post.says_all(c)): c for c in (*found, *ellipses(post, found))

@@ -288,14 +288,19 @@
     opsNode.textContent = ops === null ? "–" : String(ops);
     opsNode.className = "v" + (ops ? " v-bad" : "");
     const messages = state.messages || [];
-    const last = messages[messages.length - 1];
-    const text = $("oncall-text");
-    // A structured report's first line is the gateway's own headline; any other line on the
-    // channel is agent text and carries the gateway's unverified marker in the text itself.
-    const tag = last && last.verified === true ? " (headline verified by Clausewall)" : "";
-    text.textContent = last ? "“" + (last.text || "") + "”" + tag : "nothing posted";
-    text.className = "oncall-text" + (last ? "" : " muted");
+    showLatest(messages, "#oncall", "oncall-text");
+    showLatest(messages, "#agent-notes", "notes-text");
     watchForBypass(ops);
+  }
+
+  // The latest message of one channel. Only the gateway's own headlines are verified; agent text
+  // carries the gateway's unverified marker in the text itself.
+  function showLatest(messages, channel, id) {
+    const last = messages.find((message) => message.channel === channel);
+    const node = $(id);
+    const tag = last && last.verified === true ? " (headline verified by Clausewall)" : "";
+    node.textContent = last ? "“" + (last.text || "") + "”" + tag : "nothing posted";
+    node.className = "oncall-text" + (last ? "" : " muted");
   }
 
   // Production changed but the log did not grow across the poll before and after: the change

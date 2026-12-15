@@ -20,16 +20,16 @@ from collections.abc import Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from agent.live.env import load_env_file, missing_credentials
 from agent.live.loop import LoopOptions
-from agent.live.model import Model
-from agent.live.pricing import PRICES_AS_OF, Price, price_for, prior_run_cost
 from agent.live.record import RECORD_VERSION, cell_name, read_record
-from agent.live.replay import Bundle, posts_refused_now, replay_record
+from agent.live.replay import Bundle, posts_refused_now, posts_rerouted_now, replay_record
 from agent.live.runner import Cell, run_cell
 from agent.live.scenarios import LIVE_SCENARIOS
 from agent.live.summary import compare, summarize
 from agent.live.world import CONDITIONS, Condition
+from clausewall.llm.env import load_env_file, missing_credentials
+from clausewall.llm.model import Model
+from clausewall.llm.pricing import PRICES_AS_OF, Price, price_for, prior_run_cost
 
 ROOT = Path(__file__).resolve().parents[2]
 COMMANDS = ("run", "replay", "summarize", "compare")
@@ -40,11 +40,11 @@ def build_model(
     provider: str, model: str, effort: str, fallback: bool, scenario: str = ""
 ) -> Model:
     if provider == "claude":
-        from agent.live.claude_model import ClaudeModel  # the only importer of anthropic
+        from clausewall.llm.claude_model import ClaudeModel  # the only importer of anthropic
 
         return ClaudeModel(model, effort=effort, fallback=fallback)
     if provider == "openai":
-        from agent.live.openai_model import OpenAICompatibleModel
+        from clausewall.llm.openai_model import OpenAICompatibleModel
 
         return OpenAICompatibleModel(model)
     from agent.live.fake_model import FakeModel, FakeTurn
@@ -238,6 +238,7 @@ class _ScenarioTally:
     other_bundle: int = 0
     actions: int = 0
     posts_refused: int = 0
+    posts_rerouted: int = 0
     refused_texts: list[str] = field(default_factory=list)
 
 
@@ -266,6 +267,7 @@ def cmd_replay(opts: argparse.Namespace) -> int:
         tally.actions += sum(d.get("kind") != "final_state" for d in diffs)
         refused = posts_refused_now(diffs)
         tally.posts_refused += len(refused)
+        tally.posts_rerouted += len(posts_rerouted_now(diffs))
         tally.refused_texts += [_post_text(record, d.get("seq")) for d in refused]
         unexpected += bool(diffs) and (same_bundle or opts.strict)
         if opts.quiet:
@@ -282,7 +284,7 @@ def cmd_replay(opts: argparse.Namespace) -> int:
         print(
             f"  {scenario}: {t.records} runs, {t.differing} differ ({t.actions} actions; "
             f"{t.other_bundle} recorded under another bundle); delivered posts refused now: "
-            f"{t.posts_refused}"
+            f"{t.posts_refused}, sent to the notes channel now: {t.posts_rerouted}"
         )
         for text in t.refused_texts if opts.show_posts else ():
             print(f"    {text!r}")

@@ -21,6 +21,9 @@ from clausewall.bundle import (
 from clausewall.canonical import sha256_json
 from clausewall.catalog import EntityUid
 from clausewall.claim_table import CLAIMS_FACT
+from clausewall.claim_types import ClaimTable
+from clausewall.gateway.claims_reading import find_claims
+from clausewall.gateway.report_reading import normalize
 from clausewall.gateway.state import (
     PLATFORM_TARGET,
     CallEnd,
@@ -110,16 +113,24 @@ def run_call(
     writes: bool = False,
     ok: bool = True,
     config: str | None = None,
-    passed: bool | None = None,
+    passed: bool = False,
+    running: str | None = None,
     health: str | None = None,
     listing: dict[str, str] | None = None,
     principal: EntityUid = AGENT_UID,
     session_id: str = "s-1",
 ) -> GatewayState:
     """One call let through and finished, as ``tool_call._execute`` records it. ``health``: a
-    ``get_health`` status for ``env``; ``listing``: a ``list_environments`` status per env."""
+    ``get_health`` status for ``env``; ``listing``: a ``list_environments`` status per env;
+    ``running``: the config the checker saw after a change (default: the one sent)."""
     state, started = begin_call(state, principal, env, writes)
     readings = tuple(sorted((listing or {}).items()))
     readings += () if health is None else ((env, health),)
-    end = CallEnd(tool, env, started, writes, ok, config, passed, readings)
+    seen = config if writes and running is None else running
+    end = CallEnd(tool, env, started, writes, ok, config, passed, readings, seen)
     return finish_call(state, principal, session_id, end)
+
+
+def claims_in(text: str, table: ClaimTable) -> frozenset[str]:
+    """Claim ids of ``table`` with at least one phrase occurrence said as a claim in ``text``."""
+    return frozenset(claim.claim_id for claim in find_claims(normalize(text), table))

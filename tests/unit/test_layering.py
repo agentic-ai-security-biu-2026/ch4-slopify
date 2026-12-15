@@ -12,7 +12,6 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
 PACKAGE = "clausewall"
-IR = "clausewall.compiler.ir"  # the rule model: the one compiler module other layers share
 
 
 def _name(path: Path) -> str:
@@ -67,22 +66,45 @@ def _reached(package: str) -> frozenset[str]:
 
 
 @pytest.mark.parametrize(
-    ("package", "forbidden", "allowed"),
+    ("package", "forbidden"),
     [
-        ("clausewall.compiler", "clausewall.gateway", ()),
-        ("clausewall.compiler", "clausewall.cases", ()),
-        ("clausewall.gateway", "clausewall.compiler", ()),
-        ("clausewall.auditcheck", "clausewall.compiler", (IR,)),
-        ("clausewall.auditcheck", "clausewall.gateway", ()),
-        ("clausewall.signoff_text", "clausewall.compiler", (IR,)),
-        ("clausewall.signoff_text", "clausewall.gateway", ()),
+        ("clausewall.compiler", "clausewall.gateway"),
+        ("clausewall.compiler", "clausewall.cases"),
+        ("clausewall.gateway", "clausewall.compiler"),
+        ("clausewall.auditcheck", "clausewall.compiler"),
+        ("clausewall.auditcheck", "clausewall.gateway"),
+        ("clausewall.signoff_text", "clausewall.compiler"),
+        ("clausewall.signoff_text", "clausewall.gateway"),
+        # no language model compiles or enforces anything
+        ("clausewall.compiler", "clausewall.llm"),
+        ("clausewall.gateway", "clausewall.llm"),
+        ("clausewall.auditcheck", "clausewall.llm"),
     ],
 )
-def test_a_layer_never_reaches_a_forbidden_one(
-    package: str, forbidden: str, allowed: tuple[str, ...]
-) -> None:
-    reached = {m for m in _reached(package) if _within(m, forbidden)} - set(allowed)
+def test_a_layer_never_reaches_a_forbidden_one(package: str, forbidden: str) -> None:
+    reached = {m for m in _reached(package) if _within(m, forbidden)}
     assert not reached, f"{package} must not import {sorted(reached)}"
+
+
+def _top_level(source: str) -> set[str]:
+    """The first name of every absolute module ``source`` imports, wherever the import stands."""
+    found: set[str] = set()
+    for node in ast.walk(ast.parse(source)):
+        if isinstance(node, ast.Import):
+            found |= {alias.name.partition(".")[0] for alias in node.names}
+        elif isinstance(node, ast.ImportFrom) and not node.level:
+            found.add((node.module or "").partition(".")[0])
+    return found
+
+
+def test_the_product_imports_neither_the_demo_agent_nor_the_mock_backend() -> None:
+    offenders = {
+        name: sorted(found)
+        for name, path in MODULES.items()
+        if (found := _top_level(path.read_text(encoding="utf-8")) & {"agent", "slopify"})
+    }
+    assert not offenders
+    assert _top_level("def late():\n    from agent.live import loop") == {"agent"}
 
 
 def test_there_is_no_import_cycle() -> None:

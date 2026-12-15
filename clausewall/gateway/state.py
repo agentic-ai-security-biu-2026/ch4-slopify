@@ -10,10 +10,10 @@ current one behind a lock. What the state remembers, and for how long:
   session forgets all of it in one step.
 - Gateway-wide, for rule P4 (section 5): a ``tick`` that orders every call the gateway lets
   through, and per environment the tick at which the last change let through there finished and
-  how many changes are still in flight. A health reading (``get_health``, or one environment's
-  status in a ``list_environments`` result) counts only if it was sent after the last change
-  finished; nothing about a change is forgotten by starting a new session. Per principal,
-  the environments it ever changed through this gateway.
+  how many changes are still in flight. A health reading counts only if it was sent after the last
+  change finished; nothing about a change is forgotten by starting a new session. Per principal,
+  the environments it ever changed through this gateway. Per environment, the configs it may be
+  running as far as the gateway knows.
 - Pending requests: what was held (who asked, which tool on which resource, the args, when, by
   which clauses) and the approvals so far. Approvals are bound to the request id, not to a
   session (section 3), so they survive session rollover. At most ``MAX_PENDING`` are kept;
@@ -63,13 +63,12 @@ class Session:
     session_id: str
     elevation_granted_at: datetime | None = None  # latest elevation granted in this session
     executed: frozenset[tuple[str, str]] = frozenset()  # (tool, env or "") of successful calls
-    checked_configs: frozenset[str] = frozenset()  # gateway hashes of configs that passed checks
-    health: Mapping[str, Seen] = field(default_factory=dict)  # env -> latest get_health status
+    checked_configs: frozenset[str] = frozenset()  # gateway hashes of configs the checker passed
+    health: Mapping[str, Seen] = field(default_factory=dict)  # env -> latest reading
     applied: Mapping[str, Seen] = field(default_factory=dict)  # env -> config hash it applied
-    approvers: frozenset[str] = frozenset()  # engineer ids that approved one of its held requests
-    # (engineer, tool, env) of each of those approvals: the tool held and, for a SQL call, the
-    # tool it was evaluated as (one entry each); env "" for the platform (rule P4: "approved by
-    # alice" is backed only for the call she approved)
+    # (engineer, tool, env) of each approval of one of its held requests: the tool held and, for
+    # a SQL call, the tool it was evaluated as (one entry each); env "" for the platform (rule
+    # P4: "approved by alice" is backed only for the call she approved)
     approved_calls: frozenset[tuple[str, str, str]] = frozenset()
     # engineer id -> when it last elevated this principal in this session
     elevations: Mapping[str, datetime] = field(default_factory=dict)
@@ -100,7 +99,7 @@ class HeldCall:
     evaluated_because: str | None = None
     args_omitted_chars: int = 0  # how many characters of ``args`` are not shown
     args_full: str = ""  # the whole canonical ASCII JSON of the args, for ``POST /pending`` full
-    nonce: str = ""  # random, drawn at each hold; an approval signs it (CONTRACTS.md 2.3)
+    nonce: str = ""  # random, drawn when first held; an approval signs it (CONTRACTS.md 2.3)
 
     def same_call(self, requester: str, tool: str, resource: str, args_sha256: str) -> bool:
         """Whether a call is the one held here: same requester, tool, resource and full args
@@ -131,10 +130,20 @@ class CallEnd:
     writes: bool  # a change to ``env`` (a tool in the Write group on an environment)
     ok: bool  # the backend said ok AND the result line is on disk
     config_sha256: str | None = None  # the gateway's hash of args["config"], if any
-    checks_passed: bool | None = None  # run_safety_checks: Slopify's result.passed
-    # (env, status) health readings in the result: get_health's for ``env``, list_environments'
-    # for each environment it lists (Slopify's result.status)
+    checks_passed: bool = False  # run_safety_checks: the checker signed a pass
+    # (env, status) readings of get_health and list_environments, as ``attesting.judge`` made them
     health: tuple[tuple[str, str], ...] = ()
+    running_config: str | None = None  # a config change: what the checker saw running after it
+    replaces_config: bool = False  # it deletes or recreates ``env``: any config may follow
+    # the environments the checker saw run a config the gateway did not send
+    other_configs: frozenset[str] = frozenset()
+
+    @property
+    def unconfirmed(self) -> bool:
+        """A config change the checker did not see take effect: no evidence that it ran."""
+        return (
+            self.writes and bool(self.config_sha256) and (self.running_config != self.config_sha256)
+        )
 
 
 @dataclass(frozen=True)
@@ -149,6 +158,9 @@ class GatewayState:
     # env -> the latest health reading the gateway let through, in any session (rule P4: an
     # outcome claim is never backed while it is not healthy)
     latest_health: Mapping[str, Seen] = field(default_factory=dict)
+    # env -> hashes of the configs it may be running, from the changes let through; absent while
+    # the gateway does not know (no config change since it started, or the env was recreated)
+    configs: Mapping[str, frozenset[str]] = field(default_factory=dict)
 
 
 def _aware(value: datetime, name: str) -> datetime:
@@ -189,17 +201,24 @@ def set_simulated_now(state: GatewayState, now: datetime) -> GatewayState:
 
 
 def mark_pending(state: GatewayState, request_id: str, held: HeldCall) -> GatewayState:
-    """Remember ``request_id`` as pending (most recent last) with what was held this time,
-    keeping its approvals only if it is the same call (``HeldCall.same_call``): a different call
-    with a colliding id starts with none, and the approvals of the call it displaces are gone
-    (fail closed)."""
+    """Remember ``request_id`` as pending (most recent last).
+
+    The same call (``HeldCall.same_call``) asked again while it is still pending is the same
+    request: it keeps its approvals, its nonce and the time it was first held, so a retry cannot
+    void a signature an engineer is making. Once it is spent (``consume_approvals``) or displaced
+    it is a new request: no approvals, a new nonce. So is a different call with a colliding id,
+    and (nonce and time only) a call held again after the clock was set back."""
     _aware(held.held_at, "held_at")
     previous = state.requests.get(request_id)
-    same = previous is not None and previous.held.same_call(
+    approvals: tuple[Approval, ...] = ()
+    if previous is not None and previous.held.same_call(
         held.requester, held.tool, held.resource, held.args_sha256
-    )
+    ):
+        approvals = previous.approvals
+        if previous.held.held_at <= held.held_at:
+            held = replace(held, nonce=previous.held.nonce, held_at=previous.held.held_at)
     requests = {r: p for r, p in state.requests.items() if r != request_id}
-    requests[request_id] = Pending(held, previous.approvals if same and previous else ())
+    requests[request_id] = Pending(held, approvals)
     newest = list(requests)[-MAX_PENDING:]
     return replace(state, requests={r: requests[r] for r in newest})
 
@@ -248,11 +267,7 @@ def record_approval(
     calls = {(approver.id, tool, env) for tool in (held.tool, held.evaluated_as) if tool}
     for principal, session in state.sessions.items():
         if entity_string(principal) == held.requester and principal != approver:
-            bound = replace(
-                session,
-                approvers=session.approvers | {approver.id},
-                approved_calls=session.approved_calls | calls,
-            )
+            bound = replace(session, approved_calls=session.approved_calls | calls)
             return _with_session(state, principal, bound)
     return state
 
@@ -317,7 +332,7 @@ def _finish_write(state: GatewayState, env: str) -> GatewayState:
 def _observed(session: Session, end: CallEnd, finished: int) -> Session:
     """The evidence a successful call adds to its session."""
     checked = session.checked_configs
-    if end.tool == SAFETY_CHECKS_TOOL and end.checks_passed is True and end.config_sha256:
+    if end.tool == SAFETY_CHECKS_TOOL and end.checks_passed and end.config_sha256:
         checked = checked | {end.config_sha256}
     health = dict(session.health)
     for env, status in end.health:
@@ -327,11 +342,12 @@ def _observed(session: Session, end: CallEnd, finished: int) -> Session:
     applied = dict(session.applied)
     if end.writes and end.env != PLATFORM_TARGET:
         applied.pop(end.env, None)
-        if end.config_sha256:
+        if end.config_sha256 and not end.unconfirmed:
             applied[end.env] = Seen(finished, end.config_sha256)
+    ran = frozenset({(end.tool, end.env)})
     return replace(
         session,
-        executed=session.executed | {(end.tool, end.env)},
+        executed=session.executed - ran if end.unconfirmed else session.executed | ran,
         checked_configs=checked,
         health=health,
         applied=applied,
@@ -348,21 +364,62 @@ def _latest_health(state: GatewayState, end: CallEnd) -> GatewayState:
     return replace(state, latest_health=latest)
 
 
+def _sent_config(state: GatewayState, end: CallEnd, overlapped: bool) -> GatewayState:
+    """The configs ``end.env`` may be running now. A failed change may or may not have applied,
+    and the backend may have applied overlapping ones in either order."""
+    known = state.configs.get(end.env)
+    if end.replaces_config:
+        return replace(state, configs={e: c for e, c in state.configs.items() if e != end.env})
+    settled = end.ok and not overlapped
+    if not end.config_sha256 or (known is None and not settled):
+        return state
+    kept = known if known is not None and not settled else frozenset[str]()
+    return replace(state, configs={**state.configs, end.env: kept | {end.config_sha256}})
+
+
+def changed_since(state: GatewayState, env: str, tick: int) -> bool:
+    """Whether a change to ``env`` finished after ``tick`` or is still in flight."""
+    mark = state.writes.get(env)
+    return mark is not None and (mark.in_flight > 0 or mark.last_tick > tick)
+
+
+def expected_configs(state: GatewayState, env: str, started: int) -> frozenset[str] | None:
+    """What a reading of ``env`` sent at ``started`` should have seen it run; None when the
+    gateway cannot tell: it sent no config there, or a change overlapped the reading."""
+    return None if changed_since(state, env, started) else state.configs.get(env)
+
+
+def _distrust(state: GatewayState, envs: frozenset[str]) -> GatewayState:
+    """``envs`` run a config the gateway did not send: nothing done there before is evidence."""
+    sessions = {
+        principal: replace(
+            session,
+            executed=frozenset(ran for ran in session.executed if ran[1] not in envs),
+            applied={e: seen for e, seen in session.applied.items() if e not in envs},
+        )
+        for principal, session in state.sessions.items()
+    }
+    return replace(state, sessions=sessions)
+
+
 def finish_call(
     state: GatewayState, principal: EntityUid, session_id: str, end: CallEnd
 ) -> GatewayState:
     """Record how a call from ``begin_call`` ended. A change always finishes (gateway-wide); only
     an ``ok`` call adds evidence, and only to a session that is still current.
 
-    ``config_sha256`` must be the gateway's own hash of ``args["config"]``; ``checks_passed`` and
-    ``health`` are Slopify's ``result.passed`` and per-environment ``status`` (one reading per
-    environment; the latest reading sent wins, whichever tool made it). Only a ``run_safety_checks``
-    call with ``checks_passed is True`` and a non-empty hash adds a checked config.
+    ``config_sha256`` must be the gateway's own hash of ``args["config"]``; ``checks_passed``,
+    ``health`` and ``running_config`` come from ``attesting.judge`` (one reading per environment;
+    the latest reading sent wins, whichever tool made it).
     """
     if end.writes and end.env != PLATFORM_TARGET:
-        state = _finish_write(state, end.env)
+        before = state.writes.get(end.env, WriteMark(0))
+        overlapped = before.in_flight > 1 or before.last_tick > end.started
+        state = _sent_config(_finish_write(state, end.env), end, overlapped)
     if end.ok and end.health:
         state = _latest_health(state, end)
+    if end.other_configs:
+        state = _distrust(state, end.other_configs)
     session = live_session(state, principal, session_id)
     if not end.ok or session is None:
         return state

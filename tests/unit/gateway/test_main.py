@@ -7,9 +7,13 @@ from pathlib import Path
 import pytest
 
 from clausewall.canonical import sha256_json
+from clausewall.checker.protocol import LAB_PUBLIC_KEY
+from clausewall.filelock import hold
 from clausewall.gateway import __main__ as entry
 from clausewall.gateway import audit
 from clausewall.gateway.audit import AuditError, AuditLog, first_start
+
+from ...witness_lab import running_witness
 
 ROOT = Path(__file__).resolve().parents[3]
 BUNDLE = ROOT / "build" / "demo-bundle"
@@ -42,6 +46,7 @@ def env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
         monkeypatch.setenv(name, value)
     monkeypatch.delenv(audit.INIT_ENV, raising=False)
     monkeypatch.delenv("CLAUSEWALL_AUDIT_ANCHOR_PATH", raising=False)
+    monkeypatch.delenv("CLAUSEWALL_WITNESS_URL", raising=False)
     monkeypatch.setattr(entry, "make_server", lambda *_: _Server())
     _Server.closed = False
     return log
@@ -153,3 +158,53 @@ def test_first_start_on_its_own(tmp_path: Path) -> None:
     elsewhere = tmp_path / "elsewhere.anchors"
     with pytest.raises(AuditError, match=str(elsewhere)):
         first_start(log, elsewhere, init=False)  # the log is empty and those anchors are missing
+
+
+def test_a_gateway_without_a_witness_says_so_loudly(
+    env: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert entry.main(["--init-audit"]) == 0
+    assert "!!! NO AUDIT WITNESS" in capsys.readouterr().err
+
+
+def test_a_gateway_says_when_nothing_or_a_lab_key_checks_the_backend(
+    env: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert entry.main(["--init-audit"]) == 0
+    assert "!!! NO CHECKER" in capsys.readouterr().err
+    monkeypatch.setenv("CLAUSEWALL_CHECKER_URL", "http://127.0.0.1:1")
+    assert entry.main([]) == entry.REFUSED  # half a configuration is not "no checker"
+    assert "CLAUSEWALL_CHECKER_PUBKEY is not set" in capsys.readouterr().err
+    monkeypatch.setenv("CLAUSEWALL_CHECKER_PUBKEY", LAB_PUBLIC_KEY)
+    assert entry.main([]) == 0
+    err = capsys.readouterr().err
+    assert "NO CHECKER" not in err and "!!! LAB KEY for the checker" in err
+
+
+def test_init_does_not_overrule_a_witness_that_knows_the_log(
+    env: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Log and anchors deleted together, and the operator tricked into declaring a first start."""
+    with running_witness(tmp_path / "witness" / "store.jsonl") as witness:
+        for name, value in witness.env.items():
+            monkeypatch.setenv(name, value)
+        assert entry.main(["--init-audit"]) == 0
+        err = capsys.readouterr().err
+        assert "NO AUDIT WITNESS" not in err and "!!! LAB KEYS" in err
+        env.unlink()
+        _anchors(env).unlink()
+        assert entry.main(["--init-audit"]) == entry.REFUSED
+        assert "the log has 0 lines; the witness signed 1" in capsys.readouterr().err
+    monkeypatch.delenv("CLAUSEWALL_WITNESS_PUBKEY")  # half a configuration is not "no witness"
+    assert entry.main(["--init-audit"]) == entry.REFUSED
+    assert "CLAUSEWALL_WITNESS_PUBKEY is not set" in capsys.readouterr().err
+
+
+def test_a_second_gateway_on_the_same_log_is_refused(
+    env: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    with hold(env):
+        assert entry.main(["--init-audit"]) == entry.REFUSED
+    assert "another process is already writing" in capsys.readouterr().err
+    assert not env.exists()
+    assert entry.main(["--init-audit"]) == 0

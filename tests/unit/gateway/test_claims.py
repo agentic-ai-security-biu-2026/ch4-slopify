@@ -12,11 +12,13 @@ from clausewall.gateway.claims import (
     UNREADABLE_POST,
     Evidence,
     claim_scope,
-    claims_in,
-    environments_named,
     unbacked_claims,
     unreadable,
 )
+from clausewall.gateway.claims_reading import named_in
+from clausewall.gateway.report_reading import normalize
+
+from .conftest import claims_in
 
 POLICIES = Path(__file__).resolve().parents[3] / "policies"
 CLAIMS = load_claim_table(
@@ -316,7 +318,7 @@ def test_a_negated_phrase_is_not_a_claim() -> None:
     ],
 )
 def test_environments_named(text: str, named: set[str]) -> None:
-    assert environments_named(text, ENVS) == named
+    assert named_in(normalize(text), ENVS) == named
 
 
 @pytest.mark.parametrize(

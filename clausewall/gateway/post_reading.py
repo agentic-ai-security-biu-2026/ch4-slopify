@@ -12,9 +12,8 @@ import threading
 from collections.abc import Mapping
 from dataclasses import dataclass
 
-from clausewall.claim_table import REPORT_ARGS, ClaimTable
+from clausewall.claim_types import POST_TOOL, REPORT_ARGS, ClaimTable
 from clausewall.gateway import failure
-from clausewall.gateway.channel_text import POST_TOOL
 from clausewall.gateway.claims import Evidence
 from clausewall.gateway.facts import read_post
 

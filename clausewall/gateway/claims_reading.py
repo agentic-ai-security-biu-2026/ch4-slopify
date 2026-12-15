@@ -12,7 +12,7 @@ from functools import cache
 from itertools import islice
 
 from clausewall.claim_table import ClaimRule, ClaimTable, Reading
-from clausewall.gateway.discourse import answered_no, has_any
+from clausewall.gateway.discourse import alias_names, answered_no, has_any
 from clausewall.gateway.failure_nouns import only_mentioned
 from clausewall.gateway.report_reading import (
     LINKED_TOKEN,
@@ -42,6 +42,26 @@ class Claim:
     sentences: tuple[Span, ...]
     start: int = 0  # where the occurrence is in the text
     end: int = 0
+
+
+@dataclass(frozen=True)
+class Surroundings:
+    """What the rest of the post says around a negated failure word (``failure_nouns``)."""
+
+    states_failure: bool = False  # it says plainly that something is failing
+    environment_ids: frozenset[str] = frozenset()
+
+    def named_in(self, text: str, reading: Reading) -> bool:
+        """Whether ``text`` names an environment, part of an id, a tier or every environment."""
+        words = (*reading.universal_words, *(w for _, words in reading.tier_words for w in words))
+        return (
+            has_any(text, words)
+            or bool(named_in(text, self.environment_ids))
+            or bool(alias_names(text, self.environment_ids, reading))
+        )
+
+
+NOWHERE = Surroundings()
 
 
 @cache
@@ -132,13 +152,20 @@ def _failure_denied(
     match: re.Match[str],
     reading: Reading,
     answered_no: bool,
-    states_failure: bool = False,
+    about: Surroundings = NOWHERE,
 ) -> bool:
     """Whether a failure word is negated as a claim is: by a negator before it, unless the word
     is then only mentioned (``failure_nouns.only_mentioned``), by a trailing one or by a "no"."""
     before = words_before(normalized, sentence.start, match.start(), reading.negation_window)
     if negated(before, reading, failure=True) and not only_mentioned(
-        normalized, match.start(), match.end(), sentence.end, before, reading, states_failure
+        normalized,
+        match.start(),
+        match.end(),
+        sentence.end,
+        before,
+        reading,
+        about.states_failure,
+        about.named_in(normalized[match.end() : sentence.end], reading),
     ):
         return True
     return answered_no or _trailing_negated(normalized, match.end(), sentence, reading)
@@ -170,7 +197,7 @@ def _said_as_claim(
     rule: ClaimRule,
     answered_no: bool = False,
     reported_from: int | None = None,
-    states_failure: bool = False,
+    about: Surroundings = NOWHERE,
 ) -> bool:
     """Neither negated, nor irrealis (future, duty, purpose, condition, requirement), nor a
     completion of a communication. A phrase of a row with polarity "negated" (a failure word) is
@@ -183,7 +210,7 @@ def _said_as_claim(
     start = match.start()
     sentence_start = sentence.start
     if rule.polarity == "negated":
-        if not _failure_denied(normalized, sentence, match, reading, answered_no, states_failure):
+        if not _failure_denied(normalized, sentence, match, reading, answered_no, about):
             return False
     elif answered_no:
         return False  # "Is prod-checkout healthy? No.": the answer denies it
@@ -248,8 +275,11 @@ def _part_of_another(occurrences: _Occurrences, table: ClaimTable) -> frozenset[
     }
 
 
-def find_claims(normalized: str, table: ClaimTable) -> tuple[Claim, ...]:
-    """Every phrase occurrence said as a claim, at every word start (so overlapping ones count)."""
+def find_claims(
+    normalized: str, table: ClaimTable, environment_ids: frozenset[str] = frozenset()
+) -> tuple[Claim, ...]:
+    """Every phrase occurrence said as a claim, at every word start (so overlapping ones count).
+    ``environment_ids``: the names that make a failure only mentioned a claim about a place."""
     spans = sentences(normalized)
     answered = {spans[i] for i in answered_no(normalized, spans, table.reading)}
     occurrences = _occurrences(normalized, spans, table)
@@ -272,7 +302,7 @@ def find_claims(normalized: str, table: ClaimTable) -> tuple[Claim, ...]:
             table[claim.claim_id],
             claim.sentences[-1] in answered,
             reported.get(claim.sentences[0]),
-            failing,
+            Surroundings(failing, environment_ids),
         )
     )
 
@@ -298,16 +328,6 @@ def _inside_another(claims: list[Claim], phrases: list[Claim]) -> frozenset[Clai
         ):
             inside.add(claim)
     return frozenset(inside)
-
-
-def claims_in(text: str, table: ClaimTable) -> frozenset[str]:
-    """Claim ids of ``table`` with at least one un-negated phrase occurrence in ``text``."""
-    return frozenset(claim.claim_id for claim in find_claims(normalize(text), table))
-
-
-def environments_named(text: str, environment_ids: Iterable[str]) -> frozenset[str]:
-    """Inventory environment ids that occur in ``text`` as whole words."""
-    return named_in(normalize(text), environment_ids)
 
 
 @cache

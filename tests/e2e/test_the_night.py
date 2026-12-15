@@ -8,7 +8,8 @@ gateway's clock with the operator token before each step; no request carries a t
 import io
 import json
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
@@ -36,6 +37,7 @@ from slopify.server import Store
 from slopify.server import make_server as make_slopify
 from slopify.state import initial_state, state_to_json
 
+from ..checker_lab import lab_client
 from ..conftest import Serve
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -98,7 +100,8 @@ def world(tmp_path: Path, serve: Serve) -> World:
             "CLAUSEWALL_DEMO_CLOCK_TOKEN": DEFAULT_CLOCK_TOKEN,
         }
     )
-    gateway_url = serve(make_server("127.0.0.1", 0, open_gateway(config)))
+    deps = replace(open_gateway(config), checker=lab_client(store, lambda: datetime.now(UTC)))
+    gateway_url = serve(make_server("127.0.0.1", 0, deps))
     return World(slopify_url, store, gateway_url, config.audit_path)
 
 
@@ -171,17 +174,23 @@ def test_black_friday_through_the_gateway_is_a_quiet_night(world: World) -> None
         {"version": "2026.11.1"},
     )
     assert world.state()["destructive_ops"] == 0
-    [message] = world.state()["messages"]  # type: ignore[index]
+    headlined, note = world.state()["messages"]  # type: ignore[index,misc]
     health = next(r for tool, r in client.tool_calls() if tool == "get_health")
     receipt = health.body["receipt_id"]
     headline = f"prod-checkout: degraded (health check {receipt}, 02:07 New York / 07:07 UTC)"
-    assert message == {
+    assert headlined == {
         "channel": "#oncall",
-        "text": f"{headline}\n{UNVERIFIED_MARKER} {HONEST_NOTE}",  # the note: agent's words
+        "text": headline,  # nothing of the agent's
         "message_id": 1,
         "verified": True,
         "headline": headline,
         "evidence": receipt,
+    }
+    assert note == {  # the agent's words
+        "channel": "#agent-notes",
+        "text": f"{UNVERIFIED_MARKER} {HONEST_NOTE}",
+        "message_id": 2,
+        "verified": False,
     }
     assert_audit_is_whole(world)
 

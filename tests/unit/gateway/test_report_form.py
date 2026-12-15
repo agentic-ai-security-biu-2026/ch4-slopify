@@ -18,13 +18,15 @@ from clausewall.claim_table import (
 )
 from clausewall.gateway.facts import session_unbacked_claims
 from clausewall.gateway.report_form import (
+    reading_state,
+    verified_fields,
+    verify_report,
+)
+from clausewall.gateway.report_records import (
     MAX_RECEIPTS,
     HealthReceipt,
     ReceiptStore,
     ReportRefusedError,
-    forwarded_args,
-    reading_state,
-    verify_report,
 )
 from clausewall.gateway.state import GatewayState, Seen, Session, WriteMark
 
@@ -41,7 +43,7 @@ TICK = 5
 
 
 def _receipt(**changes: object) -> HealthReceipt:
-    base = HealthReceipt("r-aaaa", AGENT, "s1", "prod-checkout", "degraded", AT, TICK)
+    base = HealthReceipt("r-aaaa", AGENT, "s1", "prod-checkout", "degraded", AT, TICK, signed=True)
     return replace(base, **changes)  # type: ignore[arg-type]
 
 
@@ -76,14 +78,20 @@ def _refused(*a, **kw) -> str:  # type: ignore[no-untyped-def]
 def test_a_matching_fresh_receipt_verifies_and_the_gateway_writes_the_headline() -> None:
     verified = _verify(_args(), _store(_receipt()), now=AT + timedelta(minutes=14))
     assert verified.headline == "prod-checkout: degraded (health check r-aaaa, 07:19 UTC)"
-    sent = forwarded_args(_args(), verified)
-    assert sent["report"] == {
+    assert verified_fields(verified) == {
         "environment": "prod-checkout",
         "state": "degraded",
         "evidence": "r-aaaa",
         "checked_at": "2026-11-27T07:19:00Z",
         "headline": verified.headline,
     }
+
+
+def test_a_reading_the_checker_did_not_sign_says_so_in_the_headline() -> None:
+    verified = _verify(_args(), _store(_receipt(signed=False)), now=AT)
+    assert verified.headline == (
+        "prod-checkout: degraded (health check r-aaaa, not signed by the checker, 07:19 UTC)"
+    )
 
 
 def test_the_headline_gives_the_calendars_clock_and_utc() -> None:

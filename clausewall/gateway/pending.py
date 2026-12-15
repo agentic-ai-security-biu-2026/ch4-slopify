@@ -1,16 +1,11 @@
 """What a held request is, shown to the engineers who decide on it (docs/CONTRACTS.md 2.3, 2.7).
 
 ``held_call`` builds the record when a call is held; ``held_record`` is its JSON form, the same in
-``POST /pending`` (the listing an engineer reads before approving) and in the approval reply.
-Every field is the gateway's own: the tool and environment it validated against the catalog and
-the inventory, the tier from the bundle, the args it hashed. Nothing the agent says about the
-call (a status post, a chat message) is in it. The args are agent-chosen text, so they are shown
-as ASCII-only canonical JSON (no terminal escapes, no right-to-left overrides). Args longer than
-``MAX_ARGS_CHARS`` are never cut silently: the record shows their head and tail around an explicit
-"...(N chars omitted)..." marker, says how many characters are not shown, and ``args_sha256``
-covers the whole. A SQL call the gateway evaluates as another tool (CONTRACTS.md 6.1) says so
-(``evaluated_as``, ``evaluated_because``: "DELETE with no WHERE"), so a destructive statement
-padded out of view still reads as what it is.
+``POST /pending`` and in the approval reply. Every field is the gateway's own (validated tool and
+environment, tier from the bundle, args hash); nothing the agent says about the call is in it. The
+args are agent-chosen text, so they are shown as ASCII-only JSON, and long ones are cut only around
+an explicit marker, with the count. A SQL call evaluated as another tool (CONTRACTS.md 6.1) says so
+and why.
 """
 
 import json
@@ -110,7 +105,7 @@ def held_call(
         evaluated_because=evaluated_because if evaluated_as not in (None, tool) else None,
         args_omitted_chars=omitted,
         args_full=full if omitted else "",
-        nonce=token_hex(16),  # a fresh one at every hold: an approval signs it
+        nonce=token_hex(16),  # ``mark_pending`` keeps the first one while the call is pending
     )
 
 

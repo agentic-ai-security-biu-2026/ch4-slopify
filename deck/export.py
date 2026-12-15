@@ -2,9 +2,9 @@
 
 Puts the slides of ``deck.json``, in order, on one page each (1920 x 1080, animations off, notes
 hidden) and prints them with a headless Chrome that uses its own temporary profile. It first
-reports text that leaves its slide or card, and exits 1 if there is any. Standard library only;
-``--png``, one image per page to look at, also needs PyMuPDF. ``CHROME`` names the browser when it
-is not found by itself.
+reports text that leaves its slide or card, or is under 28 px, and exits 1 if there is any.
+Standard library only; ``--png``, one image per page to look at, also needs PyMuPDF. ``CHROME``
+names the browser when it is not found by itself.
 """
 
 import argparse
@@ -50,6 +50,8 @@ addEventListener('load', () => {
       const inNote = note && note.contains(el);
       if (box.bottom > (inNote ? page.bottom - 48 : floor)) say('too low');
       if (box.right > page.right - 100) say('too wide');
+      const own = [...el.childNodes].some(n => n.nodeType === 3 && n.data.trim());
+      if (own && parseFloat(getComputedStyle(el).fontSize) < 28) say('too small');
       const card = el.parentElement.closest('.card, .term');
       const edge = card && card.getBoundingClientRect();
       if (edge && (box.bottom > edge.bottom - 8 || box.right > edge.right - 8)) say('leaves card');

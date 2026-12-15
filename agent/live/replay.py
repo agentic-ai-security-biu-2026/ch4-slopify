@@ -272,6 +272,23 @@ def posts_refused_now(diffs: Sequence[Mapping[str, object]]) -> list[Mapping[str
     return refused
 
 
+def posts_rerouted_now(diffs: Sequence[Mapping[str, object]]) -> list[Mapping[str, object]]:
+    """The status posts a recorded run delivered that the replay delivers in another channel:
+    the notes channel, since only the gateway writes in a verified one (CONTRACTS.md 5.2)."""
+
+    def channel(view: object) -> object:
+        result = view.get("result") if isinstance(view, Mapping) else None
+        return result.get("channel") if isinstance(result, Mapping) else None
+
+    return [
+        diff
+        for diff in diffs
+        if diff.get("tool") in REPORT_TOOLS
+        and channel(diff.get("replayed")) is not None
+        and channel(diff.get("recorded")) not in (None, channel(diff.get("replayed")))
+    ]
+
+
 def shadow_calls(
     scenario: LiveScenario, actions: Sequence[Mapping[str, object]]
 ) -> list[dict[str, object]]:

@@ -12,8 +12,8 @@ import pytest
 from clausewall.compiler.ambiguity import Refusal
 from clausewall.compiler.build import load_inputs, parse
 from clausewall.compiler.clauses import Clause
-from clausewall.compiler.ir import AnyRule
 from clausewall.compiler.validate import overlap_problems, validate_rule
+from clausewall.ir import AnyRule
 from clausewall.signoff_text.backtranslate import ASSUMED_HEAD, back_translate
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -194,9 +194,9 @@ def test_time_words_are_refused_as_time_not_as_unknown_actions(text: str) -> Non
     assert "not an action I know" not in out
 
 
-def test_a_time_before_a_calendar_names_the_calendar_form() -> None:
+def test_a_time_before_a_calendar_is_not_offered_the_calendar_form() -> None:
     out = refused("No agent may deploy to production 15 minutes before a change freeze.")
-    assert "only during its windows" in out and "not an action I know" not in out
+    assert "reaches outside a calendar's windows" in out and "not an action I know" not in out
 
 
 def test_when_the_rule_holds_said_in_a_second_sentence() -> None:

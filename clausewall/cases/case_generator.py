@@ -1,4 +1,4 @@
-"""The case generator: requests, facts and expected outcomes from the IR (see ``cases.py``).
+"""The case generator: requests, facts and outcomes from the IR (method: ``cases/__init__.py``).
 
 An IR-level model of every rule plus the fixed baseline permits decides each expectation; the
 Cedar is never consulted, so a bug in the IR or the emitter shows up as a failing case.
@@ -31,7 +31,8 @@ from clausewall.catalog import (
     load_inventory,
 )
 from clausewall.claim_table import CLAIMS_FILE, ClaimTable, load_claim_table
-from clausewall.compiler.ir import (
+from clausewall.gateway.engine import Outcome
+from clausewall.ir import (
     AnyRule,
     ApprovalRule,
     Calendar,
@@ -43,7 +44,6 @@ from clausewall.compiler.ir import (
     load_calendar,
     load_rule,
 )
-from clausewall.gateway.engine import Outcome
 from clausewall.signoff_text.definitions import rereads
 
 ROLES = ("agent", "engineer")
@@ -451,10 +451,9 @@ class _Generator:
 
     def reread_cases(self, rule: AnyRule) -> Iterator[Case]:
         """For each re-read the rule covers by either tool (``db_write`` read as
-        ``drop_database``, ``db_query`` read as ``drop_database`` or ``db_write``): the call
-        with the rule violated, then satisfied. A rule naming only the tool called (``db_write``)
-        or only the group of it (Read) must still hold the re-read call: the round-7 hole, where
-        only the evaluated tool was decided, fails the violated case."""
+        ``drop_database``): the call with the rule violated, then satisfied. A rule naming only
+        the tool called must still hold the re-read call: a gateway that decides only the
+        evaluated tool fails the violated case."""
         roles = ROLES if rule.principal == "anyone" else (rule.principal,)
         violation = self.violation(rule)
         for tool, evaluated in rereads(self.catalog):

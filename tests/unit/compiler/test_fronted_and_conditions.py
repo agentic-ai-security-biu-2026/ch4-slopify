@@ -10,8 +10,8 @@ import pytest
 from clausewall.compiler.ambiguity import Refusal
 from clausewall.compiler.build import load_inputs, parse
 from clausewall.compiler.clauses import Clause
-from clausewall.compiler.ir import RULE
 from clausewall.compiler.validate import approval_count_warnings, validate_rule
+from clausewall.ir import RULE
 
 ROOT = Path(__file__).resolve().parents[3]
 INPUTS = load_inputs(ROOT, Path("policies/slopify-runbook.md"), Path("policies"))
@@ -136,8 +136,10 @@ def test_an_unsupported_condition_says_what_clausewall_checks(text: str, said: s
         "No agent may deploy to production until the change freeze ends.",
     ],
 )
-def test_a_condition_on_a_calendar_says_only_during_is_read(text: str) -> None:
-    assert "only during its windows" in refused(text)["condition"]
+def test_a_condition_around_a_calendar_is_told_during_would_not_say_it(text: str) -> None:
+    said = refused(text)["condition"]
+    assert "reaches outside a calendar's windows" in said and "even the opposite" in said
+    assert "During <calendar>" not in said
 
 
 def test_outside_a_tier_names_the_tiers_it_leaves() -> None:

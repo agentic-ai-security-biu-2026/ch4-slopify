@@ -16,9 +16,9 @@ import pytest
 from clausewall.catalog import load_catalog, load_inventory
 from clausewall.compiler.ambiguity import Refusal
 from clausewall.compiler.clauses import Clause
-from clausewall.compiler.ir import load_calendar
 from clausewall.compiler.patterns import load_lexicon, parse_clause
 from clausewall.compiler.recurring import recurring_windows
+from clausewall.ir import load_calendar
 from clausewall.signoff_text.backtranslate import back_translate
 
 ROOT = Path(__file__).resolve().parents[3]

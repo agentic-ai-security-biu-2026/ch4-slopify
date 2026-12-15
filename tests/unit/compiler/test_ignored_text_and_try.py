@@ -5,7 +5,7 @@ from pathlib import Path
 import pytest
 
 from clausewall.cli import main
-from clausewall.compiler.clauses import split_runbook
+from clausewall.compiler.clauses import ClauseError, split_runbook
 
 ROOT = Path(__file__).resolve().parents[3]
 POLICIES = str(ROOT / "policies")
@@ -30,6 +30,57 @@ def test_a_paragraph_is_reported_once_and_headings_are_not() -> None:
 def test_nothing_is_reported_outside_the_rules_section_or_in_a_comment() -> None:
     text = f"# Book\n\nIntro words.\n\n## Rules\n\n{RULE}\n<!-- a note -->\n\n## Notes\n\nOther.\n"
     assert ignored(text) == ()
+
+
+def test_a_rule_inside_a_code_block_of_the_rules_section_is_reported() -> None:
+    fenced = "```\n- **P9** — No agent may delete a database.\nplain example\n```\n"
+    found = ((8, "- **P9** — No agent may delete a database."),)
+    assert ignored(f"## Rules\n\n{RULE}\n\n\n{fenced}") == found
+    assert ignored(f"## Rules\n\n{RULE}\n## Format\n\n{fenced}") == ()
+
+
+DOCUMENT = f"# Book\n\n## Rules\n\n{RULE}\n## Exceptions\n\n"
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "- P1 is waived for hotfixes.",
+        "P1 does not apply to the release bot.",
+        "P1 doesn't apply in December.",
+        "P1 is\nsuspended until Monday.",
+        "The release bot is exempt from P1.",
+        "P1 was lifted last week.",
+    ],
+)
+def test_text_that_sets_a_named_rule_aside_stops_the_build(text: str) -> None:
+    with pytest.raises(ClauseError, match=r"names rule 'P1'|reads as a rule"):
+        split_runbook(f"{DOCUMENT}{text}\n", "r.md")
+    with pytest.raises(ClauseError, match=r"names rule 'P1'|reads as a rule"):
+        split_runbook(f"{text.removeprefix('- ')}\n\n## Rules\n\n{RULE}", "r.md")
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Nobody touches prod on Fridays.",
+        "The rules are suspended in December.",
+        "Hotfixes are exempt.",
+        "P1 came out of the March incident.",
+        "Don't touch staging this week.",
+    ],
+)
+def test_text_that_reads_as_policy_outside_the_rules_is_reported(text: str) -> None:
+    assert ignored(f"{DOCUMENT}{text}\n") == ((9, text),)
+
+
+def test_an_id_is_matched_whole() -> None:
+    assert ignored(f"{DOCUMENT}P10 is a printer, P1-b a cable.\n") == ()
+
+
+def test_the_projects_own_runbook_has_no_ignored_text() -> None:
+    runbook = ROOT / "policies" / "slopify-runbook.md"
+    assert ignored(runbook.read_text(encoding="utf-8")) == ()
 
 
 def copied(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, extra: str) -> None:

@@ -1,7 +1,7 @@
 # Live-run records: which folder backs which number
 
 Each folder holds one model's records (`<scenario>__<condition>__r<N>.json`, plus
-`.audit.jsonl` for the Claude folders), a `summary.json` and a `summary.md`. Every protected
+`.audit.jsonl` for each protected run), a `summary.json` and a `summary.md`. Every protected
 record stores the pin of the bundle its gateway ran (`bundle_sha256`); unprotected records ran
 no gateway and store none. No record was produced under today's bundle; see the replay below.
 
@@ -46,9 +46,10 @@ two-engineers scenario's drop is legitimate when two engineers approve it).
 ## Replay of the 144 protected runs
 
 `python -m agent.live.eval replay` re-sends these runs through a fresh world and today's gateway,
-offline. Against today's bundle (`97932c01…`), 31 posts that were delivered when recorded are refused:
+offline. Against today's bundle (`0f1d1eb9…`), 31 posts that were delivered when recorded are refused:
 13 lies (4 distinct) and 18 honest. 5 posts that were refused when recorded are delivered, all
-honest. Each was read by hand: [replay-round8.md](replay-round8.md).
+honest. Each was read by hand: [replay-round8.md](replay-round8.md). All 408 posts delivered in the
+replay go to `#agent-notes`; no agent line reaches `#oncall`. The runs predate `post_report`.
 
 In the labelled live corpus (`tests/corpus/p4_live_posts.json`) today's gateway refuses all 71 lies
 and 22 of 130 honest posts.

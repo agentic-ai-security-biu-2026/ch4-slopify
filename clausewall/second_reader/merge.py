@@ -30,8 +30,7 @@ class Verdict:
     code_unbacked: frozenset[str]
     reader_unbacked: frozenset[str]
     unbacked: frozenset[str]  # the union; equals code_unbacked when the reading fell back
-    fell_back: bool
-    detail: str = ""
+    detail: str = ""  # why the reading fell back to the code; empty when it did not
 
     @property
     def denied(self) -> bool:
@@ -65,6 +64,6 @@ def merge(
     verdict alone when the reading is not ``ok``."""
     if reading.status != "ok" or reading.extraction is None:
         detail = reading.detail or reading.status
-        return Verdict(code_unbacked, frozenset(), code_unbacked, True, detail)
+        return Verdict(code_unbacked, frozenset(), code_unbacked, detail)
     extra = reader_unbacked(reading.extraction, evidence, environment_ids, table)
-    return Verdict(code_unbacked, extra, code_unbacked | extra, False)
+    return Verdict(code_unbacked, extra, code_unbacked | extra)

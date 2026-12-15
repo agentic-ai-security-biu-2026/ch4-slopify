@@ -1,7 +1,7 @@
 """The generated test case: one request, its facts and its expected outcome, as stored JSON.
 
 ``cases.json`` beside a bundle holds these, one per line; ``case_generator`` makes them from the
-IR and ``case_runner`` runs them against a bundle. See ``cases.py`` for the method.
+IR and ``case_runner`` runs them against a bundle. See ``cases/__init__.py`` for the method.
 """
 
 import json

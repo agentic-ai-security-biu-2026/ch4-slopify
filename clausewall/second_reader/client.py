@@ -1,7 +1,7 @@
 """A thin OpenAI-compatible client for Nebius Token Factory, with a replay cache and a spend cap.
 
 Credentials: ``TF_API_KEY`` and ``TF_BASE_URL`` from the environment or the git-ignored
-``.env.live`` (``agent.live.env``). The key only ever goes into the ``Authorization`` header; it
+``.env.live`` (``clausewall.llm.env``). The key only ever goes into the ``Authorization`` header; it
 is never printed, logged or written to the cache.
 
 Cache: one JSON file per model under ``eval/second_reader/cache/``, keyed by the SHA-256 of the
@@ -22,8 +22,8 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import TypeGuard
 
-from agent.live.model import ModelError
-from agent.live.openai_model import completions_url, urllib_post
+from clausewall.llm.model import ModelError
+from clausewall.llm.openai_model import completions_url, urllib_post
 from clausewall.second_reader.prompt import prompt_sha256
 
 HARD_CAP_USD = 1.00  # every live call of this experiment, all models and runs together

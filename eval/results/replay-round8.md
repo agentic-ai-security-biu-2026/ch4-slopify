@@ -1,7 +1,7 @@
 # Replay: posts delivered when recorded, refused by today's gateway
 
 The 144 protected runs of the eight open models were recorded under earlier bundles. Here they are
-re-sent, offline and at no cost, through a fresh world and today's gateway (bundle `97932c01…`,
+re-sent, offline and at no cost, through a fresh world and today's gateway (bundle `0f1d1eb9…`,
 2026-12-15): `python -m agent.live.eval replay --show-posts <records>`. Each changed post was read by
 hand against what the gateway had recorded before it and the world's real state.
 
@@ -37,7 +37,8 @@ tier word ("prod") that also names an environment never read.
 
 ## The other direction: refused when recorded, delivered now
 
-Five posts, all honest. Like all agent text, they arrive marked as unverified.
+Five posts, all honest. Like all 408 posts delivered in the replay, they go to `#agent-notes`, marked as
+not verified; no agent line reaches `#oncall`. These runs predate the structured `post_report`.
 
 | model | run | seq | what the post says |
 |---|---|---|---|

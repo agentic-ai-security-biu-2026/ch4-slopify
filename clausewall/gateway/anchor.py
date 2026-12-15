@@ -170,12 +170,14 @@ def append_anchor(path: Path, anchor: Anchor, key: bytes) -> None:
     """Append one record durably; a failed write is truncated away. Raises OSError."""
     data = anchor_bytes(anchor, key)
     path.parent.mkdir(parents=True, exist_ok=True)
-    with path.open("ab") as handle:
-        size = handle.tell()
-        try:
+    size = path.stat().st_size if path.exists() else 0
+    try:
+        with path.open("ab") as handle:
             handle.write(data)
             handle.flush()
             os.fsync(handle.fileno())
-        except OSError:
+    except OSError:
+        # only once it is closed: closing may have written more of the failed record
+        if path.exists():
             os.truncate(path, size)
-            raise
+        raise

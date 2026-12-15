@@ -10,7 +10,6 @@ import pytest
 from clausewall.catalog import EntityUid, load_catalog
 from clausewall.claim_table import CLAIMS_FILE, ClaimTableError, load_claim_table, parse_claim_table
 from clausewall.compiler.build import elevation_age_problems
-from clausewall.compiler.ir import RULE
 from clausewall.gateway.claims import Evidence, claim_scope, unbacked_claims
 from clausewall.gateway.state import (
     GatewayState,
@@ -20,6 +19,7 @@ from clausewall.gateway.state import (
     record_elevation,
     start_session,
 )
+from clausewall.ir import RULE
 
 from .conftest import held
 
@@ -222,20 +222,20 @@ def test_an_approval_is_remembered_in_the_requesters_session() -> None:
     state = record_approval(_pending_agent(), "r1", ALICE, T0)
     state = record_approval(state, "r1", BOB, T0)
     session = live_session(state, AGENT, "s-1")
-    assert session is not None and session.approvers == {"alice", "bob"}
+    assert session is not None and {who for who, _, _ in session.approved_calls} == {"alice", "bob"}
 
 
 def test_an_agent_approval_is_not_remembered() -> None:
     state = record_approval(_pending_agent(), "r1", OTHER_AGENT, T0)
     session = live_session(state, AGENT, "s-1")
-    assert session is not None and session.approvers == NOTHING
+    assert session is not None and session.approved_calls == NOTHING
 
 
 def test_a_new_session_forgets_the_approvers() -> None:
     state = record_approval(_pending_agent(), "r1", ALICE, T0)
     state = start_session(state, AGENT, "s-2")[0]
     session = live_session(state, AGENT, "s-2")
-    assert session is not None and session.approvers == NOTHING
+    assert session is not None and session.approved_calls == NOTHING
 
 
 def test_an_elevation_records_who_granted_it() -> None:

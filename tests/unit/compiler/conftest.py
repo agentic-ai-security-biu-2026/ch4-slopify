@@ -8,9 +8,9 @@ import pytest
 from clausewall.catalog import Catalog, Inventory, load_catalog, load_inventory
 from clausewall.compiler.ambiguity import Refusal
 from clausewall.compiler.clauses import Clause
-from clausewall.compiler.ir import AnyRule, Calendar, load_calendar
 from clausewall.compiler.lexicon import Lexicon, load_lexicon
 from clausewall.compiler.patterns import parse_clause
+from clausewall.ir import AnyRule, Calendar, load_calendar
 
 POLICIES = Path(__file__).resolve().parents[3] / "policies"
 

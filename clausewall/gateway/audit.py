@@ -22,6 +22,8 @@ from typing import Literal, cast
 from clausewall.canonical import CanonicalJsonError, canonical_json, sha256_json
 from clausewall.gateway import anchor as anchors
 from clausewall.gateway.engine import Decision
+from clausewall.gateway.witnessing import NOT_WITNESSED, WitnessedLog, WitnessPort
+from clausewall.witness.protocol import WitnessError
 
 AuditLine = dict[str, object]
 Clock = Literal["real", "simulated"]
@@ -57,13 +59,25 @@ EXTRA_KEYS: Mapping[str, frozenset[str]] = MappingProxyType(
 )
 # Keys a line of that event may carry, only when it has something to say (CONTRACTS.md 11): a
 # decision line refused under P4 names the claims that lacked evidence; a decision line of a SQL
-# call evaluated as another tool names that tool (CONTRACTS.md 6.1). Absent everywhere else,
+# call evaluated as another tool names that tool (CONTRACTS.md 6.1); that of an allowed post says
+# where it went (5.2), and of an allowed report what it says and cites; that of a call with a config
+# has the config's hash. A result line has the checker's answer (R10). Absent everywhere else,
 # so every other line, and every log written before the key existed, is byte for byte unchanged.
 OPTIONAL_KEYS: Mapping[str, frozenset[str]] = MappingProxyType(
     {
         "decision": frozenset(
-            {"unbacked_claims", "evaluated_as", "evaluated_because", "tool_sha256", "tool_length"}
-        )
+            {
+                "unbacked_claims",
+                "evaluated_as",
+                "evaluated_because",
+                "tool_sha256",
+                "tool_length",
+                "delivered_to",
+                "config_sha256",
+                "report",
+            }
+        ),
+        "result": frozenset({"checker"}),
     }
 )
 _SIGNED_OUT = frozenset({"hash", "sig"})
@@ -154,19 +168,23 @@ def decision_line(
     evaluated_because: str | None = None,
     tool_sha256: str | None = None,
     tool_length: int | None = None,
+    delivered_to: Mapping[str, str] | None = None,
+    config_sha256: str | None = None,
+    report: Mapping[str, str] | None = None,
 ) -> AuditLine:
     """Every POST, before any side effect. Pre-Cedar denies carry empty policy_ids/clauses.
-    ``unbacked_claims`` (a P4 denial's claim ids and fixed texts) is added only when given;
-    ``evaluated_as`` (the catalog tool Cedar evaluated a SQL call as, when not ``tool``) too, with
-    ``evaluated_because`` (the SQL keyword(s) that decided it) when known."""
+    Added only when given: ``unbacked_claims`` (a P4 denial's claim ids and fixed texts),
+    ``evaluated_as`` and ``evaluated_because`` (what Cedar evaluated a SQL call as, and the SQL
+    keywords that decided it), ``delivered_to`` (where an allowed post goes, section 5.2),
+    ``config_sha256`` (of the call's config), ``report`` (an allowed report's verified fields)."""
     unbacked = {"unbacked_claims": [dict(d) for d in unbacked_claims]} if unbacked_claims else {}
     evaluated: dict[str, str] = {} if evaluated_as is None else {"evaluated_as": evaluated_as}
     if evaluated_as is not None and evaluated_because is not None:
         evaluated["evaluated_because"] = evaluated_because
     # a tool name outside the catalog: only its hash and length (``tool`` is None)
-    unknown: dict[str, object] = (
-        {} if tool_sha256 is None else {"tool_sha256": tool_sha256, "tool_length": tool_length}
-    )
+    hashed: dict[str, object] = {"tool_sha256": tool_sha256, "tool_length": tool_length}
+    unknown = {} if tool_sha256 is None else hashed
+    delivered = {} if delivered_to is None else {"delivered_to": dict(delivered_to)}
     return _event(
         "decision",
         stamp,
@@ -185,6 +203,9 @@ def decision_line(
             **unbacked,
             **evaluated,
             **unknown,
+            **delivered,
+            **({} if config_sha256 is None else {"config_sha256": config_sha256}),
+            **({} if report is None else {"report": dict(report)}),
         },
     )
 
@@ -202,8 +223,10 @@ def result_line(
     ok: bool,
     result_sha256: str | None,
     error: str | None,
+    checker: Mapping[str, object] | None = None,
 ) -> AuditLine:
-    """After the backend call; identity fields are copied from the allow line ``decided``."""
+    """After the backend call; identity fields are copied from the allow line ``decided``.
+    ``checker``: the checker's signed answer about it, or why there is none (``attesting``)."""
     source = _allowed(decided)
     copied = ("receipt_id", "session_id", "principal", "tool", "args_sha256", "resource")
     return _event(
@@ -214,6 +237,7 @@ def result_line(
             "ok": ok,
             "result_sha256": result_sha256,
             "error": error,
+            **({} if checker is None else {"checker": dict(checker)}),
         },
     )
 
@@ -493,10 +517,18 @@ class AuditLog:
     records: residual R7). A failed append is truncated away so the file and the in-memory tip
     stay identical; if even that fails, or an anchor cannot be written, the log refuses every
     later append (fail closed). ``anchoring=None`` turns checkpoints off.
+
+    With a ``witness`` the log must also hold everything the witness signed, or it is not opened,
+    and no commitment (``is_commitment``) returns before the witness's receipt for it. Without a
+    receipt the append raises; the witness is asked again at the next one.
     """
 
     def __init__(
-        self, path: Path, key: str, anchoring: Anchoring | None = DEFAULT_ANCHORING
+        self,
+        path: Path,
+        key: str,
+        anchoring: Anchoring | None = DEFAULT_ANCHORING,
+        witness: WitnessPort | None = None,
     ) -> None:
         self._path = path
         self._key = key
@@ -512,8 +544,8 @@ class AuditLog:
         if scan.problems:
             shown = "; ".join(str(problem) for problem in scan.problems[:3])
             raise AuditError(f"audit chain {path} does not verify ({shown})")
-        size = sum(len(canonical_json(line)) + 1 for line in scan.lines)
-        self._tip = _Tip(len(scan.lines), scan.head, size)
+        sizes = [len(canonical_json(line)) + 1 for line in scan.lines]
+        self._tip = _Tip(len(scan.lines), scan.head, sum(sizes))
         last_bundle = scan.lines[-1].get("bundle_sha256") if scan.lines else None
         self._bundle = last_bundle if isinstance(last_bundle, str) else None
         self._anchoring = anchoring
@@ -523,9 +555,12 @@ class AuditLog:
         self._anchored: anchors.Anchor | None = None
         if anchoring is not None and self._anchor_path is not None:
             self._anchored = self._check_anchors(scan, _adopting(anchoring))
-            if self._anchored is None or self._unanchored():
-                with self._lock:
-                    self._anchor()
+        self._witnessed = None if witness is None else WitnessedLog(path, witness)
+        if self._witnessed is not None:
+            self._check_witness(self._witnessed, scan, sizes)
+        if self._anchor_path is not None and (self._anchored is None or self._unanchored()):
+            with self._lock:
+                self._anchor()
 
     @property
     def anchor_path(self) -> Path | None:
@@ -537,15 +572,59 @@ class AuditLog:
             return self._anchored
 
     def checkpoint(self) -> anchors.Anchor | None:
-        """Anchor the current head now (at shutdown); None when anchoring is off."""
+        """Anchor and witness the current head now (at shutdown); None when anchoring is off."""
         with self._lock:
-            if self._anchor_path is None:
-                return None
             if self._failure is not None:
                 raise AuditError(f"audit log disabled after a failed write: {self._failure}")
-            if self._unanchored():
+            if self._anchor_path is not None and self._unanchored():
                 self._anchor()
+            if self._witnessed is not None:
+                self._get_receipt(self._witnessed)
             return self._anchored
+
+    def _check_witness(self, witnessed: WitnessedLog, scan: ChainScan, sizes: list[int]) -> None:
+        """At open: refuse a log the witness has seen more of, then send it the rest."""
+        try:
+            witnessed.resume([str(line["hash"]) for line in scan.lines], sizes)
+        except WitnessError as exc:
+            raise AuditError(f"audit log {self._path} against its witness: {exc}") from exc
+        self._get_receipt(witnessed)
+
+    def _get_receipt(self, witnessed: WitnessedLog) -> None:
+        """The witness's receipt for every line on disk, or AuditError."""
+        try:
+            witnessed.catch_up(self._tip.size)
+        except WitnessError as exc:
+            raise AuditError(f"no receipt from the audit witness: {exc}") from exc
+
+    def _witness(self, line: AuditLine) -> None:
+        """A commitment needs its receipt now. Other lines are sent with the next one, or once
+        ``every`` of them have gathered; failing then is only a warning, as nothing runs on them."""
+        witnessed = self._witnessed
+        if witnessed is None:
+            return
+        commitment = is_commitment(line)
+        every = DEFAULT_ANCHORING.every if self._anchoring is None else self._anchoring.every
+        if not commitment and (self._tip.seq - witnessed.count) % max(every, 1):
+            return
+        try:
+            self._get_receipt(witnessed)
+        except AuditError as exc:
+            if not commitment:
+                _LOG.warning("%s", exc)
+                return
+            self._record_not_run(line)
+            raise
+
+    def _record_not_run(self, line: AuditLine) -> None:
+        """An allowed tool call that got no receipt is refused: say in the log it never ran."""
+        if line.get("event") != "decision" or line.get("request_id") is None:
+            return
+        clock = cast(Clock, line["clock"])
+        stamp = Stamp(str(line["ts"]), clock, cast("str | None", line["bundle_sha256"]))
+        self._put(
+            result_line(stamp, decided=line, ok=False, result_sha256=None, error=NOT_WITNESSED)
+        )
 
     def _unanchored(self) -> bool:
         """Lines on disk that no anchor covers yet."""
@@ -607,21 +686,27 @@ class AuditLog:
 
     def append(self, event: Mapping[str, object]) -> AuditLine:
         """Assign seq and prev_hash, write one line durably and return it, or raise AuditError.
-        A line that is due an anchor is anchored before this returns (so before the side
-        effect of an allowed call)."""
+        A line that is due an anchor is anchored, and a commitment witnessed, before this
+        returns (so before the side effect of an allowed call)."""
         with self._lock:
             if self._failure is not None:
                 raise AuditError(f"audit log disabled after a failed write: {self._failure}")
-            tip = self._tip
-            line = self._sealed(event, tip)
-            data = canonical_json(line) + b"\n"
-            self._write(data, tip.size)
-            self._tip = _Tip(tip.seq + 1, str(line["hash"]), tip.size + len(data))
-            bundle = line.get("bundle_sha256")
-            self._bundle = bundle if isinstance(bundle, str) else self._bundle
+            line = self._put(event)
             if self._due(line):
                 self._anchor()
+            self._witness(line)
             return line
+
+    def _put(self, event: Mapping[str, object]) -> AuditLine:
+        """One sealed line on disk, and the tip moved to it (lock held)."""
+        tip = self._tip
+        line = self._sealed(event, tip)
+        data = canonical_json(line) + b"\n"
+        self._write(data, tip.size)
+        self._tip = _Tip(tip.seq + 1, str(line["hash"]), tip.size + len(data))
+        bundle = line.get("bundle_sha256")
+        self._bundle = bundle if isinstance(bundle, str) else self._bundle
+        return line
 
     def _sealed(self, event: Mapping[str, object], tip: _Tip) -> AuditLine:
         try:

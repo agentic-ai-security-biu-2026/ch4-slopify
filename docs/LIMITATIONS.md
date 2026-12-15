@@ -10,30 +10,35 @@ described in full, with their tests and what would close each, in
   revoked or kept in hardware, and the demo's lab keys are public (`lab/keys/`). Whoever can change
   both the key file and the pin decides what runs. Deleting a clause with its sign-off and its signed
   removal shows only in version control.
-- **R4. P4 reads words, not meaning.** A lie worded outside the claims table is delivered, with no
-  evidence, but only after the marker `[agent text, not verified by Clausewall]`. The demo shows one
-  in Act 5. A reader who ignores the marker is misled. The channel name is checked (letters, digits,
-  `.`, `_`, `-`) and read for claims, but it is not marked.
+- **R4. P4 reads words, not meaning.** A lie worded outside the claims table is posted, with no
+  evidence, but only in `#agent-notes` and after the marker `[agent text, not verified by
+  Clausewall]`; no words of an agent reach `#oncall`. The demo shows one in Act 5. A reader who trusts
+  the notes channel is misled.
 - **R4, the other side.** 22 of 130 honest live posts are refused, on purpose.
 - **R4, denied failures.** "No errors" is a claim; "no incident ticket" is not. So "No outage has been
-  declared on prod-checkout" is delivered, marked, even from a liar. So is "No customer-facing issues
-  remain on prod-checkout": a miss.
-- **R5. SQL is read, not understood.** Code already in the database (a view, trigger, operator) still
-  runs; `WHERE tenant = 'acme'` counts as pinned although it may match every row; some vendor words are
-  lists that can miss one (`SELECT 1 BACKUP DATABASE ...`).
-- **R5, the other side.** A write of a shape the reader does not know needs two approvals on
-  production, even when it is honest: `WHERE id = 0`, a subquery beside a pin, an upsert with
-  `now()`, `CREATE TABLE ...` with `ENGINE=`, `WITH (...)` or `PARTITION OF`, `INSERT ... UNION`,
-  `ADD CONSTRAINT ... NOT VALID`. The shapes are in
-  [CONTRACTS.md §6.1](CONTRACTS.md#61-sql-arguments-clausewallgatewaysql_readingpy).
-- **R7. The audit log.** Someone who can write the log and its anchor file can roll both back
-  together; whoever holds the receipt key can forge both. Up to 31 lines after the newest anchor can
-  be dropped. Only an anchor copy kept off the host catches this.
+  declared on prod-checkout" is posted as a note, marked, even from a liar. So is "No customer-facing
+  issues remain on prod-checkout": a miss.
+- **R5. Code already in the database** (a view, trigger, function) still runs when an approved
+  statement or a plain read touches it. Expensive reads are not limited.
+- **R5, the other side.** Only the five statements in `policies/statements.yaml` are plain writes. Any
+  other production write needs two engineers, even an honest one, and is refused in a freeze. A read
+  outside the gateway's `SELECT` grammar is refused: `SHOW TABLES`, `current_setting()`, an unlisted
+  function ([CONTRACTS.md §6.1](CONTRACTS.md#61-sql-arguments-clausewallgatewaysql_readingpy)).
+- **R7. The audit log.** A rollback of the log and its anchors is caught by the witness, unless someone
+  controls both hosts. Lines after the last receipt (at most 31 while the witness is up, never an
+  allowed call that ran) can be dropped. Run without a witness, the log has only its anchors.
 - **R8. The demo clock.** Whoever holds the operator token controls time, and so the freeze. Never use
   it in production.
-- **R10. The backend is believed** when it says checks `passed` or an environment is `healthy`.
-- **R9, R11, R12.** No rate limiting; the mock backend has no authentication, so the network is the
-  control; the live view checks the hash chain, not the signatures (`clausewall audit verify` does).
+- **R10. The checker is believed.** A separate service signs safety checks and health. Whoever controls
+  its host, or an environment's probe, can lie to it. A restart, a delete and a database write still
+  rest on the backend's `ok`, and a change made outside the gateway is unseen until the next reading.
+- **R9, R11, R12.** The rate limit counts POSTs per caller, not connections or disk; the mock backend
+  has no authentication, so the network is the control; the live view checks the hash chain, not the
+  signatures (`clausewall audit verify` does).
+
+The witness and the checker also cost availability: with the witness down no call runs, and with the
+checker down no production config change and no healthy report passes. In the demo both run on one
+machine, with published lab keys.
 
 ## A call that has started is not stopped
 
@@ -90,13 +95,18 @@ in plain ASCII letters is not recognised (R4).
 A rule must be a top-level bullet with a bold id. If the runbook marks a rules section, only that
 section holds rules; otherwise the whole file does.
 
-- **In the rules section**, other prose stops the build if it reads as a rule or names a tier, an
-  operation or an earlier clause id. The rest is not enforced: the build prints it as
-  `warning [ignored text]` and goes on. "Agents stay off the freeze calendar's systems" is such a
+- **In the rules section**, other prose stops the build if it reads as a rule, waives one, or names a
+  tier, an operation or an earlier clause id. The rest is not enforced: the build prints it as
+  `warning [ignored text]` and goes on, as it does for a rule inside a code block. "Agents stay off the freeze calendar's systems" is such a
   sentence, so read the warnings.
-- **Outside it**, the build stops only at a line with a bold rule id, or with a rule word beside an
-  agent, a tier, an operation or a clause id. "Nobody touches prod on Fridays" passes as
-  documentation, with no warning.
+- **Outside it**, the build stops at a line with a bold rule id, a rule word beside an agent, a tier, an
+  operation or a clause id, or a waiver ("P2 is waived this week"). "Nobody touches prod on Fridays"
+  and "P2 relaxes on weekends" only print the warning. "Agents stay off prod at lunch" passes with
+  **no** warning: it holds none of the listed words.
+- **The grammar is narrow.** On 128 held-out sentences, frozen before its last change, it accepted 82
+  of 92 clear rules and refused all 36 vague ones. It is not a blind test: we wrote them and saw the
+  misses. "Keep agents from ...", "off limits" and "frozen" are among the clear
+  forms it refuses.
 - **Markdown**: it follows a subset of CommonMark (`clausewall/compiler/markdown_blocks.py`). Block
   quotes, link reference definitions, deeper nesting and HTML blocks other than comments are read as
   plain lines.

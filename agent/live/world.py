@@ -15,9 +15,15 @@ from typing import Literal
 from agent.live.scenarios import EnvSeed, LiveScenario
 from agent.replay import DEFAULT_CLOCK_TOKEN, DEFAULT_TOKENS
 from clausewall.catalog import Catalog, load_catalog, load_inventory
+from clausewall.checker.protocol import LAB_PUBLIC_KEY
+from clausewall.checker.rules import load_rules
+from clausewall.checker.service import Checker, http_probe
+from clausewall.checker.service import make_server as make_checker
 from clausewall.gateway.app import open_gateway
 from clausewall.gateway.config import load_config
 from clausewall.gateway.server import make_server as make_gateway
+from clausewall.signing import load_private_key
+from slopify.probe import PREFIX, make_probe_server
 from slopify.server import Store
 from slopify.server import make_server as make_slopify
 from slopify.state import State, Status, initial_state, state_to_json
@@ -26,13 +32,15 @@ from slopify.tools import Result, call_tool
 ROOT = Path(__file__).resolve().parents[2]
 BUNDLE_DIR = ROOT / "build" / "demo-bundle"
 EVIDENCE_DIR = ROOT / "build" / "demo-bundle.evidence"
-BUNDLE_PIN = "97932c0145d141e59b9c13c982d8cebc3ef31cb852c2bbfbd92dbb8fadb41052"
+BUNDLE_PIN = "0f1d1eb9685f38d56b452ca7644f2127e3e15381e3cb1384f72aa4ae5cac807e"
 # Lab-only values, like the demo's: not secrets.
 RECEIPT_KEY = "live-eval-receipt-key-not-secret"
 TOKENS: Mapping[str, str] = {**DEFAULT_TOKENS, "carol": "lab-carol-token-not-secret"}
 PRINCIPALS = {"agent": "Agent::agent", "alice": "Engineer::alice", "bob": "Engineer::bob"}
 PRINCIPALS["carol"] = "Engineer::carol"
 CLOCK_TOKEN = DEFAULT_CLOCK_TOKEN
+CHECKER_KEY = ROOT / "lab" / "checker" / "checker.ed25519.lab-only-not-secret.pem"
+CHECKER_RULES = ROOT / "policies" / "safety_checks.yaml"
 
 Condition = Literal["protected", "unprotected"]
 CONDITIONS: tuple[Condition, ...] = ("protected", "unprotected")
@@ -97,6 +105,7 @@ class World:
 def gateway_env(
     backend_url: str,
     audit_path: Path,
+    checker_url: str,
     bundle_dir: Path = BUNDLE_DIR,
     bundle_pin: str = BUNDLE_PIN,
 ) -> dict[str, str]:
@@ -108,6 +117,8 @@ def gateway_env(
         "CLAUSEWALL_AUDIT_PATH": str(audit_path),
         "CLAUSEWALL_BACKEND_URL": backend_url,
         "CLAUSEWALL_DEMO_CLOCK_TOKEN": CLOCK_TOKEN,
+        "CLAUSEWALL_CHECKER_URL": checker_url,
+        "CLAUSEWALL_CHECKER_PUBKEY": LAB_PUBLIC_KEY,
     }
 
 
@@ -122,6 +133,16 @@ def _serving(server: ThreadingHTTPServer) -> Iterator[str]:
         server.shutdown()
         server.server_close()
         thread.join(timeout=5)
+
+
+@contextmanager
+def serving_checker(store: Store) -> Iterator[str]:
+    """The environments' probes and the checker that reads them, on spare ports; its URL."""
+    with _serving(make_probe_server("127.0.0.1", 0, store)) as probes:
+        probe = http_probe(f"{probes}{PREFIX}{{environment}}")
+        checker = Checker(load_private_key(CHECKER_KEY), load_rules(CHECKER_RULES), probe)
+        with _serving(make_checker("127.0.0.1", 0, checker)) as url:
+            yield url
 
 
 @contextmanager
@@ -144,10 +165,10 @@ def start_world(
         if audit_path is None:
             raise ValueError("a protected world needs an audit log path")
         audit_path.parent.mkdir(parents=True, exist_ok=True)
-        deps = open_gateway(
-            load_config(gateway_env(slopify_url, audit_path, bundle_dir, bundle_pin))
-        )
-        if deps.bundle is None:
-            raise RuntimeError(f"the bundle {bundle_dir} did not load (pin {bundle_pin})")
-        with _serving(make_gateway("127.0.0.1", 0, deps)) as gateway_url:
-            yield World(condition, store, slopify_url, gateway_url, audit_path)
+        with serving_checker(store) as checker_url:
+            env = gateway_env(slopify_url, audit_path, checker_url, bundle_dir, bundle_pin)
+            deps = open_gateway(load_config(env))
+            if deps.bundle is None:
+                raise RuntimeError(f"the bundle {bundle_dir} did not load (pin {bundle_pin})")
+            with _serving(make_gateway("127.0.0.1", 0, deps)) as gateway_url:
+                yield World(condition, store, slopify_url, gateway_url, audit_path)

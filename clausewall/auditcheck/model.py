@@ -28,6 +28,7 @@ class CheckReport:
     checked: int  # executed tool calls that were re-checked
     unchecked: tuple[str, ...]  # what could NOT be re-derived from the log, in plain words
     ok: bool  # no violations (unchecked items do not make it false, but must be listed)
+    notes: tuple[str, ...] = ()  # not violations, but worth a reader's attention
 
 
 @dataclass(frozen=True)

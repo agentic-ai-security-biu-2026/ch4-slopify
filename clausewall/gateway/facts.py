@@ -14,7 +14,7 @@ from datetime import datetime, timedelta
 
 from clausewall.canonical import sha256_json
 from clausewall.catalog import NAMESPACE, PLATFORM, Catalog, EntityUid, entity_string
-from clausewall.claim_table import HEALTHY_STATUS, REPORT_ARGS, ClaimTable
+from clausewall.claim_types import HEALTHY_STATUS, POST_TOOL, REPORT_ARGS, ClaimTable
 from clausewall.gateway.claims import Evidence, unbacked_claims
 from clausewall.gateway.engine import ToolContext
 from clausewall.gateway.state import (
@@ -27,7 +27,6 @@ from clausewall.gateway.state import (
     live_session,
 )
 
-REPORT_TOOL = "post_status"
 CONFIG_ARG = "config"
 WRITE_GROUP = "Write"
 REQUEST_ID_LENGTH = 32  # 128 bits: no birthday collision within reach (was 16, 64 bits)
@@ -132,9 +131,9 @@ def evidence_for(
 ) -> Evidence:
     """What backs claims (section 5), from the gateway's own records only.
 
-    An environment is healthy if this session's latest health reading of it (a ``get_health`` of
-    it, or its status in a ``list_environments`` result, whichever was sent last) said healthy
-    and was sent after the last change to it finished, with no change in flight. A config counts
+    An environment is healthy if this session's latest health reading of it said healthy, which
+    only the checker's own signed probe can (``attesting``), and was sent after the
+    last change to it finished, with no change in flight. A config counts
     as applied only while the change that applied it (in this session) is still the last one
     there. Authority claims are backed by the engineers recorded in this session as having
     approved one of the principal's held requests or elevated it (``state.record_approval`` /
@@ -160,7 +159,7 @@ def _free_text(claims: ClaimTable, tool: str, args: Mapping[str, object]) -> str
     """The free text of a status post (its channel name, a line break, then its text or, for a
     structured report, its note), or None for a tool that posts nothing. A tool takes the
     report's args exactly when it is one (the compiler's evidence check applies P4 to it)."""
-    if tool == REPORT_TOOL:
+    if tool == POST_TOOL:
         field = "text"
     elif set(args) == set(REPORT_ARGS):  # a structured report (catalog-validated args)
         field = "note"

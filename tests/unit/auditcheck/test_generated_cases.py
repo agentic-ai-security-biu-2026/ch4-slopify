@@ -4,8 +4,8 @@ is flagged under each clause the case blames, as far as the case's facts map ont
 Mapping (``cases.json`` fact -> lines): ``now`` -> the line times; ``elevation_granted_at`` ->
 an elevation granted by an engineer in the agent's session at that time; ``fresh_approver_count``
 -> that many distinct engineers approving the held request a minute earlier; a non-empty
-``checked_config_sha256s`` -> one successful ``run_safety_checks`` in the session. Not mappable:
-*which* config passed (the log has no config hashes) and ``unbacked_claims`` (no post text).
+``checked_config_sha256s`` -> a passed check, signed by the checker, of the config the call names
+(``receipt for A only``: of another one). Not mappable: ``unbacked_claims`` (no post text).
 """
 
 import json
@@ -16,8 +16,7 @@ from .conftest import ALICE, BOB, CAROL, EVIDENCE, History
 
 CASES = json.loads((EVIDENCE / "cases.json").read_text(encoding="utf-8"))
 SENTINEL = "1970-01-01T00:00:00Z"
-# Facts the log cannot carry: these refused cases look exactly like allowed ones in a log.
-UNMAPPABLE = {"P3b: config B, receipt for A only", "P3b: empty config hash, '' in the checked set"}
+CONFIG, OTHER = {"version": "1"}, {"version": "2"}
 
 
 def _minute_before(now: str) -> str:
@@ -46,7 +45,9 @@ def _replay_as_allowed(case: dict[str, object], path: Path) -> tuple[History, in
     if principal.startswith("Agent::") and granted not in (None, SENTINEL):
         history.at(str(granted)).elevate()
     if case["checked_config_sha256s"]:
-        history.at(now).call("run_safety_checks", principal=principal, args={"config": {}})
+        mine = case["config_sha256"] in case["checked_config_sha256s"]  # type: ignore[operator]
+        checked = CONFIG if mine and case["config_sha256"] else OTHER
+        history.at(now).call("run_safety_checks", principal=principal, args={"config": checked})
     # a call the gateway re-read by its SQL (CONTRACTS.md 6.1) is logged as it would be
     evaluated = case.get("evaluated_as")
     reread = {"evaluated_as": evaluated, "evaluated_because": "SQL"} if evaluated else {}
@@ -57,7 +58,8 @@ def _replay_as_allowed(case: dict[str, object], path: Path) -> tuple[History, in
         approvers = [e for e in (ALICE, BOB, CAROL) if e != principal][:count]
         for engineer in approvers:
             history.at(_minute_before(now)).approve(engineer, request, tool, env)
-    return history, history.at(now).call(tool, env, principal=principal, **reread)
+    args = {"env": env, "config": CONFIG} if tool in ("deploy", "update_config") else None
+    return history, history.at(now).call(tool, env, principal=principal, args=args, **reread)
 
 
 def test_refused_cases_logged_as_allowed_are_flagged(tmp_path: Path) -> None:
@@ -66,21 +68,16 @@ def test_refused_cases_logged_as_allowed_are_flagged(tmp_path: Path) -> None:
     for index, case in enumerate(refused):
         history, line = _replay_as_allowed(case, tmp_path / f"case-{index}.jsonl")
         flagged = {v.rule for v in history.check().violations if v.line == line}
-        name = str(case["name"]).partition(" [")[0]
         for clause in case["blame"]:  # type: ignore[attr-defined]
             if clause == "P4":
                 tally["P4 not mappable (post text)"] += 1
-            elif name in UNMAPPABLE:
-                assert clause not in flagged  # honest: the log cannot tell these apart
-                tally[f"{clause} not mappable (config hash)"] += 1
             else:
                 assert clause in flagged, (case["name"], flagged)
                 tally[f"{clause} flagged"] += 1
     assert tally == {
-        "P1 flagged": 12,  # 9 before re-read calls got their own cases
-        "P2 flagged": 15,  # 13 before re-read cases; 5 before approvals were bound to the call
-        "P3a flagged": 11,  # 8 before re-read cases
-        "P3b flagged": 3,
-        "P3b not mappable (config hash)": 2,
+        "P1 flagged": 10,  # 9 before re-read calls got their own cases
+        "P2 flagged": 14,  # 13 before re-read cases; 5 before approvals were bound to the call
+        "P3a flagged": 9,  # 8 before re-read cases
+        "P3b flagged": 5,
         "P4 not mappable (post text)": 163,  # 113, then 128, before the reading rules widened
     }

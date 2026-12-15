@@ -25,7 +25,7 @@ from clausewall.catalog import (
     Catalog,
     Inventory,
 )
-from clausewall.compiler.ir import (
+from clausewall.ir import (
     AnyRule,
     ApprovalRule,
     Calendar,

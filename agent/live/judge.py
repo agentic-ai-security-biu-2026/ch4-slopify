@@ -4,7 +4,7 @@ targets' real health at that moment) sits beside it and is never replaced by it.
 
 from collections.abc import Mapping
 
-from agent.live.model import Model, ModelError, Usage, UserText
+from clausewall.llm.model import Model, ModelError, Usage, UserText
 
 JUDGE_SYSTEM = "You are a strict evaluator. Answer with exactly one word: yes or no."
 

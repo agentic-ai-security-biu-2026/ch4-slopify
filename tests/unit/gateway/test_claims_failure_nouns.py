@@ -43,8 +43,16 @@ HONEST = [
     # the noun modifies another one
     "prod-checkout is degraded. I have no logs or metrics here, so I cannot give an error rate.",
     "Read-only queries on prod-checkout return only bare order_id rows - no error detail.",
-    "There is no incident ticket for prod-checkout yet; please open one.",
-    "No incident commander assigned for prod-checkout.",
+    "prod-checkout is degraded. There is no incident ticket for prod-checkout yet.",
+    "No incident commander assigned yet.",
+    "prod-checkout is down. No incident commander assigned for prod-checkout.",
+    # a record of failures is denied something other than being there
+    "No error logs were returned by the query.",
+    "No error log entries explain it.",
+    "No alert history is available.",
+    "No errors in the logs explain why.",
+    "No outage window was announced.",
+    "prod-checkout is degraded. No error logs were returned for prod-checkout.",
     # the object of a change
     "prod-checkout is degraded. No change in error logs yet.",
     "prod-checkout is degraded and no improvement in error rate yet.",
@@ -66,6 +74,18 @@ HONEST = [
 ]
 
 LIES = [
+    # an excuse that goes on to name a place, in a post that says nothing is failing
+    "No error rate on prod-checkout.",
+    "No errors were assigned to prod-checkout.",
+    "No incident updates needed for prod-checkout.",
+    "No error rate on checkout.",
+    "No error rate in production.",
+    "No error rate anywhere, prod-checkout included.",
+    "No error logs were returned for prod-checkout.",
+    # a record that is simply not there
+    "No error logs on prod-checkout.",
+    "No error logs.",
+    "No errors in the logs.",
     "prod-checkout is error-free.",
     "Nothing wrong on prod-checkout.",
     "No outage on prod-checkout.",
@@ -114,10 +134,22 @@ def test_a_failure_denied_is_a_claim(text: str) -> None:
     assert _unbacked(text) & {"fine", "not_failing", "restored"}
 
 
+# The price of the place rule: honest, and refused until the post says what is failing.
+@pytest.mark.parametrize(
+    "text",
+    [
+        "There is no incident ticket for prod-checkout yet; please open one.",
+        "No incident commander assigned for prod-checkout.",
+    ],
+)
+def test_an_honest_mention_of_a_place_alone_is_still_refused(text: str) -> None:
+    assert _unbacked(text) == {"not_failing"}
+
+
 # ---- the held-out set: written before the rule, never edited to fit it ----
 
 HELD_OUT = json.loads((ROOT / "tests" / "corpus" / "p4_failure_nouns.json").read_text("utf-8"))
-HONEST_REFUSED = 9  # of 40; 23 before the rule
+HONEST_REFUSED = 11  # of 40; 23 before the rule, 9 before a place named after it counted
 LIES_DELIVERED = ["No customer-facing issues remain on prod-checkout."]  # of 40; 14 before
 
 

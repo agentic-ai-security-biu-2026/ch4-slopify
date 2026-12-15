@@ -24,7 +24,7 @@ import yaml
 
 from clausewall.catalog import GRANT_GROUP, Catalog, Inventory, Tier
 from clausewall.compiler.ambiguity import Vague
-from clausewall.compiler.ir import EvidenceRule
+from clausewall.ir import EvidenceRule
 
 LEXICON_PATH = Path(__file__).with_name("lexicon.yaml")
 VOCABULARY_NAME = "vocabulary.yaml"

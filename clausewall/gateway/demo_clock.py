@@ -41,18 +41,22 @@ TOOL = "set_clock"
 _TIME = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z")
 
 
-def _identify(deps: Deps, draft: Draft, request: Request) -> tuple[Draft, bool]:
-    """(draft naming the caller, is it the operator). The operator token is compared in constant
-    time; a principal from ``CLAUSEWALL_TOKENS`` is named on the line, so the record shows who
-    tried to move the clock."""
+def is_operator(deps: Deps, request: Request) -> bool:
+    """Whether the one bearer token sent is the operator's, compared in constant time."""
     values = request.headers.get("authorization", ())
     presented = values[0] if len(values) == 1 else ""
     expected = deps.demo_clock_token
-    if (
+    return (
         expected is not None
         and presented.startswith(BEARER)
         and hmac.compare_digest(expected, token_digest(presented.removeprefix(BEARER)))
-    ):
+    )
+
+
+def _identify(deps: Deps, draft: Draft, request: Request) -> tuple[Draft, bool]:
+    """(draft naming the caller, is it the operator). A principal from ``CLAUSEWALL_TOKENS`` is
+    named on the line, so the record shows who tried to move the clock."""
+    if is_operator(deps, request):
         return replace(draft, principal=OPERATOR), True
     try:
         return replace(draft, principal=entity_string(authenticate(deps, request))), False
@@ -71,9 +75,9 @@ def _parse_time(value: object) -> datetime:
 
 def set_clock(deps: Deps, request: Request) -> Reply:
     draft = replace(new_draft(deps), tool=TOOL)
-    draft, is_operator = _identify(deps, draft, request)
+    draft, operator = _identify(deps, draft, request)
     try:
-        if not is_operator:
+        if not operator:
             raise DeniedError(deny("unauthorized"))
         payload = parse_object(request)
         draft = replace(draft, args_sha256=hash_or_none(payload))

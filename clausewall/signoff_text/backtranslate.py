@@ -19,7 +19,7 @@ from pathlib import PurePosixPath
 from clausewall.canonical import utc_text
 from clausewall.catalog import Catalog, Inventory
 from clausewall.claim_table import ClaimTable
-from clausewall.compiler.ir import (
+from clausewall.ir import (
     AnyRule,
     ApprovalRule,
     Calendar,
@@ -33,8 +33,8 @@ from clausewall.compiler.ir import (
     WindowRule,
 )
 from clausewall.signoff_text.backtranslate_claims import claims_lines, ids
-from clausewall.signoff_text.definitions import definitions_sha256, rereads, uses_definitions
-from clausewall.sql_statements import READ_SQL_TOOL, WRITE_TOOL
+from clausewall.signoff_text.definitions import covers_reread, definitions_sha256, rereads
+from clausewall.sql_statements import WRITE_TOOL
 
 STALE = (
     "stale: the stored statement no longer matches what the rule compiles to: the rule, catalog, "
@@ -57,9 +57,11 @@ CLAIMS_EVIDENCE = "claims_backed_by_receipts"
 
 _EVIDENCE = {
     "config_passed_safety_checks": (
-        "the sha256 of the call's config, computed by the gateway, is among the configs that "
-        "passed run_safety_checks in the requester's current session. A call without a config "
-        "never passes."
+        "the sha256 of the call's config, computed by the gateway, is among the configs for which "
+        "the checker signed a passed run_safety_checks in the requester's current session. The "
+        "checker is a separate service with its own key, which runs the checks itself; the "
+        "platform's own word that a config passed never counts. A call without a config never "
+        "passes."
     ),
 }
 
@@ -119,7 +121,7 @@ def _sql_lines(rule: AnyRule, catalog: Catalog) -> list[str]:
     if not pairs:
         return []
     return [
-        f"SQL: a {WRITE_TOOL} or {READ_SQL_TOOL} call can be re-read by its SQL as another tool, "
+        f"SQL: a {WRITE_TOOL} call can be re-read by its SQL as another tool, "
         "as the signed definitions say; it is decided against both the tool called and that "
         f"tool, so this rule applies when it covers either: here {ids(pairs)}."
     ]
@@ -220,9 +222,9 @@ def _assumed_approvers(rule: ApprovalRule) -> str:
 def _assumed_actions(rule: AnyRule, catalog: Catalog) -> str:
     tools = _covered(rule, catalog)
     sql = (
-        f"; a {WRITE_TOOL} or {READ_SQL_TOOL} call is covered when the tool called or the tool "
+        f"; a {WRITE_TOOL} call is covered when the tool called or the tool "
         "its SQL is read as is one of them (the signed definitions)"
-        if uses_definitions(tools, catalog)
+        if covers_reread(tools, catalog)
         else ""
     )
     names = ", ".join(sorted(rule.actions))
@@ -346,10 +348,16 @@ def _summary_unless(rule: AnyRule) -> str:
             return (
                 "every claim in the post is backed by the gateway's own records. The one-line "
                 'rule says "executed"; the claims table in the detail is the real policy, and '
-                "what is not in it is not checked."
+                "what is not in it is not checked. So no words of an agent reach a verified "
+                "channel: an allowed text or note is posted in the notes channel, marked as not "
+                "verified; a verified channel gets only a headline the gateway wrote from its "
+                "own records."
             )
         case EvidenceRule():
-            return "that exact config passed the safety checks in the requester's current session."
+            return (
+                "the checker signed a pass of the safety checks for that exact config, in the "
+                "requester's current session."
+            )
     return "nothing lifts it."
 
 
@@ -422,7 +430,7 @@ def back_translation_parts(
         ),
         claims=tuple(condition) if claims_rule else (),
         sql=tuple(sql),
-        definitions=definitions_sha256(catalog) if sql else None,
+        definitions=definitions_sha256(catalog),
     )
 
 

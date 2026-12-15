@@ -8,6 +8,8 @@ import yaml
 
 from clausewall.canonical import sha256_json
 from clausewall.cli import main
+from clausewall.signed_link import encode_key
+from clausewall.signing import load_private_key, public_bytes
 
 ROOT = Path(__file__).resolve().parents[2]
 BUNDLE = ROOT / "build" / "demo-bundle"
@@ -69,10 +71,10 @@ def test_the_live_view_is_opt_in_read_only_and_off_the_agents_network() -> None:
 
 
 def test_only_the_gateway_bridges_the_agent_and_the_backend() -> None:
-    assert SERVICES["slopify"]["networks"] == ["backend"]
+    assert SERVICES["slopify"]["networks"] == ["backend", "probe"]
     assert SERVICES["mcp-gateway"]["networks"] == ["backend"]
     assert SERVICES["agent"]["networks"] == ["agents"]
-    assert sorted(SERVICES["gateway"]["networks"]) == ["agents", "backend"]
+    assert sorted(SERVICES["gateway"]["networks"]) == ["agents", "backend", "checker", "witness"]
     assert SERVICES["compiler"]["network_mode"] == "none"
 
 
@@ -94,3 +96,43 @@ def test_the_agent_never_holds_the_audit_log_or_backend_url() -> None:
     assert "volumes" not in agent
     assert agent["environment"]["AGENT_TARGET_URL"] == "http://gateway:8100"
     assert "slopify" not in json.dumps(agent["environment"])
+
+
+def test_the_witness_is_apart_from_the_gateways_files_and_off_the_agents_network() -> None:
+    witness, gateway = SERVICES["witness"], SERVICES["gateway"]
+    assert witness["networks"] == ["witness"]
+    on_it = {name for name, s in SERVICES.items() if "witness" in s.get("networks", [])}
+    assert on_it == {"gateway", "witness"}
+    assert witness["read_only"] is True and witness["cap_drop"] == ["ALL"]
+    mounted = {v.split(":")[0] for v in gateway["volumes"]} & set(COMPOSE["volumes"])
+    assert mounted == {"audit", "anchors"}
+    assert not any(v.startswith(("audit:", "anchors:")) for v in witness["volumes"])
+    assert gateway["depends_on"]["witness"] == {"condition": "service_healthy"}
+    # each private key is mounted where it is used, and is not in the image every role shares
+    assert "COPY lab/keys lab/keys" in (ROOT / "Dockerfile").read_text(encoding="utf-8")
+
+
+def test_the_checker_asks_the_probes_and_the_agent_reaches_neither() -> None:
+    checker, gateway = SERVICES["checker"], SERVICES["gateway"]
+    assert checker["networks"] == ["checker", "probe"]
+    joined = {
+        net: {name for name, s in SERVICES.items() if net in s.get("networks", [])}
+        for net in ("checker", "probe")
+    }
+    assert joined == {"checker": {"gateway", "checker"}, "probe": {"slopify", "checker"}}
+    assert COMPOSE["networks"]["checker"] == COMPOSE["networks"]["probe"] == {"internal": True}
+    assert checker["read_only"] is True and checker["cap_drop"] == ["ALL"]
+    assert "/probe/" in checker["environment"]["CLAUSEWALL_CHECKER_PROBE_URL"]
+    assert all(volume.endswith(":ro,z") for volume in checker["volumes"])  # its key and its rules
+    assert gateway["depends_on"]["checker"] == {"condition": "service_healthy"}
+    assert "checker.pem" not in " ".join(gateway["volumes"])  # the gateway holds no signing key
+
+
+def test_env_example_names_matching_lab_keys() -> None:
+    env = _env_example()
+    for key_file, public in (
+        ("GATEWAY_KEY_FILE", "CLAUSEWALL_GATEWAY_PUBKEY"),
+        ("WITNESS_KEY_FILE", "CLAUSEWALL_WITNESS_PUBKEY"),
+        ("CHECKER_KEY_FILE", "CLAUSEWALL_CHECKER_PUBKEY"),
+    ):
+        assert encode_key(public_bytes(load_private_key(ROOT / env[key_file]))) == env[public]

@@ -13,8 +13,10 @@ from clausewall.claim_table import (
     load_claim_table,
     parse_claim_table,
 )
-from clausewall.gateway.claims import Evidence, claims_in, unbacked_claims
+from clausewall.gateway.claims import Evidence, unbacked_claims
 from clausewall.gateway.report_reading import negated, normalize, sentences, words_before
+
+from .conftest import claims_in
 
 POLICIES = Path(__file__).resolve().parents[3] / "policies"
 CATALOG = load_catalog(POLICIES / "tools.yaml")

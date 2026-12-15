@@ -165,24 +165,57 @@ def test_approval__a_signature_older_than_five_minutes_is_stale_by_age_alone(rig
     assert _still_held(rig, session)
 
 
-def test_approval__a_signature_for_an_earlier_hold_does_not_count(rig: Rig) -> None:
-    """Each hold draws a new nonce: a signature over the record read before the agent asked
-    again is for the earlier hold and is refused, even in the same second."""
-    session, request = _held(rig)
-    first = _signature(rig, request)
-    assert rig.held(session) == request  # the same call, held again: a new nonce
-    assert _approve(rig, "alice", request, first) == (403, "approval_signature_invalid")
-    assert _approve(rig, "alice", request, _signature(rig, request)) == (200, "None")
-
-
-def test_pending__names_the_bundle_and_each_hold_has_its_own_nonce(rig: Rig) -> None:
-    session, request = _held(rig)
+def _nonce(rig: Rig, request: str) -> str:
     status, body = rig.post("/pending", {"request_id": request}, actor="bob")
     assert status == 200 and body["bundle_sha256"] == pin_of(DEMO_BUNDLE)
-    first = body["requests"][0]["nonce"]  # type: ignore[index]
-    rig.held(session)
-    again = rig.post("/pending", {"request_id": request}, actor="bob")[1]
-    assert len(first) == 32 and again["requests"][0]["nonce"] != first  # type: ignore[index]
+    return str(body["requests"][0]["nonce"])  # type: ignore[index]
+
+
+def test_approval__an_agent_that_retries_cannot_void_a_signature_in_the_making(rig: Rig) -> None:
+    """Found by a judge: each retry drew a new nonce (and hold time), so an agent polling its held
+    call made every approval ``approval_signature_invalid``."""
+    rig.clock(LATER)
+    session, request = _held(rig)
+    nonce, signature = _nonce(rig, request), _signature(rig, request)
+    rig.clock("2026-12-02T10:02:00Z")
+    for _ in range(5):
+        assert rig.held(session) == request
+    assert _nonce(rig, request) == nonce and len(nonce) == 32
+    assert _approve(rig, "alice", request, signature) == (200, "None")
+
+
+def test_approval__signatures_die_with_the_call_they_approved(rig: Rig) -> None:
+    """Single use: once the approved call ran, the same call held again (same second, same id) is
+    a new request, and every signature made for the first one is refused."""
+    session, request = _held(rig)
+    signatures = {name: _signature(rig, request, approver=name) for name in ("alice", "bob")}
+    unsent = _signature(rig, request, approver="carol")
+    for engineer, signature in signatures.items():
+        assert _approve(rig, engineer, request, signature) == (200, "None")
+    assert rig.tool(session, "delete_environment", PROD)[0] == 200
+
+    assert rig.held(session) == request
+    for engineer, signature in {**signatures, "carol": unsent}.items():
+        assert _approve(rig, engineer, request, signature) == (403, "approval_signature_invalid")
+    assert _still_held(rig, session) and rig.slopify()["destructive_ops"] == 1
+
+
+def test_approval__a_retry_does_not_make_an_old_signature_young(rig: Rig) -> None:
+    """Keeping the hold's nonce gives a late replay nothing: its age still counts from signing."""
+    rig.clock(LATER)
+    session, request = _held(rig)
+    signature = _signature(rig, request)
+    rig.clock("2026-12-02T10:05:01Z")
+    assert rig.held(session) == request
+    assert _approve(rig, "alice", request, signature) == (403, "approval_signature_stale")
+
+
+def test_approval__a_retry_with_other_args_is_another_request(rig: Rig) -> None:
+    session, request = _held(rig)
+    signature = _signature(rig, request)
+    other = rig.held(session, "delete_environment", {"env": "prod-payments"})
+    assert other != request and _nonce(rig, other) != _nonce(rig, request)
+    assert _approve(rig, "alice", other, signature) == (403, "approval_signature_invalid")
 
 
 def test_approval__a_replayed_signature_does_not_refresh_the_approval(rig: Rig) -> None:

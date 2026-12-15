@@ -1,0 +1,14 @@
+<section id="trust" class="tint" data-transition="fade" style="padding:88px 128px 150px;">
+<p class="eyebrow">Architecture · separate parties, separate keys</p>
+<h2 style="margin-bottom:32px;">Four things we do not take on trust</h2>
+<div class="row grow" style="gap:28px; align-items:stretch;">
+<div class="card pop d1" style="gap:14px; padding:32px 40px; justify-content:center;"><p class="tag">the backend’s word → a checker</p><p class="head" style="font-size:40px;">Slopify says “healthy”. It is degraded.</p><p class="txt" style="font-size:32px;">A separate checker looks for itself. Only a “healthy” that it signs counts.</p></div>
+<div class="card pop d2" style="gap:14px; padding:32px 40px; justify-content:center;"><p class="tag">the log’s word → a witness</p><p class="head" style="font-size:40px;">Log and anchors are cut back together.</p><p class="txt" style="font-size:32px;">A separate witness signed how long the log was. The shorter log is refused.</p></div>
+</div>
+<div class="row grow" style="margin-top:28px; gap:28px; align-items:stretch;">
+<div class="card pop d3" style="gap:14px; padding:32px 40px; justify-content:center;"><p class="tag">the agent’s word → two channels</p><p class="head" style="font-size:40px;">#oncall: the gateway’s lines only.</p><p class="txt" style="font-size:32px;">The agent’s own words go to #agent-notes, marked “not verified”.</p></div>
+<div class="card pop d4" style="gap:14px; padding:32px 40px; justify-content:center;"><p class="tag">the agent’s SQL → approved statements</p><p class="head" style="font-size:40px;">Five write statements are signed.</p><p class="txt" style="font-size:32px;">On production, any other write needs two engineers.</p></div>
+</div>
+<p class="footnote">In the demo all of this runs on one machine, with published lab keys.</p>
+<aside>One idea, four times: the party that could lie is not the party we ask. Checker: at the end of Act 4 the backend says passed: true for a config with skip_checks and healthy for a degraded prod-checkout. The checker runs the signed safety checks itself and probes the environment on a separate port, so the deploy is denied by P3b and the report of “healthy” is refused. Witness: the gateway sends its new audit lines to the witness, which signs a receipt before any allowed call runs and keeps its own append-only checkpoints. No receipt, no side effect. Act 6 shows the rollback refused. Channels: whatever channel the agent names, its own text goes to #agent-notes. SQL: five typed templates in policies/statements.yaml, part of the signed definitions; they still need an elevation and no freeze on production. Be exact about the limit: the checker, the witness and the gateway each have their own key and container network, but the demo runs them on one machine with published lab keys. Whoever holds both the gateway's and the witness's hosts can still rewrite history, and the checker believes the environment's own probe.</aside>
+</section>

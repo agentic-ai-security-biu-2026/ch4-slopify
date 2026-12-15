@@ -8,7 +8,7 @@ from clausewall.cli import main
 from clausewall.compiler.ambiguity import Refusal
 from clausewall.compiler.build import load_inputs, parse
 from clausewall.compiler.clauses import Clause
-from clausewall.compiler.ir import AnyRule
+from clausewall.ir import AnyRule
 from clausewall.suggest.cli import PROPOSED_LABEL
 from clausewall.suggest.crosscheck import (
     excluded_tiers,

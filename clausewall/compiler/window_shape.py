@@ -9,10 +9,10 @@ import re
 from collections.abc import Mapping
 
 from clausewall.compiler.ambiguity import QuestionList
-from clausewall.compiler.ir import Calendar
 from clausewall.compiler.lexicon import Lexicon
 from clausewall.compiler.prohibition_shape import ProhibitionShape
 from clausewall.compiler.slots import Slots, merge
+from clausewall.ir import Calendar
 
 # "During the freeze and the week after, no agent may ...": a window plus a period of its own
 _WINDOW_MORE = re.compile(r"(?P<more>(?:and|or|plus|through|until|to) .+?) , (?P<core>.+)")

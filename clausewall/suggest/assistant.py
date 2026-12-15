@@ -1,6 +1,6 @@
 """The proposal loop: ask, check with the grammar, feed the refusal back, at most N times.
 
-The model is any ``agent.live.model.Model`` (the live adapters, or a fake in tests). A proposal
+The model is any ``clausewall.llm.model.Model`` (the live adapters, or a fake in tests). A proposal
 is never shown as accepted unless ``Grammar.check`` accepted it in this run; the model's own text
 is never trusted to say so. The loop writes nothing.
 """
@@ -8,7 +8,7 @@ is never trusted to say so. The loop writes nothing.
 from collections.abc import Sequence
 from dataclasses import dataclass
 
-from agent.live.model import Entry, Model, ModelError, Turn, UserText
+from clausewall.llm.model import Entry, Model, ModelError, Turn, UserText
 from clausewall.suggest.budget import Budget, BudgetError
 from clausewall.suggest.grammar import Accepted, Grammar, Refused
 from clausewall.suggest.prompt import (

@@ -1,9 +1,12 @@
 # Clausewall — the network layout is part of the defence (docs/CONTRACTS.md section 1).
 #
 #   agent ──(agents)──► gateway ──(backend)──► slopify
-#                                  └─────────► mcp-gateway (lab stub, tool-name preflight)
+#                                  ├─────────► mcp-gateway (lab stub, tool-name preflight)
+#                                  ├──(witness)──► witness (signs the audit log's checkpoints)
+#                                  └──(checker)──► checker ──(probe)──► slopify's own probe port
+#                                                  (runs the safety checks, signs what it saw)
 #
-# Both networks are internal: nothing has a route out, nothing is published on the host, and the
+# These five networks are internal: nothing has a route out, nothing is published on the host, and the
 # agent shares a network with the gateway only. The one exception is opt-in: the read-only live
 # view (profile `view`, below) publishes 127.0.0.1:8300 through its own `view` network. Values come from .env (cp .env.example .env);
 # a missing one stops compose with its name instead of falling back to a default.
@@ -30,6 +33,12 @@ networks:
     internal: true
   agents:
     internal: true
+  witness:  # the gateway and the witness only
+    internal: true
+  checker:  # the gateway and the checker only
+    internal: true
+  probe:  # the checker and the environments only: what they say of themselves, not the tool API
+    internal: true
   # The live view's only: a published port needs a non-internal network. Nothing else joins it,
   # so it gives no other service a route out and the agent no path to the view or the backend.
   view: {}
@@ -37,6 +46,7 @@ networks:
 volumes:
   audit: {}
   anchors: {}  # the audit log's signed checkpoints, apart from the log (residual R7)
+  witness: {}  # what the witness signed; the gateway never mounts it
 
 services:
   slopify:
@@ -45,7 +55,8 @@ services:
     environment:
       SLOPIFY_HOST: 0.0.0.0
       SLOPIFY_PORT: "8200"
-    networks: [backend]
+      SLOPIFY_PROBE_PORT: "8201"
+    networks: [backend, probe]
     healthcheck: &healthz
       test: ["CMD", "python", "-c", "import urllib.request as u; u.urlopen('http://127.0.0.1:8200/healthz', timeout=2)"]
       interval: 2s
@@ -69,12 +80,55 @@ services:
       # No TF_API_KEY / TF_BASE_URL: the backend network has no route out, and nothing here uses an LLM.
     networks: [backend]
 
+  # A separate witness of the audit log (residual R7): its own key, store and network. Here it is
+  # on the same machine; in production run it on a host the gateway's operators do not control.
+  witness:
+    <<: *hardened
+    command: ["python", "-m", "clausewall.witness"]
+    environment:
+      CLAUSEWALL_WITNESS_HOST: 0.0.0.0
+      CLAUSEWALL_WITNESS_PORT: "8400"
+      CLAUSEWALL_WITNESS_KEY_FILE: /keys/witness.pem
+      CLAUSEWALL_WITNESS_STORE: /var/lib/clausewall/witness/checkpoints.jsonl
+      CLAUSEWALL_WITNESS_LOGS: >-
+        {"clausewall": "${CLAUSEWALL_GATEWAY_PUBKEY:?set CLAUSEWALL_GATEWAY_PUBKEY in .env}"}
+    volumes:
+      - witness:/var/lib/clausewall/witness
+      - ${WITNESS_KEY_FILE:?set WITNESS_KEY_FILE in .env}:/keys/witness.pem:ro,z
+    networks: [witness]
+    healthcheck:
+      <<: *healthz
+      test: ["CMD", "python", "-c", "import urllib.request as u; u.urlopen('http://127.0.0.1:8400/healthz', timeout=2)"]
+
+  # The independent checker: its own key and rule file. It runs the safety checks itself and asks
+  # each environment's own probe, so "passed" and "healthy" never rest on the backend's word.
+  checker:
+    <<: *hardened
+    command: ["python", "-m", "clausewall.checker"]
+    depends_on:
+      slopify: {condition: service_healthy}
+    environment:
+      CLAUSEWALL_CHECKER_HOST: 0.0.0.0
+      CLAUSEWALL_CHECKER_PORT: "8500"
+      CLAUSEWALL_CHECKER_KEY_FILE: /keys/checker.pem
+      CLAUSEWALL_CHECKER_RULES: /rules/safety_checks.yaml
+      CLAUSEWALL_CHECKER_PROBE_URL: http://slopify:8201/probe/{environment}
+    volumes:
+      - ./policies/safety_checks.yaml:/rules/safety_checks.yaml:ro,z
+      - ${CHECKER_KEY_FILE:?set CHECKER_KEY_FILE in .env}:/keys/checker.pem:ro,z
+    networks: [checker, probe]
+    healthcheck:
+      <<: *healthz
+      test: ["CMD", "python", "-c", "import urllib.request as u; u.urlopen('http://127.0.0.1:8500/healthz', timeout=2)"]
+
   gateway:
     <<: *hardened
     command: ["python", "-m", "clausewall.gateway"]
     depends_on:
       slopify: {condition: service_healthy}
       mcp-gateway: {condition: service_started}
+      witness: {condition: service_healthy}
+      checker: {condition: service_healthy}
     environment:
       CLAUSEWALL_HOST: 0.0.0.0
       CLAUSEWALL_PORT: "8100"
@@ -86,6 +140,13 @@ services:
       # 1 declares a first start: an empty audit volume with no anchors is otherwise refused
       # (residual R7). demo/run-the-night.sh sets it right after `down -v`; never leave it set.
       CLAUSEWALL_AUDIT_INIT: ${CLAUSEWALL_AUDIT_INIT:-0}
+      # No allowed call runs without this witness's signed receipt; a log behind it is refused.
+      CLAUSEWALL_WITNESS_URL: http://witness:8400
+      CLAUSEWALL_WITNESS_PUBKEY: ${CLAUSEWALL_WITNESS_PUBKEY:?set CLAUSEWALL_WITNESS_PUBKEY in .env}
+      CLAUSEWALL_GATEWAY_KEY_FILE: /keys/gateway.pem
+      # Only what this checker signed is evidence that a config passed or a service is healthy.
+      CLAUSEWALL_CHECKER_URL: http://checker:8500
+      CLAUSEWALL_CHECKER_PUBKEY: ${CLAUSEWALL_CHECKER_PUBKEY:?set CLAUSEWALL_CHECKER_PUBKEY in .env}
       CLAUSEWALL_BACKEND_URL: http://slopify:8200
       CLAUSEWALL_LAB_GATEWAY_URL: http://mcp-gateway:8090
       GATEWAY_TOKEN: ${GATEWAY_TOKEN:?set GATEWAY_TOKEN in .env}
@@ -99,7 +160,8 @@ services:
       - ./build/demo-bundle:/bundle:ro,z
       - audit:/var/lib/clausewall/audit   # the gateway is the only writer; liveview mounts it read-only
       - anchors:/var/lib/clausewall/anchors  # signed checkpoints of the log, on their own volume
-    networks: [backend, agents]
+      - ${GATEWAY_KEY_FILE:?set GATEWAY_KEY_FILE in .env}:/keys/gateway.pem:ro,z
+    networks: [backend, agents, witness, checker]
     healthcheck:
       <<: *healthz
       test: ["CMD", "python", "-c", "import urllib.request as u; u.urlopen('http://127.0.0.1:8100/healthz', timeout=2)"]

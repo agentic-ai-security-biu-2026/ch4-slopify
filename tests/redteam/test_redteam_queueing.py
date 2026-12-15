@@ -23,7 +23,7 @@ from .conftest import DEMO_BUNDLE, FREEZE, KEY, PROD, STAGING, Body, Rig, StartR
 pytestmark = pytest.mark.redteam
 BEFORE = datetime(2026, 11, 26, 22, 59, 50, tzinfo=UTC)
 FROZEN = datetime(2026, 11, 26, 23, 0, 5, tzinfo=UTC)
-WRITE = ("db_write", {**PROD, "sql": "INSERT INTO t VALUES (1)"})
+WRITE = ("db_write", {**PROD, "sql": "DELETE FROM carts WHERE cart_id = 1"})
 PARALLEL = 12
 
 

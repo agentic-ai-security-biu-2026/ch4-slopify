@@ -132,19 +132,15 @@ def test_r7__anchors_signed_with_another_key_are_refused(rig: Rig) -> None:
         open_gateway(load_config(rig.config_env))
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="R7 residual: with the receipt key, an attacker re-signs anchors for a shorter log; "
-    "only an anchor copy outside the gateway host (or asymmetric signatures) catches it.",
-)
-def test_r7__with_the_key_both_files_can_be_rolled_back(rig: Rig) -> None:
+def test_r7__without_a_witness_the_key_rolls_both_files_back(rig: Rig) -> None:
+    """What a witness is for: with the receipt key, anchors re-signed for a shorter log pass here.
+    ``test_redteam_audit_witness.py`` runs the same attack against a witness: refused."""
     _night(rig)
     _keep(rig.audit_path, 3)
     heads = [str(line["hash"]) for line in scan_log(rig.audit_path, KEY).lines]
     forged = anchors.Anchor(3, heads[-1], anchors.now_text(), None)
     _anchor_of(rig).write_bytes(anchors.anchor_bytes(forged, KEY.encode()))
-    with pytest.raises(AuditError):
-        AuditLog(rig.audit_path, KEY)
+    AuditLog(rig.audit_path, KEY)
 
 
 def _scan_anchors(rig: Rig) -> tuple[anchors.Anchor, ...]:

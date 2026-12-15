@@ -8,7 +8,15 @@ from pathlib import Path
 
 import pytest
 
-from clausewall.bundle import BUNDLE_FILES, CLAIMS, MANIFEST, Bundle, load_bundle
+from clausewall.bundle import (
+    BUNDLE_FILES,
+    CLAIMS,
+    MANIFEST,
+    POLICIES,
+    STATEMENTS,
+    Bundle,
+    load_bundle,
+)
 from clausewall.canonical import sha256_json
 from clausewall.cases.gate import BuildResult, compile_runbook, evidence_dir
 from clausewall.compiler import build as build_module
@@ -86,7 +94,9 @@ def test_two_builds_are_byte_identical(repo: Path) -> None:
     assert first.bundle_sha256 == second.bundle_sha256 is not None
     assert files(repo / "a") == files(repo / "b")
     assert files(evidence_dir(repo / "a")) == files(evidence_dir(repo / "b"))
-    assert set(files(repo / "a")) == {*BUNDLE_FILES, CLAIMS, MANIFEST}
+    assert set(files(repo / "a")) == {*BUNDLE_FILES, CLAIMS, STATEMENTS, MANIFEST}
+    copied = (repo / "a" / STATEMENTS).read_bytes()
+    assert copied == (repo / "policies" / STATEMENTS).read_bytes()
     assert set(files(evidence_dir(repo / "a"))) == {
         "cases.json",
         *(f"ir/{clause}.json" for clause in ("P1", "P2", "P3a", "P3b", "P4")),
@@ -115,6 +125,7 @@ def test_manifest_pins_sources_and_rules(repo: Path) -> None:
         "policies/freeze.yaml",
         "policies/inventory.yaml",
         RUNBOOK,
+        "policies/statements.yaml",
         "policies/tools.yaml",
         "policies/vocabulary.yaml",
     ]
@@ -325,6 +336,39 @@ def test_a_weakened_policy_fails_the_cases_and_leaves_out_untouched(
     assert all(name.startswith("P2") for name in failed)
     assert (files(repo / "out"), files(evidence_dir(repo / "out"))) == before
     assert sorted(path.name for path in repo.iterdir()) == ["out", "out.evidence", "policies"]
+
+
+@pytest.mark.parametrize("change", ["missing", "extra"])
+def test_a_bundle_whose_policies_are_not_the_rules_own_is_not_built(
+    repo: Path, monkeypatch: pytest.MonkeyPatch, change: str
+) -> None:
+    """The emitter drops a baseline permit, or adds one: no rule lists it and no case needs it,
+    so only the comparison of the emitted ids with the expected ones sees it."""
+    write = build_module._bundle_files
+
+    def altered(*args: object) -> dict[str, bytes]:
+        made = write(*args)
+        text = made[POLICIES].decode("utf-8")
+        start = text.index('@id("B-')
+        end = text.index(";", start) + 1
+        permit = text[start:end]
+        new = text[:start] + text[end:]
+        if change == "extra":
+            new = text + "\n" + permit.replace('@id("B-', '@id("B-planted-', 1)
+        return {**made, POLICIES: new.encode("utf-8")}
+
+    monkeypatch.setattr(build_module, "_bundle_files", altered)
+
+    with pytest.raises(BuildError, match="emitted policies"):
+        build(repo)
+    assert not (repo / "out").exists()
+
+
+def test_a_bad_statements_file_is_not_built(repo: Path) -> None:
+    edit(repo / "policies" / STATEMENTS, "DELETE FROM carts WHERE cart_id = :cart_id", "DROP x")
+
+    with pytest.raises(BuildError, match="one INSERT, UPDATE or DELETE"):
+        build(repo)
 
 
 # ---- baseline ----

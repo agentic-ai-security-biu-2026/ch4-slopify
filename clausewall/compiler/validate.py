@@ -14,7 +14,7 @@ from pydantic import BaseModel, ConfigDict
 
 from clausewall.catalog import Catalog, Inventory, Tool
 from clausewall.claim_table import REPORT_ARGS
-from clausewall.compiler.ir import (
+from clausewall.ir import (
     AnyRule,
     ApprovalRule,
     Calendar,

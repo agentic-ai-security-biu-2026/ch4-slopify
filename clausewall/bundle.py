@@ -8,6 +8,9 @@ Any problem raises ``BundleError``; there is no partially loaded bundle.
 The claims table (``claims.yaml``, rule P4) is in a bundle exactly when one of its policies reads
 ``context.unbacked_claims``: a policy on claims with no table, or a table no policy uses, is
 refused. A bundle without claims rules (the guide examples) carries no table and needs none.
+
+The approved writes (``statements.yaml``) are optional: a bundle without them approves no write, so
+every ``db_write`` is evaluated as ``drop_database``.
 """
 
 import json
@@ -20,11 +23,10 @@ from types import MappingProxyType
 from typing import Literal, get_args
 
 import cedarpy
-import yaml
 from pydantic import BaseModel, TypeAdapter
 
 from clausewall.canonical import CanonicalJsonError, canonical_json, sha256_hex, sha256_json
-from clausewall.catalog import NAMESPACE, Catalog, EntityUid
+from clausewall.catalog import NAMESPACE, Catalog, EntityUid, parse_catalog
 from clausewall.claim_table import (
     CLAIMS_FACT,
     CLAIMS_FILE,
@@ -34,6 +36,7 @@ from clausewall.claim_table import (
     reads_claims_fact,
 )
 from clausewall.signing import MANIFEST_KEY, EngineerKeys, SigningError, keys_from_manifest
+from clausewall.sql_statements import STATEMENTS_FILE
 
 MANIFEST = "manifest.json"
 POLICIES = "policies.cedar"
@@ -41,8 +44,9 @@ SCHEMA = "schema.cedarschema"
 ENTITIES = "entities.json"
 TOOLS = "tools.yaml"
 CLAIMS = CLAIMS_FILE
+STATEMENTS = STATEMENTS_FILE
 BUNDLE_FILES = (POLICIES, SCHEMA, ENTITIES, TOOLS)  # always present
-OPTIONAL_FILES = (CLAIMS,)  # present exactly when a policy needs it
+OPTIONAL_FILES = (CLAIMS, STATEMENTS)
 MANIFEST_VERSION = 1
 BASELINE_CLAUSE = "baseline"  # permits reviewed as code, not compiled from the runbook
 
@@ -168,7 +172,7 @@ def _load(directory: Path, expected_sha256: str | None) -> Bundle:
     schema = _parse_schema(text[SCHEMA])
     policies, annotations, reads_claims = _parse_policies(text[POLICIES], schema)
     _check_signoffs(manifest, annotations)
-    catalog = Catalog.model_validate(yaml.safe_load(text[TOOLS]))
+    catalog = parse_catalog(raw[TOOLS], raw.get(STATEMENTS))
     entity_uids = _entity_uids(json.loads(text[ENTITIES]))
     return Bundle(
         sha256=bundle_sha256,

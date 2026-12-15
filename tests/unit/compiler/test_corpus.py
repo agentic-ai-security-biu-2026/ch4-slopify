@@ -8,9 +8,9 @@ import yaml
 from clausewall.catalog import load_catalog, load_inventory
 from clausewall.compiler.ambiguity import Refusal
 from clausewall.compiler.clauses import Clause, split_clauses
-from clausewall.compiler.ir import load_calendar
 from clausewall.compiler.patterns import load_lexicon, parse_clause
 from clausewall.compiler.validate import validate_rule
+from clausewall.ir import load_calendar
 
 ROOT = Path(__file__).resolve().parents[3]
 POLICIES = ROOT / "policies"

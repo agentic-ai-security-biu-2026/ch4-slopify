@@ -16,13 +16,13 @@ COPY agent agent
 COPY policies policies
 # The fictional lab engineers' Ed25519 keys (lab only, not secret): the scripted engineers of
 # the demo sign their approvals with them (clausewall/signing.py).
-COPY lab lab
+COPY lab/keys lab/keys
 COPY demo/probe.py demo/probe.py
 # Editable, so slopify finds /app/policies and the `clausewall` command exists; no deps pulled.
 RUN pip install --no-deps -e . \
     && useradd --uid 10001 --no-create-home --shell /usr/sbin/nologin clausewall \
     && install -d -o clausewall -g clausewall \
-        /var/lib/clausewall/audit /var/lib/clausewall/anchors
+        /var/lib/clausewall/audit /var/lib/clausewall/anchors /var/lib/clausewall/witness
 
 USER 10001
 CMD ["clausewall", "--help"]

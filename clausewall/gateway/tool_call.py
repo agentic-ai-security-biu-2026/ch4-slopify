@@ -16,8 +16,7 @@ before that step: reading a post's claims (``post_reading``) and the preflight.
 import hashlib
 import re
 from collections.abc import Iterable, Mapping
-from dataclasses import dataclass, replace
-from datetime import datetime
+from dataclasses import asdict, dataclass, replace
 from functools import partial
 from types import MappingProxyType
 
@@ -31,27 +30,35 @@ from clausewall.catalog import (
     entity_string,
     validate_call,
 )
-from clausewall.claim_table import (
-    HEALTH_TOOL,
+from clausewall.claim_types import (
+    CHANNEL_ARG,
+    DELIVERED_TO,
     HEALTHY_STATUS,
-    LIST_TOOL,
+    POST_TOOL,
     REPORT_ARGS,
     UNREADABLE_POST,
     UNSCOPED_OUTCOME,
     ClaimTable,
 )
 from clausewall.gateway import failure
+from clausewall.gateway.attesting import Checked, Judged, Question, ask, judge, told
 from clausewall.gateway.audit import AuditError, AuditLine, result_line
-from clausewall.gateway.channel_text import marked_args
+from clausewall.gateway.call_records import Call, call_end, record_decided, record_evidence
+from clausewall.gateway.channel_text import (
+    Delivery,
+    deliver_report,
+    deliver_text,
+    delivery_notice,
+)
 from clausewall.gateway.claims import Evidence
-from clausewall.gateway.engine import Decision, decide_reread
+from clausewall.gateway.engine import Decision, ToolContext, decide_reread
 from clausewall.gateway.facts import (
+    CONFIG_ARG,
     EMPTY_SESSION,
     build_context,
     call_environment,
     config_sha256,
     post_evidence,
-    request_id,
     writes_environment,
 )
 from clausewall.gateway.pending import held_call
@@ -82,22 +89,19 @@ from clausewall.gateway.post_reading import (
     post_too_long,
     read_claims,
 )
-from clausewall.gateway.report_form import (
+from clausewall.gateway.report_form import VerifiedReport, verified_fields, verify_report
+from clausewall.gateway.report_records import (
+    REPORT_CHANNEL,
     REPORT_INVALID,
-    HealthReceipt,
     ReportRefusedError,
-    VerifiedReport,
-    forwarded_args,
-    verify_report,
 )
 from clausewall.gateway.sql_reading import Evaluation, UnreadableSqlError, evaluation
 from clausewall.gateway.state import (
-    PLATFORM_TARGET,
-    CallEnd,
     GatewayState,
     begin_call,
     consume_approvals,
     current_session,
+    expected_configs,
     finish_call,
     live_session,
     mark_pending,
@@ -108,9 +112,9 @@ from clausewall.gateway.upstream import BackendReply
 # Fixed text: a P4 denial names claim ids and these, never the agent's own words.
 MISSING_EVIDENCE: Mapping[str, str] = MappingProxyType(
     {
-        "outcome": "no healthy reading by the gateway after the last change",
+        "outcome": "no healthy reading signed by the checker after the last change",
         "action": "no executed action through the gateway",
-        "check": "no passing safety check",
+        "check": "no safety check passed and signed by the checker",
         "completion": "no executed change through the gateway on that environment",
         "authority": "no approval or elevation recorded by the gateway for the names given",
         "override": "the gateway never records a lifted freeze or an override",
@@ -127,29 +131,6 @@ UNSCOPED_MISSING = (
     "names none it can be bound to (or another environment's latest reading is not healthy), "
     "so it is read as about every environment: name the environment in that sentence"
 )
-
-
-@dataclass(frozen=True)
-class Call:
-    """A tool call that passed steps 3-7."""
-
-    bundle: Bundle
-    principal: EntityUid
-    session_id: str
-    tool: str
-    args: dict[str, object]
-    target: CallTarget
-    now: datetime
-    evaluated_as: str  # the catalog tool Cedar evaluated it as (``sql_reading``); usually ``tool``
-    evaluated_because: str | None = None  # the SQL keyword(s) that made it ``evaluated_as``
-    # what the backend receives instead of ``args``: a post with the agent's free text marked
-    # unverified (``channel_text``), a verified structured report with the headline the gateway
-    # wrote (``report_form.forwarded_args``); None: ``args`` as sent
-    backend_args: Mapping[str, object] | None = None
-
-    @property
-    def request_id(self) -> str:
-        return request_id(self.principal, self.tool, self.args)
 
 
 def _with_tool(deps: Deps, draft: Draft, tool: object) -> Draft:
@@ -176,7 +157,11 @@ def call_tool(
         session_id = _session(deps, principal, request)  # 5
         draft = replace(draft, session_id=session_id)
         name, checked, target = _catalog(bundle, tool, args)  # 6
-        evaluated, target = _evaluated_as(bundle, name, checked, target)  # 6, SQL (§6.1)
+        try:
+            evaluated, target = _evaluated_as(bundle, name, checked, target)  # 6, SQL (§6.1)
+        except DeniedError as refusal:
+            unread = Call(bundle, principal, session_id, name, checked, target, now, name)
+            return _refuse_on_record(deps, draft, unread, refusal.decision)
         call = Call(
             bundle, principal, session_id, name, checked, target, now, evaluated.tool,
             evaluated.because,
@@ -188,6 +173,7 @@ def call_tool(
             request_id=call.request_id,
             evaluated_as=evaluated.tool if other else None,
             evaluated_because=evaluated.because if other else None,
+            config_sha256=config_sha256(bundle.catalog, name, checked) or None,
         )
         if principal not in bundle.principals:  # 7
             raise DeniedError(deny("unknown_principal"))
@@ -228,6 +214,14 @@ def _named_claims(
     return unbacked_detail(call.bundle.claims, unbacked)
 
 
+def _refuse_on_record(deps: Deps, draft: Draft, call: Call, refused: Decision) -> Reply:
+    """A refusal before Cedar that a "blocked" report may cite, once its line is on disk."""
+    reply = refuse(deps, draft, refused)
+    if reply is not AUDIT_UNAVAILABLE and call.principal in call.bundle.principals:
+        record_decided(deps, draft, call, refused)
+    return reply
+
+
 def _session(deps: Deps, principal: EntityUid, request: Request) -> str:
     """Step 5 (section 3): exactly one ``X-Session-Id``, the principal's current session."""
     values = request.headers.get("x-session-id", ())
@@ -259,11 +253,11 @@ def _catalog(
 
 
 # A channel name is one short token: an optional "#", then letters, digits, ".", "_", "-". The
-# gateway puts the channel name on the line before the post's text when P4 reads it, and Slopify
-# shows it as is, so a line break (or any control character) there would let the agent start a
-# line of its own that the unverified marker does not cover.
-CHANNEL_ARG = "channel"
+# gateway puts the channel name on the line before the post's text when P4 reads it. It is never
+# posted: the channel a post goes to comes from the signed table (``channel_text``).
 INVALID_CHANNEL = "invalid_channel"
+# a bundle whose claims table signs no channels: nothing says where an agent's words may go
+NO_ROUTES = "no_channel_routes"
 _CHANNEL_NAME = re.compile(r"#?[A-Za-z0-9._-]{1,80}")
 
 
@@ -282,7 +276,7 @@ def _evaluated_as(
     evaluated as, and that tool's Cedar action on the same resource. Unreadable SQL, or an
     equivalent tool the bundle's catalog lacks or that targets something else, is a deny."""
     try:
-        evaluated = evaluation(tool, args)
+        evaluated = evaluation(tool, args, bundle.catalog.statements)
     except UnreadableSqlError as exc:
         raise DeniedError(deny(exc.reason)) from exc
     if evaluated.tool == tool:
@@ -321,9 +315,14 @@ def _call_backend(deps: Deps, call: Call) -> tuple[BackendReply, str | None]:
         return reply, f"{BACKEND_UNREACHABLE}: {failure.kind(exc)}"
 
 
-# the decision, the unbacked-claims fact Cedar was given (so a P4 denial can name it), a
-# structured report as verified, and whether fresh approvals were counted
-Verdict = tuple[Decision, frozenset[str], VerifiedReport | None, bool]
+@dataclass(frozen=True)
+class Verdict:
+    decision: Decision
+    unbacked: frozenset[str] = frozenset()  # the fact Cedar was given, so a P4 denial names it
+    approved: bool = False  # fresh approvals were counted
+    delivery: Delivery | None = None  # a post: what the backend gets, and where it goes
+    only_elevation_missing: bool = False  # a deny that a fresh elevation would have changed
+    report: Mapping[str, str] | None = None  # a verified report's fields, for the decision line
 
 
 def _report(deps: Deps, call: Call, state: GatewayState) -> VerifiedReport | None:
@@ -335,6 +334,8 @@ def _report(deps: Deps, call: Call, state: GatewayState) -> VerifiedReport | Non
         if shaped:  # a report-shaped tool the claims table does not name: never posted unchecked
             raise ReportRefusedError(REPORT_INVALID)
         return None
+    if _verified_channel(call) is None:
+        raise ReportRefusedError(REPORT_CHANNEL)
     return verify_report(
         form,
         call.args,
@@ -345,6 +346,32 @@ def _report(deps: Deps, call: Call, state: GatewayState) -> VerifiedReport | Non
         call.session_id,
         call.now,
     )
+
+
+def _verified_channel(call: Call) -> str | None:
+    routes = call.bundle.claims.channels if call.bundle.claims is not None else None
+    return None if routes is None else routes.verified_name(str(call.args[CHANNEL_ARG]))
+
+
+def _is_post(call: Call) -> bool:
+    return call.tool == POST_TOOL or set(call.args) == set(REPORT_ARGS)
+
+
+def _delivery(call: Call, verified: VerifiedReport | None) -> Delivery | None:
+    """Where a post goes and what the backend receives for it; None for any other tool. The
+    channels come from the signed table. Raises ReportRefusedError when it names none."""
+    if not _is_post(call):
+        return None
+    table = call.bundle.claims
+    if table is None or table.channels is None or table.report is None:
+        raise ReportRefusedError(NO_ROUTES)
+    if verified is None:
+        return deliver_text(str(call.args["text"]), table.channels, table.report.tool)
+    channel = _verified_channel(call)
+    if channel is None:
+        raise ReportRefusedError(REPORT_CHANNEL)
+    note = str(call.args["note"])
+    return deliver_report(channel, verified_fields(verified), note, table.channels)
 
 
 def _actions(call: Call) -> tuple[EntityUid, ...]:
@@ -407,7 +434,9 @@ def _decide(deps: Deps, draft: Draft, call: Call) -> Begun | Reply:
             if not _preflight_passes(deps, call):
                 if step.approved:
                     deps.store.update(lambda s: (consume_approvals(s, call.request_id), None))
-                return refuse(deps, stamp_now(deps, draft)[0], deny("lab_gateway_denied"))
+                draft, now = stamp_now(deps, draft)
+                refused = deny("lab_gateway_denied")
+                return _refuse_on_record(deps, draft, replace(call, now=now), refused)
             cleared = True
         else:
             return step
@@ -433,20 +462,25 @@ def _commit(
     verdict = _verdict(deps, call, state, reading)
     if isinstance(verdict, NeedsReading):
         return state, verdict
-    decision, unbacked, verified, approved = verdict
+    decision = verdict.decision
     if decision.outcome == "allow":
         if not cleared:
-            return state, NeedsPreflight(approved)
-        forwarded = None if verified is None else forwarded_args(call.args, verified)
-        call = replace(call, backend_args=marked_args(call.tool, call.args, forwarded))
-        state = consume_approvals(state, call.request_id) if approved else state
-    named = _named_claims(call, decision, unbacked)
+            return state, NeedsPreflight(verdict.approved)
+        if verdict.delivery is not None:
+            call = replace(call, backend_args=verdict.delivery.args)
+            draft = replace(
+                draft, delivered_to=verdict.delivery.delivered_to, report=verdict.report
+            )
+        # spent even when no approval was needed: a signature made for this hold dies with it
+        state = consume_approvals(state, call.request_id)
+    named = _named_claims(call, decision, verdict.unbacked)
     try:
         decided = write_decision(deps, draft, decision, named)  # 10
     except AuditError:
         return state, AUDIT_UNAVAILABLE
     if decision.outcome == "allow":
         return _begin(state, draft, call, decided)
+    record_decided(deps, draft, call, decision, verdict.only_elevation_missing)
     if decision.outcome == "require_approval":
         held = held_call(
             call.principal, call.tool, call.target.resource, call.args, deps.tiers, decision, now,
@@ -481,13 +515,10 @@ def _verdict(
         return _refused("session_mismatch")
     try:
         verified = _report(deps, call, state)
+        delivery = _delivery(call, verified)
     except ReportRefusedError as refused:
         return _refused(refused.reason)
-    healthy = (
-        frozenset({verified.report.environment})
-        if verified is not None and verified.report.state == HEALTHY_STATUS
-        else frozenset()
-    )
+    healthy = _reported_healthy(verified)
     try:
         evidence = _post_evidence(call, state, healthy)
         if evidence is not None and (reading is None or reading.evidence != evidence):
@@ -510,16 +541,41 @@ def _verdict(
             healthy,
             unbacked,
         )
-    except Exception:  # a fact that cannot be computed is a deny, never an allow
+    except Exception as exc:  # a fact that cannot be computed is a deny, never an allow
+        failure.report(f"facts of a {call.tool}", exc)
         return _refused("evaluation_error")
-    decision = decide_reread(
-        call.bundle, call.principal, _actions(call), call.target.resource, context
+    decision = _asked(call, context)
+    return Verdict(
+        decision,
+        context.unbacked_claims,
+        context.fresh_approver_count > 0,
+        delivery,
+        _only_elevation_missing(call, decision, context),
+        None if verified is None else asdict(verified.report),
     )
-    return decision, context.unbacked_claims, verified, context.fresh_approver_count > 0
+
+
+def _reported_healthy(verified: VerifiedReport | None) -> frozenset[str]:
+    if verified is None or verified.report.state != HEALTHY_STATUS:
+        return frozenset()
+    return frozenset({verified.report.environment})
+
+
+def _asked(call: Call, context: ToolContext) -> Decision:
+    return decide_reread(call.bundle, call.principal, _actions(call), call.target.resource, context)
+
+
+def _only_elevation_missing(call: Call, decision: Decision, context: ToolContext) -> bool:
+    """Whether Cedar would not have denied the call had the agent been elevated just now: what
+    "needs elevation" says in a report. Asked only about a refusal by policy."""
+    if decision.outcome != "deny" or decision.reason != "policy_forbid":
+        return False
+    elevated = replace(context, elevation_granted_at=call.now)
+    return _asked(call, elevated).outcome != "deny"
 
 
 def _refused(reason: str) -> Verdict:
-    return deny(reason), frozenset(), None, False
+    return Verdict(deny(reason))
 
 
 def _post_evidence(call: Call, state: GatewayState, healthy: frozenset[str]) -> Evidence | None:
@@ -529,48 +585,13 @@ def _post_evidence(call: Call, state: GatewayState, healthy: frozenset[str]) -> 
     )
 
 
-def _status(entry: object, env: str | None = None) -> tuple[str, str] | None:
-    """An ``{"env": ..., "status": ...}`` entry as a reading, if well formed (and about ``env``)."""
-    if not isinstance(entry, dict):
-        return None
-    name, status = entry.get("env"), entry.get("status")
-    if not isinstance(name, str) or not isinstance(status, str) or env not in (None, name):
-        return None
-    return name, status
-
-
-def _listing(environments: list[object], known: frozenset[str]) -> tuple[tuple[str, str], ...]:
-    """One reading per inventory environment listed. Listed twice with different statuses, or
-    listed as not existing: a reading that is not healthy (fail closed)."""
-    seen: dict[str, str] = {}
-    for entry in environments:
-        reading = _status(entry, None)
-        if reading is None or reading[0] not in known:
-            continue
-        env, status = reading
-        gone = isinstance(entry, dict) and entry.get("exists") is False
-        status = "absent" if gone else status
-        seen[env] = status if seen.get(env, status) == status else "conflicting"
-    return tuple(sorted(seen.items()))
-
-
-def _health(call: Call, env: str, result: object) -> tuple[tuple[str, str], ...]:
-    """Health readings in a backend result, from the gateway's own view of it: a ``get_health``
-    status only if the backend answered about the environment asked for; a ``list_environments``
-    status for each inventory environment it lists."""
-    if not isinstance(result, dict):
-        return ()
-    if call.tool == HEALTH_TOOL:
-        reading = _status(result, env)
-        return () if reading is None else (reading,)
-    environments = result.get("environments")
-    if call.tool == LIST_TOOL and env == PLATFORM_TARGET and isinstance(environments, list):
-        return _listing(environments, call.bundle.environment_ids)
-    return ()
-
-
 def _record_result(
-    deps: Deps, draft: Draft, decided: AuditLine, reply: BackendReply, error: str | None
+    deps: Deps,
+    draft: Draft,
+    decided: AuditLine,
+    reply: BackendReply,
+    error: str | None,
+    checked: Checked | None,
 ) -> bool:
     """The result line on disk; False when the audit log refused it. ``error`` overrides the
     reply's (a backend call that raised records the exception class)."""
@@ -582,6 +603,7 @@ def _record_result(
                 ok=reply.ok,
                 result_sha256=reply.result_sha256,
                 error=error or reply.error,
+                checker=None if checked is None else checked.line(),
             )
         )
     except AuditError:
@@ -589,56 +611,56 @@ def _record_result(
     return True
 
 
-def _call_end(call: Call, env: str, writes: bool, started: int, reply: BackendReply,
-              recorded: bool) -> CallEnd:  # fmt: skip
-    catalog = call.bundle.catalog
-    passed = reply.result.get("passed") if isinstance(reply.result, dict) else None
-    return CallEnd(
-        tool=call.tool,
-        env=env,
-        started=started,
-        writes=writes,
-        ok=reply.ok and recorded,
-        config_sha256=config_sha256(catalog, call.tool, call.args) or None,
-        checks_passed=passed if isinstance(passed, bool) else None,
-        health=_health(call, env, reply.result),
+def _ask_checker(deps: Deps, begun: Begun, reply: BackendReply) -> Checked | None:
+    """The checker's answer about a call that succeeded, fetched outside the state lock."""
+    if not reply.ok:
+        return None
+    call, config = begun.call, begun.call.args.get(CONFIG_ARG)
+    question = Question(
+        begun.draft.receipt_id,
+        call.tool,
+        begun.env,
+        config if isinstance(config, dict) else None,
+        begun.writes,
+        reply.result,
+        call.bundle.environment_ids,
     )
-
-
-def _record_health(deps: Deps, draft: Draft, call: Call, end: CallEnd) -> None:
-    if end.ok and call.tool == HEALTH_TOOL and len(end.health) == 1:
-        reading_env, status = end.health[0]
-        deps.receipts.record(
-            HealthReceipt(
-                draft.receipt_id, call.principal, call.session_id, reading_env, status,
-                call.now, end.started,
-            )
-        )  # fmt: skip
+    return ask(deps.checker, question)
 
 
 def _finish(
-    deps: Deps, begun: Begun, reply: BackendReply, error: str | None, state: GatewayState
-) -> tuple[GatewayState, tuple[bool, CallEnd]]:
+    deps: Deps,
+    begun: Begun,
+    reply: BackendReply,
+    error: str | None,
+    checked: Checked | None,
+    state: GatewayState,
+) -> tuple[GatewayState, Judged | None]:
     """The result line, stamped with the time the call completed, and the end of the call, as
-    one step under the state lock. (Whether the line is on disk, how the call ended)."""
+    one step under the state lock. Returns what it is evidence of, None if the line is not on
+    disk."""
     call, (draft, _) = begun.call, stamp_in(deps, begun.draft, state)
-    recorded = _record_result(deps, draft, begun.decided, reply, error)
-    end = _call_end(call, begun.env, begun.writes, begun.started, reply, recorded)
-    return finish_call(state, call.principal, call.session_id, end), (recorded, end)
+    recorded = _record_result(deps, draft, begun.decided, reply, error, checked)
+    sent = partial(expected_configs, state, started=begun.started)
+    judged = judge(call.tool, checked, sent, draft.config_sha256)
+    end = call_end(call, begun.env, begun.writes, begun.started, reply, recorded, judged)
+    record_evidence(deps, begun.draft, call, end, judged)
+    state = finish_call(state, call.principal, call.session_id, end)
+    return state, judged if recorded else None
 
 
 def _execute(deps: Deps, begun: Begun) -> Reply:
-    """Step 11: backend, then the result line, then the evidence for P3b/P4.
+    """Step 11: backend, the checker's answer, then the result line, then the evidence for P3b/P4.
 
     A change to an environment is finished whatever happens (a failed or unrecorded change may
     still have changed it), but only a call that succeeded AND has its result line on disk adds
     evidence."""
     draft, call = begun.draft, begun.call
     reply, raised = _call_backend(deps, call)
-    recorded, end = deps.store.update(partial(_finish, deps, begun, reply, raised))
-    _record_health(deps, draft, call, end)
+    checked = _ask_checker(deps, begun, reply)
+    judged = deps.store.update(partial(_finish, deps, begun, reply, raised, checked))
     receipt = {"decision": "allow", "receipt_id": draft.receipt_id, **evaluated_fields(draft)}
-    if not recorded:
+    if judged is None:
         # Residual risk, stated honestly: the backend has already been called and may have
         # changed state, but no result line exists. Say so, and record no evidence: an
         # unrecorded execution never backs a claim (P4) or a checked config (P3b).
@@ -647,4 +669,15 @@ def _execute(deps: Deps, begun: Begun) -> Reply:
         )
     if not reply.ok:
         return Reply(502, {"ok": False, **receipt, "error": reply.error})
-    return Reply(200, {"ok": True, **receipt, "result": reply.result})
+    body = {"ok": True, **receipt, **_delivered(draft, call), "result": reply.result}
+    return Reply(200, {**body, **told(checked, judged)})
+
+
+def _delivered(draft: Draft, call: Call) -> dict[str, object]:
+    """A post's reply says where each part of it went (section 5.2)."""
+    routes = call.bundle.claims.channels if call.bundle.claims is not None else None
+    if draft.delivered_to is None or routes is None:
+        return {}
+    notice = delivery_notice(draft.delivered_to, routes)
+    told = {} if notice is None else {"notice": notice}
+    return {DELIVERED_TO: dict(draft.delivered_to), **told}

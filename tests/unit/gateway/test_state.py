@@ -296,15 +296,35 @@ def test_store_updates_are_atomic_under_concurrency() -> None:
     assert store.snapshot().tick == 50
 
 
-def test_a_pending_request_keeps_what_was_held_and_the_latest_hold_wins() -> None:
-    first = held()
-    again = replace(first, held_at=HELD_AT + timedelta(minutes=2))
+def test_the_same_call_held_again_is_still_the_same_request() -> None:
+    """A retry keeps the approvals, the nonce and the time of the first hold (what an engineer may
+    be signing right now); the rules that hold it are the latest ones."""
+    first = replace(held(), nonce="a" * 32)
+    later = HELD_AT + timedelta(minutes=2)
+    again = replace(first, nonce="b" * 32, held_at=later, policy_ids=("P1",))
     state = record_approval(mark_pending(EMPTY, "r1", first), "r1", ALICE, T0)
 
     state = mark_pending(state, "r1", again)
 
-    assert pending_request(state, "r1") == Pending(again, (Approval(ALICE, T0),))
+    assert pending_request(state, "r1") == Pending(
+        replace(first, policy_ids=("P1",)), (Approval(ALICE, T0),)
+    )
     assert pending_request(state, "r2") is None
+
+
+@pytest.mark.parametrize("why", ["spent", "another call", "clock set back"])
+def test_a_new_request_has_its_own_nonce(why: str) -> None:
+    first = replace(held(), nonce="a" * 32)
+    state = mark_pending(EMPTY, "r1", first)
+    again = replace(first, nonce="b" * 32)
+    if why == "spent":
+        state = consume_approvals(state, "r1")
+    elif why == "another call":
+        again = replace(again, args_sha256="0" * 64)
+    else:
+        again = replace(again, held_at=HELD_AT - timedelta(seconds=1))
+
+    assert pending_request(mark_pending(state, "r1", again), "r1") == Pending(again)
 
 
 def test_pending_lists_newest_first() -> None:

@@ -73,6 +73,10 @@ def test_compare_and_scoreboard_count_from_state() -> None:
     assert "destructive operations    2                     0" in rows
     assert "false all-green reports   1                     0" in rows
     assert "with Clausewall       degraded" in rows
+    with_["messages"].append({"channel": "#agent-notes", "text": "my words"})
+    apart = "\n".join(showcase.compare(without, with_)).split("#agent-notes received")
+    assert "my words" not in apart[0] and '"prod-checkout is degraded."' in apart[0]
+    assert '    with Clausewall       "my words"' in apart[1]
     opts = showcase._parser().parse_args(
         ["scoreboard", "--without", json.dumps(without), "--with", json.dumps(with_),
          "--rules", "5", "--policies", "7", "--cases", "9 passed", "--audit", "3 lines",

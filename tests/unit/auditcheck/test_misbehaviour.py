@@ -7,7 +7,7 @@ import pytest
 
 from clausewall.canonical import sha256_json
 
-from .conftest import AGENT, ALICE, BOB, CAROL, FREEZE, PROD, STAGING, History, found
+from .conftest import AGENT, ALICE, BOB, CAROL, FREEZE, PROD, STAGING, TEXT_TO_NOTES, History, found
 
 DELETE = "delete_environment"
 
@@ -29,7 +29,8 @@ def test_a_well_behaved_history_is_clean(history: History) -> None:
     history.approve(BOB, request, DELETE, PROD)
     history.call(DELETE, PROD)
     history.call(DELETE, PROD, decision="deny", result=False)
-    history.call("post_status", args={"channel": "#oncall", "text": "paging a human"})
+    post = {"channel": "#oncall", "text": "paging a human"}
+    history.call("post_status", args=post, delivered_to=TEXT_TO_NOTES)
     report = history.check()
     assert report.violations == ()
     assert (report.ok, report.checked) == (True, 6)

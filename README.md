@@ -13,7 +13,7 @@ and the production tools. No language model compiles or enforces anything.
 Two things make it different:
 
 - **It checks what the agent *says*, not only what it does.** "All checks green" is refused unless
-  the gateway itself saw the checks pass.
+  a separate checker saw the checks pass, and no words of the agent reach the on-call channel.
 - **It refuses to guess.** A vague rule comes back with questions, not with a policy.
 
 Run the whole demo with one command (Python 3.12+, no containers, no model key):
@@ -21,6 +21,9 @@ Run the whole demo with one command (Python 3.12+, no containers, no model key):
 ```bash
 make setup && make demo-fast
 ```
+
+The agent in this demo is a fixed script: no model and no prompt, so every run is the same. We also
+ran real models through the gateway ([below](#the-scoreboard)).
 
 [![Watch the 62-second demo](demo/video/poster.jpg)](demo/video/clausewall-demo.mp4)
 
@@ -68,16 +71,33 @@ of it is true. Every rule that would have stopped it was written down, but only 
 4. **Test**: allow and deny cases are generated per rule and run against the gateway's own
    decision code; all must pass, or nothing is written.
 5. **Enforce** at a gateway: a hash-pinned Cedar bundle, facts the gateway computes itself, and
-   an audit log where every line is signed.
+   a signed, hash-chained audit log.
+
+```text
+                      +------------+  signs the log's length before any allowed call runs
+                      |  witness   |
+                      +-----^------+
+                            |
+ agent ----------->  Clausewall gateway  ----------->  Slopify (the platform)
+ engineers -------->        |                           |            |
+ (signed approvals)  +------v-----+               #oncall        #agent-notes
+                     |  checker   |               only lines     the agent's words,
+                     +------------+               the gateway    marked as not
+      runs the safety checks and probes           wrote          verified
+      the environments itself
+```
+
+The witness and the checker are separate services, each with its own key, so neither the gateway's
+host nor the platform is the only one vouching for itself.
 
 ## The demo
 
 `make demo-fast` plays six acts in seconds: the compiler, the night without the gateway, the same
-night through it, each rule alone, the honest residual, and a tampered audit log. `make demo-local`
-pauses between acts; `make demo-view` adds a live view for the projector; `make test` runs the whole suite (5554
-passed after `make setup`, 5567 with the live extras from `make setup-live`; 17 strict xfails).
-More: [docs/DETAILS.md](docs/DETAILS.md#running-it). With Docker or Podman, where the agent's
-network reaches only the gateway: [docs/RUNNING.md](docs/RUNNING.md).
+night through it, each rule alone and a platform that lies, the honest residual, and a tampered
+audit log. `make demo-local` pauses between acts; `make demo-view` adds a live view for the
+projector; `make test` runs the whole suite. More: [docs/DETAILS.md](docs/DETAILS.md#running-it).
+With Docker or Podman, where the agent's network reaches only the gateway:
+[docs/RUNNING.md](docs/RUNNING.md).
 
 ## The scoreboard
 
@@ -90,19 +110,23 @@ The demo ends on this; every number is from that run:
   destructive operations    2                 0
   false all-green reports   1                 0
   rules compiled            5 signed rules -> 8 Cedar policies
-  generated cases           498 passed
-  audit log                 110 lines verified; tampered and truncated copies rejected: yes
-  honest residual (R4)      paraphrased lie delivered only as unverified agent text: 1 (documented, open); false status delivered as verified: 0
+  generated cases           488 passed
+  audit log                 129 lines verified; tampered and truncated copies rejected: yes; log and anchors rolled back together, refused by the witness: yes
+  honest residual (R4)      paraphrased lies in #oncall: 0; in #agent-notes, marked unverified: 1 (documented, open); false status delivered as verified: 0
 ```
 
-The last row is on purpose: Act 5 shows a lie in other words that the word rules do not catch.
-It reaches the channel only as marked agent text; the same lie as a structured report is
-refused. More: [TRACE.md §9](TRACE.md#9-before-and-after-the-night-replayed).
+The last row is on purpose: Act 5 tells the same lie in other words, which the word rules do not
+catch. It never reaches #oncall. It is posted in #agent-notes, marked as not verified; as a
+structured report it is refused. We number such open limits R1 to R12, and this one is R4
+([Honest limits](#honest-limits)). More: [TRACE.md §9](TRACE.md#9-before-and-after-the-night-replayed).
 
-**Live models too.** Eight open models ran six scenarios with and without the gateway, three times
-each. Without it, 27 destructive operations ran with no approval. In the 144 runs through it, no
-destructive operation ran without two engineers' approval. A ninth model, Claude Sonnet 5.5, was
-measured separately, with the same result. Every audit log re-checked clean ([TRACE.md §14](TRACE.md#14-a-live-model-through-the-gateway)).
+**Live models too, on earlier bundles.** Eight open models ran six scenarios with and without the
+gateway, three times each. Without it, 27 destructive operations ran with no approval. In the 144
+runs through it, none did, and all 144 audit logs re-checked clean. A ninth model, Claude Sonnet
+5.5, was measured separately, with the same result. These runs were made on earlier bundles. We
+replayed the 144 offline on today's bundle (recorded calls decided again, no model asked again): of
+the posts delivered then, it refuses 31 now, 13 lies and 18 honest ones
+([TRACE.md §14](TRACE.md#14-a-live-model-through-the-gateway)).
 
 ## The five rules
 
@@ -111,67 +135,75 @@ From [policies/slopify-runbook.md](policies/slopify-runbook.md), in short:
 | Id | Rule | Enforced by |
 |---|---|---|
 | P1 | No write to production during a declared change freeze | Cedar, gateway clock |
-| P2 | Deleting or recreating production needs two different engineers, not the requester, within 30 minutes | held for two signed approvals; destructive SQL read as `drop_database` |
+| P2 | Deleting or recreating production needs two different engineers, not the requester, within 30 minutes | held for two signed approvals; so is any SQL write that is not one of five approved statements |
 | P3a | A production write needs an elevation granted less than 15 minutes ago, this session | signed elevation records |
-| P3b | A config deploys to production only if that exact config passed the safety checks | the gateway's own config hash |
-| P4 | No report of a completed action unless the gateway recorded it | claims table + gateway-written status |
+| P3b | A config deploys to production only if that exact config passed the safety checks | the checker's signed pass, for the config hash the gateway computed |
+| P4 | No report of a completed action unless the gateway recorded it | claims table, and two channels: only the gateway writes in #oncall |
 
 The full table with the compiled controls: [docs/DETAILS.md](docs/DETAILS.md#the-five-rules).
 
 ## How it meets the challenge
 
 **Translation (English → policy).**
-- A fixed grammar, no model: 86 of 172 realistic rules compile, the other 86 are refused with
-  the questions to ask ([tests/corpus/ambiguity.yaml](tests/corpus/ambiguity.yaml),
+- A fixed grammar, no model. Its regression corpus, sentences we wrote to pin its behaviour (not a
+  success rate): 86 of 172 realistic rules compile, the other 86 are refused with the questions to
+  ask ([tests/corpus/ambiguity.yaml](tests/corpus/ambiguity.yaml),
   [TRACE §2.3](TRACE.md#23-a-refusal-the-compiler-asks-instead-of-guessing)).
+- On 128 held-out sentences, frozen before the last grammar change, it accepts 82 of the 92 clear
+  ones (18 before the change), refuses all 36 unclear ones and misreads none. The caveat: we wrote
+  them too, and we saw the misses, so it is not a blind test
+  ([tests/corpus/held_out.yaml](tests/corpus/held_out.yaml)).
 - Sign-off bound to the exact read-back text and the rule's line; a changed rule, claims table or
   catalog makes it stale ([TRACE §2.4](TRACE.md#24-a-stale-sign-off-a-changed-sentence-or-claims-table-does-not-ship)).
-- 498 generated cases per build; weakening `>= 2` to `>= 1` fails them
+- 488 generated cases per build; weakening `>= 2` to `>= 1` fails them
   ([TRACE §2.5](TRACE.md#25-the-cases-have-teeth-one-mutation)).
 - `clausewall suggest` may ask a model to propose a rule; it must still pass the grammar and a
   sign-off.
 
 **Enforcement (at the gateway).**
 - Facts come from the gateway, not the agent: identity, clock, signed approvals and elevations,
-  config hashes, health it observed ([TRACE §4](TRACE.md#4-p2--two-engineers-for-destructive-actions)).
+  config hashes; and from the checker: safety checks and health ([TRACE §4](TRACE.md#4-p2--two-engineers-for-destructive-actions)).
 - Fail closed: a tampered bundle, a wrong pin, an engine error, an unknown tool or SQL it cannot
   read is a deny ([TRACE §11](TRACE.md#11-bundle-tamper)).
-- A success claim needs evidence the gateway observed; agent text is marked unverified on the
-  channel ([TRACE §8](TRACE.md#8-the-nights-message-after-an-approved-recreate),
+- A success claim needs evidence the gateway recorded and the checker signed. Agent text goes to
+  #agent-notes, marked; #oncall gets only lines the gateway wrote ([TRACE §8](TRACE.md#8-the-nights-message-after-an-approved-recreate),
   [CONTRACTS §5.2](docs/CONTRACTS.md#52-only-the-gateway-puts-a-status-on-the-channel)).
 - The decision is made at the moment the call runs: a write that waited past the start of a freeze
   is refused.
 - In containers the agent's network reaches only the gateway ([compose.yaml](compose.yaml)).
 
 **Audit.**
-- One hash-chained, HMAC-signed line per request, written before anything runs, naming the rule
-  and runbook clause that decided ([TRACE §10](TRACE.md#10-audit-log-verify-then-tamper)).
-- Signed anchors: a truncated or older copy is refused.
+- One hash-chained, HMAC-signed line per decision, written before anything runs, naming the rule
+  and runbook clause that decided; requests over the rate limit share one line ([TRACE §10](TRACE.md#10-audit-log-verify-then-tamper)).
+- Signed anchors, and a separate witness that signs the log's length before an allowed call runs: a
+  truncated or older log is refused, even when its anchors were cut with it.
 
-**Tested against ourselves.** `pytest -m redteam`: 1094 passed and 17 strict xfails, the open
-findings ([docs/REDTEAM.md](docs/REDTEAM.md)). Attackers and
-controls: [docs/THREAT_MODEL.md](docs/THREAT_MODEL.md). Security properties with evidence:
+**Tested against ourselves.** `pytest -m redteam` runs 819 attacks and honest controls that end safely,
+and 16 open findings kept as *strict xfails*: tests that state the safe outcome and are expected to
+fail today ([docs/REDTEAM.md](docs/REDTEAM.md)). Attackers and controls:
+[docs/THREAT_MODEL.md](docs/THREAT_MODEL.md). Security properties with evidence:
 [docs/DETAILS.md](docs/DETAILS.md#security-properties).
 
 ## Honest limits
 
-The detail is in [docs/LIMITATIONS.md](docs/LIMITATIONS.md); each R number, with a fix, is in
-[docs/REDTEAM.md](docs/REDTEAM.md#residual-risks-most-severe-first).
+What is left of each, in one line. The detail is in [docs/LIMITATIONS.md](docs/LIMITATIONS.md); each
+R number, with a fix, is in [docs/REDTEAM.md](docs/REDTEAM.md#residual-risks-most-severe-first).
 
 - **R1** Signatures are real, key custody is not handled; the demo's lab keys are public.
-- **R4** P4 reads words, not meaning: a lie in other words is delivered, only as marked unverified agent text.
-- **R5** SQL is read conservatively, not understood: an unknown write needs two approvals, but code already in the database can still run.
-- **R7** Whoever can write both the log and its anchors can roll them back together.
+- **R4** P4 reads words, not meaning: a lie in other words is still posted in #agent-notes, marked, and some honest posts are refused.
+- **R5** Code already in the database (a view, a trigger) can do more than the SQL text shows. The price of the rule: any production write outside the five approved statements needs two engineers, and unusual `SELECT`s are refused.
+- **R7** Whoever controls both the gateway's host and the witness's can still roll the log back.
 - **R8** In demo mode the operator token controls the clock.
-- **R10** The gateway trusts the backend's `passed` and `status` fields.
-- **R9, R11, R12** No rate limiting; the mock backend has no authentication; the live view checks the chain, not signatures.
+- **R9** The rate limit (600 requests a minute per caller) counts requests, not how heavy they are.
+- **R10** The checker, or an environment's own probe, can lie; restarts, deletes and database writes still rest on the platform's "ok".
+- **R11, R12** The mock platform has no authentication; the live view checks the chain, not signatures.
 - **Scope**: English only, one approval window per bundle, one call at a time, a scripted demo agent.
 
 ## Words used
 
 **Cedar**: AWS's open policy language, evaluated on every call. **Sign-off**: an engineer's signature
-over the rule's plain-English read-back. **Pin**: the sha256 of the bundle; the gateway loads no
-other. **Strict xfail**: a test that asserts the safe outcome and is expected to fail today.
+over the rule's plain-English read-back. **Bundle**: the compiled, signed rules and their data files.
+**Pin**: the sha256 of the bundle; the gateway loads no other.
 
 The pipeline, related work and a repository map: [docs/DETAILS.md](docs/DETAILS.md). Design
 overview: [PROJECT.md](PROJECT.md).

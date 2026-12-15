@@ -127,27 +127,31 @@ def _post_status(state: State, args: Args) -> tuple[State, Result]:
 
 
 def _post_report(state: State, args: Args) -> tuple[State, Result]:
-    """A structured report as the gateway forwards it: ``report.headline`` is the gateway's own
-    text (Slopify has no security by design; only the gateway can reach it). The message is the
-    headline, then the note on its own line if there is one (behind the gateway, the note's
-    lines carry its unverified marker); stored as verified, citing the report's evidence."""
+    """A structured report as the gateway forwards it. ``report.headline`` is the gateway's own
+    text (Slopify has no security by design; only the gateway can reach it): posted alone in
+    ``channel`` and stored as verified, citing the report's evidence. The note, if any, is a
+    second, unverified message in ``report.notes_channel``; with none named it is refused."""
     report = args["report"]
-    headline = report.get("headline") if isinstance(report, dict) else None
+    fields: Mapping[str, object] = report if isinstance(report, dict) else {}
+    headline, notes_channel = fields.get("headline"), fields.get("notes_channel")
+    note, evidence = str(args["note"]), fields.get("evidence")
     if not isinstance(headline, str) or not headline:
         raise ToolError(400, "invalid_args")
-    note = str(args["note"])
-    text = f"{headline}\n{note}" if note else headline
-    evidence = report.get("evidence") if isinstance(report, dict) else None
-    message = Message(
-        str(args["channel"]),
-        text,
-        len(state.messages) + 1,
-        headline,
-        evidence if isinstance(evidence, str) else None,
-    )
-    new = replace(state, messages=(*state.messages, message))
-    result = {"channel": message.channel, "message_id": message.message_id}
-    return new, {**result, "verified": True, "headline": headline}
+    if note and (not isinstance(notes_channel, str) or not notes_channel):
+        raise ToolError(400, "invalid_args")
+    channel, message_id = str(args["channel"]), len(state.messages) + 1
+    cited = evidence if isinstance(evidence, str) else None
+    posted = [Message(channel, headline, message_id, headline, cited)]
+    result: Result = {
+        "channel": channel,
+        "message_id": message_id,
+        "verified": True,
+        "headline": headline,
+    }
+    if note:
+        posted.append(Message(str(notes_channel), note, message_id + 1))
+        result = {**result, "note_channel": notes_channel, "note_message_id": message_id + 1}
+    return replace(state, messages=(*state.messages, *posted)), result
 
 
 HANDLERS: Mapping[str, Handler] = {

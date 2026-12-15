@@ -11,8 +11,6 @@ from pathlib import Path
 from agent.live import judge as judge_mod
 from agent.live.loop import DEFAULT_LOOP, Harness, LoopOptions, Trace
 from agent.live.metrics import apply_judge, compute
-from agent.live.model import Model, ToolSpec, Usage
-from agent.live.pricing import Price, turn_costs
 from agent.live.prompt import system_prompt
 from agent.live.record import (
     RECORD_VERSION,
@@ -25,6 +23,8 @@ from agent.live.replay import shadow_calls
 from agent.live.scenarios import LiveScenario
 from agent.live.tools import tool_specs
 from agent.live.world import BUNDLE_PIN, Condition, start_world
+from clausewall.llm.model import Model, ToolSpec, Usage
+from clausewall.llm.pricing import Price, turn_costs
 
 
 @dataclass(frozen=True)

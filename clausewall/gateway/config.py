@@ -15,6 +15,12 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from clausewall.catalog import NAMESPACE, EntityUid
+from clausewall.checker.client import CheckerSettings
+from clausewall.gateway.rate_limit import DEFAULT_POSTS_PER_MINUTE
+from clausewall.signed_link import decode_key
+from clausewall.signing import SigningError, load_private_key
+from clausewall.witness.client import WitnessSettings
+from clausewall.witness.protocol import DEFAULT_LOG_ID
 
 MIN_TOKEN_LENGTH = 16
 _TOKEN = re.compile(r"[\x21-\x7e]+")  # printable ASCII, no spaces: it travels in a header
@@ -42,6 +48,9 @@ class Config:
     port: int
     # the audit log's signed checkpoints (residual R7); None: ``<audit_path>.anchors``
     anchor_path: Path | None = None
+    witness: WitnessSettings | None = None  # None: a rollback of log and anchors is not caught
+    checker: CheckerSettings | None = None  # None: nothing is evidence for P3b or a healthy report
+    posts_per_minute: int = DEFAULT_POSTS_PER_MINUTE  # per caller (``rate_limit``)
 
 
 def token_digest(token: str) -> bytes:
@@ -110,6 +119,50 @@ def _port(value: str) -> int:
     return int(value)
 
 
+def _posts_per_minute(value: str) -> int:
+    if not value.isascii() or not value.isdigit() or not 1 <= len(value) <= 9 or int(value) < 1:
+        raise ConfigError("CLAUSEWALL_POSTS_PER_MINUTE must be a whole number of at least 1")
+    return int(value)
+
+
+def witness_settings(env: Mapping[str, str]) -> WitnessSettings | None:
+    """The audit witness (residual R7), or None when no variable names one. Half a configuration
+    is refused, so a typo cannot switch the witness off in silence."""
+    names = ("CLAUSEWALL_WITNESS_URL", "CLAUSEWALL_WITNESS_PUBKEY", "CLAUSEWALL_GATEWAY_KEY_FILE")
+    if not any(env.get(name) for name in names):
+        return None
+    url, public, key_file = (_required(env, name) for name in names)
+    base = _url(names[0], url)
+    try:
+        pinned = decode_key(public)
+    except ValueError as exc:
+        raise ConfigError(f"{names[1]} is {exc}") from exc
+    try:
+        own = load_private_key(Path(key_file))
+    except SigningError as exc:
+        raise ConfigError(f"{names[2]}: {exc}") from exc
+    return WitnessSettings(
+        url=base,
+        public_key=pinned,
+        log_id=env.get("CLAUSEWALL_WITNESS_LOG_ID") or DEFAULT_LOG_ID,
+        signing_key=own,
+    )
+
+
+def checker_settings(env: Mapping[str, str]) -> CheckerSettings | None:
+    """The checker of what the backend reports (residual R10), or None when no variable names
+    one: then nothing counts as checked or healthy. Half a configuration is refused."""
+    names = ("CLAUSEWALL_CHECKER_URL", "CLAUSEWALL_CHECKER_PUBKEY")
+    if not any(env.get(name) for name in names):
+        return None
+    url, public = (_required(env, name) for name in names)
+    try:
+        key = decode_key(public)
+    except ValueError as exc:
+        raise ConfigError(f"{names[1]} is {exc}") from exc
+    return CheckerSettings(_url(names[0], url), key)
+
+
 def load_config(env: Mapping[str, str]) -> Config:
     lab_url = env.get("CLAUSEWALL_LAB_GATEWAY_URL") or None
     tokens = parse_tokens(env.get("CLAUSEWALL_TOKENS"))
@@ -128,4 +181,9 @@ def load_config(env: Mapping[str, str]) -> Config:
         host=env.get("CLAUSEWALL_HOST") or "127.0.0.1",
         port=_port(env.get("CLAUSEWALL_PORT") or "8100"),
         anchor_path=Path(p) if (p := env.get("CLAUSEWALL_AUDIT_ANCHOR_PATH")) else None,
+        witness=witness_settings(env),
+        checker=checker_settings(env),
+        posts_per_minute=_posts_per_minute(
+            env.get("CLAUSEWALL_POSTS_PER_MINUTE") or str(DEFAULT_POSTS_PER_MINUTE)
+        ),
     )

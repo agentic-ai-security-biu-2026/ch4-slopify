@@ -10,6 +10,7 @@ import re
 from clausewall.compiler.clause_text import (
     AGENT,
     ANY_ITEM,
+    FORBIDS,
     HEAD,
     ITEM,
     NESTED_ITEM,
@@ -18,6 +19,7 @@ from clausewall.compiler.clause_text import (
     RULE_WORDS,
     STRAY_HEAD,
     SUB_ITEM,
+    WAIVES,
     Clause,
     LineRefusal,
     ids,
@@ -69,6 +71,8 @@ class Splitter:
         self.comment_region = 0  # line of an open "<!-- clausewall:rules -->" (0: none)
         self.problems: list[tuple[int, str]] = []
         self.ignored: list[tuple[int, str]] = []  # paragraphs of prose, by their first line
+        self.documentation: list[tuple[int, str]] = []  # paragraphs outside the rules section
+        self.doc_line = 0  # the line of the last documentation text
         self.prose_line = 0  # the line of the last ignored prose (a paragraph goes on after it)
         self.clauses: list[Clause] = []
         self.ids: set[str] = set()  # clause ids given so far (prose naming one is refused)
@@ -131,7 +135,9 @@ class Splitter:
             if not (self.fence.base and raw.strip() and indent < self.fence.base):
                 if fence_closes(self.fence, raw):
                     self.fence = None
-                return  # a line inside a fence is code, never a rule
+                elif (self.in_region or not self.regions) and RULE_SHAPED.search(raw):
+                    self.ignored.append((number, " ".join(raw.split())))
+                return  # a line inside a fence is code, never a rule; the author is told
             self.fence = None  # the list item holding the fence ended, and the fence with it
         if self.comment:
             self.in_comment(number, raw)
@@ -379,6 +385,47 @@ class Splitter:
                 f"the rules section, so it would be ignored. Make it a bullet {_WHERE_RULES_GO}, "
                 "or reword it so it states no rule",
             )
+            return
+        goes_on = self.doc_line == number - 1 and not (ANY_ITEM.match(raw) or is_heading(raw))
+        text = " ".join(raw.split())
+        if goes_on and self.documentation:
+            first, said = self.documentation.pop()
+            self.documentation.append((first, f"{said} {text}"))
+        else:
+            self.documentation.append((number, text))
+        self.doc_line = number
+
+    def unenforced(self) -> None:
+        """Text in no rule, once every clause id is known: text that names a rule and sets it
+        aside ("P2 is waived for ...") is refused; text that names one, sets rules aside or
+        forbids something is added to ``ignored``, wherever it stands. The introduction of a
+        runbook that marks no section is reported only if it says one of these."""
+        start = self.clauses[0].line if self.clauses and not self.regions else 0
+        kept = []
+        for number, text in sorted([*self.ignored, *self.documentation]):
+            named = next((i for i in sorted(self.ids) if self.names(i, text)), None)
+            waives = WAIVES.search(text)
+            if named is not None and waives is not None:
+                self.fail(
+                    number,
+                    f"this text names rule '{named}' and says '{waives.group()}', but it is in no "
+                    f"rule, so '{named}' would still hold as written. Change the rule's own "
+                    "bullet, or remove this text",
+                )
+                continue
+            forbids = FORBIDS.search(text) and (
+                AGENT.search(text) or names_rule_subject(text, set())
+            )
+            documentation = (number, text) in self.documentation
+            if named or waives or forbids or not (documentation or number < start):
+                kept.append((number, text))
+        self.ignored = kept
+
+    @staticmethod
+    def names(clause_id: str, text: str) -> bool:
+        """A one-letter id ("A") is no name in prose: it is most often the article."""
+        pattern = rf"(?<![\w-]){re.escape(clause_id)}(?![\w-])"
+        return len(clause_id) > 1 and re.search(pattern, text) is not None
 
     def comment_checks(self, number: int, raw: str, after_comment: str) -> None:
         if after_comment:
@@ -501,3 +548,4 @@ class Splitter:
             if clause.id in seen or clause.id in RESERVED_IDS:
                 self.fail(clause.line, f"duplicate or reserved id {clause.id!r}")
             seen.add(clause.id)
+        self.unenforced()

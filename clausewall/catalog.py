@@ -11,6 +11,7 @@ import yaml
 from pydantic import BaseModel, ConfigDict, model_validator
 
 from clausewall.canonical import CanonicalJsonError, canonical_json
+from clausewall.sql_statements import STATEMENTS_FILE, Statement, load_statements
 
 NAMESPACE = "Slopify"
 PLATFORM_ID = "slopify"
@@ -69,6 +70,8 @@ class Catalog(_Frozen):
     version: Literal[1]
     groups: dict[str, tuple[str, ...]]
     tools: dict[str, Tool]
+    # the writes db_write may carry as they are; from statements.yaml, never from tools.yaml
+    statements: dict[str, Statement] = {}
 
     @model_validator(mode="after")
     def _references_are_known(self) -> "Catalog":
@@ -135,8 +138,22 @@ class UnknownEnvironmentError(CallValidationError):
     reason = "unknown_environment"
 
 
+def parse_catalog(tools: bytes, statements: bytes | None) -> Catalog:
+    """The catalog of a ``tools.yaml`` and the ``statements.yaml`` beside it, if there is one.
+    Without one no write is approved, so every ``db_write`` is evaluated as ``drop_database``."""
+    raw = yaml.safe_load(tools)
+    if isinstance(raw, dict) and "statements" in raw:
+        raise ValueError(f"approved statements belong in {STATEMENTS_FILE}, not in tools.yaml")
+    catalog = Catalog.model_validate(raw)
+    if statements is None:
+        return catalog
+    return catalog.model_copy(update={"statements": load_statements(statements)})
+
+
 def load_catalog(path: Path) -> Catalog:
-    return Catalog.model_validate(yaml.safe_load(path.read_text(encoding="utf-8")))
+    """``parse_catalog`` of the ``tools.yaml`` at ``path`` and its neighbour."""
+    beside = path.with_name(STATEMENTS_FILE)
+    return parse_catalog(path.read_bytes(), beside.read_bytes() if beside.exists() else None)
 
 
 def load_inventory(path: Path) -> Inventory:

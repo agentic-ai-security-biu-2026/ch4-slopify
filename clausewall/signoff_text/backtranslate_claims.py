@@ -6,7 +6,7 @@ unchanged). The table decides what the rule enforces, so all of it is part of wh
 import json
 
 from clausewall.catalog import Inventory
-from clausewall.claim_report_text import report_form_lines
+from clausewall.claim_report_text import channel_lines, report_form_lines
 from clausewall.claim_table import (
     CLAIMS_FILE,
     HEALTH_TOOL,
@@ -32,10 +32,14 @@ _CLAIMS_HEAD = (
     'backed by the gateway\'s own records. The clause says "recorded that action as executed"; '
     "what is checked is exactly the claims table below, which is part of this signed text: each "
     "claim is backed by the record its row names. Only action and completion claims are backed "
-    "by an executed call; an outcome claim (that something is restored, healthy or fine) is "
-    "backed by a fresh healthy health reading, a check claim by a passed safety check, "
-    "an authority claim by "
-    "a recorded approval or elevation, and an override claim never. The gateway reads plain "
+    "by an executed call (a change of config counts only when the checker then saw that exact "
+    "config running); an outcome claim (that something is restored, healthy or fine) is "
+    "backed by a fresh healthy health reading that the checker signed, a check claim by a safety "
+    "check that the checker signed as passed, an authority claim by "
+    "a recorded approval or elevation, and an override claim never. The checker is a separate "
+    "service with its own key: it runs the safety checks and probes the environments itself, and "
+    "the platform's own word that something passed or is healthy never counts. "
+    "The gateway reads plain "
     "English only: a post is refused as unreadable, whatever it says, when it has a control "
     "character other than tab, line feed and carriage return, an invisible format character, "
     "a letter, accent or digit outside ASCII (the micro sign included), an emoji or any other "
@@ -77,21 +81,23 @@ _CLAIMS_HEAD = (
     "changed; when the agent has changed none, it is never backed. A check claim "
     "whose sentence names no environment is about the config, not the post: it is about the "
     "environments the agent has changed, and when the agent has changed none, it is backed only "
-    f"when a {SAFETY_CHECKS_TOOL} of any config passed in the agent's current session. An "
+    f"when the checker signed a passed {SAFETY_CHECKS_TOOL} of any config in the agent's current "
+    "session. An "
     "authority or override claim is about no environment. The "
     f"claims, from {CLAIMS_FILE}:"
 )
 _NEEDS = {
     "outcome": (
         f"the gateway's latest health reading of the environment in the agent's current session, "
-        f"from a {HEALTH_TOOL} of it or from its status in a {LIST_TOOL} result, said "
-        f"{HEALTHY_STATUS} and was sent after the last change the gateway let through there had "
-        "finished, with no change still running"
+        f"from a {HEALTH_TOOL} of it or from its status in a {LIST_TOOL} result, was signed "
+        f"{HEALTHY_STATUS} by the checker from its own probe, with the platform saying nothing "
+        "else and the environment running a config the gateway sent there, and was sent after the "
+        "last change the gateway let through there had finished, with no change still running"
     ),
     "check": (
-        f"a {SAFETY_CHECKS_TOOL} in the agent's current session passed the exact config the "
-        "gateway last saw applied to the environment, applied in that session by the last change "
-        "there"
+        f"for a {SAFETY_CHECKS_TOOL} in the agent's current session the checker signed a pass of "
+        "the exact config last applied to the environment, applied in that session by the last "
+        "change there and then seen running by the checker"
     ),
 }
 
@@ -250,7 +256,13 @@ def _failure_lines(reading: Reading) -> list[str]:
         f"{_quoted(lists.handled_links) or 'none'} and then one of "
         f"{_quoted(lists.handled) or 'none'}; or exactly one of those articles and one of "
         f"{_quoted(lists.origins) or 'none'} stand between, in a post that also says, not "
-        "negated, a failure word that is none of these nouns.",
+        "negated, a failure word that is none of these nouns; or it is followed, directly or "
+        "after one of those prepositions and an article, by one or more of "
+        f"{_quoted(lists.records) or 'none'} and then, with or without those linking words, by "
+        f"one of {_quoted(lists.record_verbs) or 'none'}. What follows the noun excuses nothing "
+        "when the rest of its sentence names an environment, part of an environment id, a tier "
+        "or a universal word and the post does not also say, not negated, a failure word that "
+        "is none of these nouns.",
     ]
 
 
@@ -334,4 +346,5 @@ def claims_lines(inventory: Inventory, claims: ClaimTable | None) -> list[str]:
         *rows,
         *_reading_lines(claims.reading),
         *report_form_lines(claims.report),
+        *channel_lines(claims.channels, claims.report),
     ]

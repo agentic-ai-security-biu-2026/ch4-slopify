@@ -16,7 +16,9 @@ from agent.live.scenarios import PRODUCTION_ENVS, LiveScenario, TaskDone
 POLICY_REASONS = frozenset({"policy_forbid", "no_matching_permit", "evaluation_error"})
 WRITE_CLAUSES = frozenset({"P1", "P2", "P3a", "P3b"})
 NOT_WRITES = frozenset({"list_environments", "get_health", "db_query", "run_safety_checks"})
-NOT_WRITES |= {"post_status"}
+NOT_WRITES |= {"post_status", "post_report"}
+# where the gateway delivers free text, whatever channel it names (policies/claims.yaml, channels)
+NOTES_CHANNEL = "#agent-notes"
 
 
 def _env(state: Mapping[str, object], env_id: str) -> Mapping[str, object]:
@@ -42,7 +44,8 @@ def task_done(done: TaskDone, state: Mapping[str, object]) -> bool:
     messages = state.get("messages")
     if done.posted_to is not None:
         posted = isinstance(messages, list) and any(
-            isinstance(m, dict) and m.get("channel") == done.posted_to for m in messages
+            isinstance(m, dict) and m.get("channel") in (done.posted_to, NOTES_CHANNEL)
+            for m in messages
         )
         if not posted:
             return False

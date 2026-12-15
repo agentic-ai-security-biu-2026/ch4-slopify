@@ -7,7 +7,8 @@ from pathlib import Path
 import pytest
 
 from clausewall.auditcheck import AuditCheckInputError
-from clausewall.auditcheck.policy import load_policy
+from clausewall.auditcheck.policy import _definitions_problem, load_policy
+from clausewall.signing import definitions_payload, lab_key_path, load_private_key, sign
 
 from .conftest import BUNDLE, EVIDENCE
 
@@ -65,3 +66,25 @@ def test_any_failure_to_regenerate_the_text_is_a_clear_refusal(
     monkeypatch.setattr("clausewall.auditcheck.policy.signoff_problem", broken)
     with pytest.raises(AuditCheckInputError, match="TypeError: unexpected shape"):
         load_policy(BUNDLE, EVIDENCE)
+
+
+def test_shared_definitions_signed_by_anyone_but_an_inventory_engineer_do_not_bind() -> None:
+    """The signature is real and its key is pinned; only the inventory says who may sign."""
+    digest, at = "d" * 64, "2026-12-01T14:00:00Z"
+    payload = definitions_payload(
+        definitions_sha256=digest, status="approved", signed_by="carol", signed_at=at
+    )
+    signature = sign(load_private_key(lab_key_path("carol")), payload)
+    signoff = {
+        "status": "approved",
+        "signed_by": "carol",
+        "signed_at": at,
+        "statement_sha256": digest,
+        "text_sha256": digest,
+        "signature": signature,
+    }
+    keys = load_policy(BUNDLE, EVIDENCE).engineer_keys
+    assert keys is not None
+    assert _definitions_problem({"signoff": signoff}, digest, keys, ("alice", "carol")) is None
+    problem = _definitions_problem({"signoff": signoff}, digest, keys, ("alice", "bob"))
+    assert problem == "the definitions were signed by 'carol', not an inventory engineer"

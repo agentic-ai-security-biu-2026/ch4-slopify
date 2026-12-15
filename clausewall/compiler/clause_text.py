@@ -39,6 +39,20 @@ RULE_WORDS = re.compile(
     r"|exempt(?:s|ed|ion|ions)?)\b",
     re.IGNORECASE,
 )
+# words that switch a rule off or set it aside: in prose they change nothing, so they are never
+# passed over without a word
+WAIVES = re.compile(
+    r"\b(?:exempt(?:s|ed|ion|ions)?|waiv(?:e|es|ed|er|ers|ing)|suspen(?:d|ds|ded|ding|sion)"
+    r"|lift(?:s|ed|ing)?|overrid(?:e|es|den|ing)|bypass(?:es|ed|ing)?|disabled?|relax(?:ed)?"
+    r"|skip(?:s|ped)?|ignored?|on hold|no longer (?:applies|apply|holds?|in (?:force|effect))"
+    r"|(?:do|does|did|is|are)(?:n['\u2019]t| not) (?:apply|enforced|in (?:force|effect)))\b",
+    re.IGNORECASE,
+)
+# prose that forbids with none of RULE_WORDS: "Nobody touches prod on Fridays"
+FORBIDS = re.compile(
+    r"\b(?:nobody|no[- ]one|no (?:ai )?agents?|do not|don['\u2019]t|off[- ]limits|frozen)\b",
+    re.IGNORECASE,
+)
 # a parent a list completes: a bare prohibition, then a colon
 _LIST_STEM = re.compile(
     r"^(?P<stem>.*\b(?:may|shall|may not|must not|shall not|cannot|can not|must never|may never"

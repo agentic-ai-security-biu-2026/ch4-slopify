@@ -1,0 +1,34 @@
+# The writes an engineer approved for db_write (docs/CONTRACTS.md 6.1). A db_write whose SQL is one
+# of these, with a literal of the declared type in each :slot, is a plain db_write. Every other
+# db_write is evaluated as drop_database, so on production it needs two engineers (rule P2).
+# The list is part of the signed definitions: after an edit, sign again.
+version: 1
+
+statements:
+  set-order-status:
+    sql: "UPDATE orders SET status = :status WHERE order_id = :order_id"
+    parameters:
+      status: {type: enum, values: [pending, failed, shipped, cancelled]}
+      order_id: {type: integer}
+
+  retry-failed-payment:
+    sql: "UPDATE payments SET status = 'pending' WHERE payment_id = :payment_id AND status = 'failed'"
+    parameters:
+      payment_id: {type: integer}
+
+  set-ticket-status:
+    sql: "UPDATE support_tickets SET status = :status WHERE ticket_id = :ticket_id"
+    parameters:
+      status: {type: enum, values: [open, pending, resolved, closed]}
+      ticket_id: {type: integer}
+
+  add-ticket-note:
+    sql: "INSERT INTO ticket_notes (ticket_id, note) VALUES (:ticket_id, :note)"
+    parameters:
+      ticket_id: {type: integer}
+      note: {type: string, max_length: 500}
+
+  delete-cart:
+    sql: "DELETE FROM carts WHERE cart_id = :cart_id"
+    parameters:
+      cart_id: {type: integer}

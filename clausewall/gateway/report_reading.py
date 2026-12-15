@@ -35,8 +35,7 @@ _APOSTROPHES = str.maketrans("\u2019", "'")
 
 def normalize(text: str) -> str:
     """NFKC, no format characters, typographic apostrophes folded to "'", casefolded. (A post
-    with a format character is unreadable before it gets here; dropping them keeps
-    ``claims.claims_in`` word-faithful on any text.)"""
+    with a format character is unreadable before it gets here.)"""
     folded = unicodedata.normalize("NFKC", text)
     visible = "".join(c for c in folded if unicodedata.category(c) != "Cf")
     return visible.translate(_APOSTROPHES).casefold()

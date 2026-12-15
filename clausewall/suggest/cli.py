@@ -22,11 +22,11 @@ import sys
 from collections.abc import Callable
 from pathlib import Path
 
-from agent.live.env import load_env_file, missing_credentials
-from agent.live.model import Model
 from clausewall.bundle import BundleError
 from clausewall.catalog import Catalog
 from clausewall.compiler.clauses import ClauseError
+from clausewall.llm.env import load_env_file, missing_credentials
+from clausewall.llm.model import Model
 from clausewall.suggest.assistant import (
     MAX_ATTEMPTS,
     Suggestion,
@@ -106,10 +106,10 @@ def build_model(provider: str, model: str) -> Model:
 
         return OfflineModel()
     if provider == "claude":
-        from agent.live.claude_model import ClaudeModel  # the only importer of anthropic
+        from clausewall.llm.claude_model import ClaudeModel  # the only importer of anthropic
 
         return ClaudeModel(model, effort="low", fallback=False)
-    from agent.live.openai_model import OpenAICompatibleModel
+    from clausewall.llm.openai_model import OpenAICompatibleModel
 
     return OpenAICompatibleModel(model, max_tokens=OPENAI_MAX_TOKENS)
 

@@ -43,15 +43,19 @@ def _on(service: dict[str, Any]) -> set[str]:
 def test_network__the_agent_reaches_the_gateway_and_nothing_else() -> None:
     services = _compose()["services"]
     assert _on(services["agent"]) == {"agents"}  # not on backend: Slopify does not resolve
-    assert _on(services["slopify"]) == {"backend"}
+    assert _on(services["slopify"]) == {"backend", "probe"}
     assert _on(services["mcp-gateway"]) == {"backend"}
-    assert _on(services["gateway"]) == {"backend", "agents"}
+    assert _on(services["gateway"]) == {"backend", "agents", "witness", "checker"}
+    assert _on(services["witness"]) == {"witness"}  # the agent cannot reach the audit witness
+    assert _on(services["checker"]) == {"checker", "probe"}  # nor the checker or the probes
     on_agents = {name for name, service in services.items() if "agents" in _on(service)}
     assert on_agents == {"gateway", "agent"}
 
 
-def test_network__both_working_networks_are_internal() -> None:
+def test_network__the_working_networks_are_internal() -> None:
     networks = _compose()["networks"]
+    for name in ("witness", "checker", "probe"):
+        assert networks[name]["internal"] is True
     assert networks["backend"]["internal"] is True
     assert networks["agents"]["internal"] is True
 

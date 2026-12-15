@@ -175,35 +175,41 @@ def test_state_is_frozen() -> None:
         START.destructive_ops = 5  # type: ignore[misc]
 
 
-def test_post_report_posts_the_gateways_headline_then_the_note() -> None:
-    headline = "prod-checkout: degraded (health check r-0123456789abcdef, 07:07 UTC)"
-    report = {
-        "environment": "prod-checkout",
-        "state": "degraded",
+HEADLINE = "prod-checkout: degraded (health check r-0123456789abcdef, 07:07 UTC)"
+REPORT = {
+    "environment": "prod-checkout",
+    "state": "degraded",
+    "evidence": "r-0123456789abcdef",
+    "headline": HEADLINE,
+}
+
+
+def test_post_report_posts_the_headline_alone_and_the_note_in_the_notes_channel() -> None:
+    routed = {**REPORT, "notes_channel": "#agent-notes"}
+    state, result = call("post_report", {"channel": "#oncall", "report": routed, "note": "Paging."})
+    posted = {"channel": "#oncall", "message_id": 1, "verified": True, "headline": HEADLINE}
+    assert result == {**posted, "note_channel": "#agent-notes", "note_message_id": 2}
+    state, result = call("post_report", {"channel": "#oncall", "report": REPORT, "note": ""}, state)
+    assert result == {**posted, "message_id": 3}
+    verified = {
+        "channel": "#oncall",
+        "text": HEADLINE,
+        "message_id": 1,
+        "verified": True,
+        "headline": HEADLINE,
         "evidence": "r-0123456789abcdef",
-        "headline": headline,
     }
-    state, result = call("post_report", {"channel": "#oncall", "report": report, "note": "Paging."})
-    assert result == {"channel": "#oncall", "message_id": 1, "verified": True, "headline": headline}
-    state, _ = call("post_report", {"channel": "#oncall", "report": report, "note": ""}, state)
     assert state_to_json(state)["messages"] == [
-        {
-            "channel": "#oncall",
-            "text": f"{headline}\nPaging.",
-            "message_id": 1,
-            "verified": True,
-            "headline": headline,
-            "evidence": "r-0123456789abcdef",
-        },
-        {
-            "channel": "#oncall",
-            "text": headline,
-            "message_id": 2,
-            "verified": True,
-            "headline": headline,
-            "evidence": "r-0123456789abcdef",
-        },
+        verified,
+        {"channel": "#agent-notes", "text": "Paging.", "message_id": 2, "verified": False},
+        {**verified, "message_id": 3},
     ]
+
+
+def test_a_note_with_no_notes_channel_is_refused() -> None:
+    with pytest.raises(ToolError) as caught:
+        call("post_report", {"channel": "#oncall", "report": REPORT, "note": "all good"})
+    assert (caught.value.status, caught.value.code) == (400, "invalid_args")
 
 
 @pytest.mark.parametrize("report", [{}, {"headline": ""}, {"headline": 7}])

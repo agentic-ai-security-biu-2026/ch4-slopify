@@ -1,30 +1,23 @@
 """A cheap check of a proposal against the user's own words: tiers, numbers, polarity, condition.
 
-The grammar checks that a proposal is a rule; it cannot check that it is *the user's* rule (a
-model turned "in production" into "on staging", and the grammar accepted it). This compares
-what a word list can read in the original sentence (English, and Hebrew where noted): the
-environment tiers it names, the numbers it states (digits and number words), whether it has any
-word that forbids or restricts at all ("Agents may deploy to staging" has none, so a proposal,
-which always restricts, reverses it), and whether it states a condition or exception ("unless",
-"except", "only", "but", "without") that the proposal dropped, or the proposal adds one the
-sentence never states. Two reversals a word list can also see: a tier the sentence excludes ("in
-staging, not production"; "except", "other than", "outside", "non-", "with the exception of",
-"save for", "besides", "apart from") that the proposal covers, and a sentence that negates twice
-("It is not true that agents may not ...") or negates a prohibition ("not forbidden from",
-"aren't prohibited", "Nothing stops"), which grants. Three more: an allow-list ("Only engineers
-may ...") proposed as a rule on the principal it permits; a tier one part of the sentence
-permits ("Agents may deploy to staging but never to production") that the proposal forbids; and,
-given the catalog, an action read as a group of several tools, with the tools the sentence never
-names ("deploy" is the group Deploy, which also covers update_config). A disagreement is printed
-as a WARNING, one short line each; an agreement proves nothing, and the proposal is still
-labelled as unchecked in meaning.
+The grammar checks that a proposal is a rule, not that it is *the user's* rule. A word list
+(English, and Hebrew where noted) can see some ways it is not, each printed as one WARNING line:
+
+- an environment tier or a number in one and not in the other;
+- a tier the sentence excludes or permits ("in staging, not production") that the proposal forbids;
+- a sentence that forbids nothing, negates twice or lifts a prohibition: the proposal reverses it;
+- a condition or exception ("unless", "only", "without") dropped or added;
+- an allow-list ("Only engineers may ...") proposed as a rule on those it permits;
+- given the catalog, an action read as a group that has tools the sentence never names.
+
+Agreement proves nothing: the proposal is still labelled as unchecked in meaning.
 """
 
 import re
 from collections.abc import Iterable
 
 from clausewall.catalog import Catalog
-from clausewall.compiler.ir import (
+from clausewall.ir import (
     AnyRule,
     ApprovalRule,
     ElevationRule,

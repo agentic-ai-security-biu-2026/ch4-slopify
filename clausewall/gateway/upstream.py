@@ -1,17 +1,17 @@
 """Outbound HTTP: the Slopify backend call (section 2.1) and the optional lab preflight (section 1).
 
-Plain ``http.client``: no proxies from the environment, no redirects followed, a bounded
-response. The gateway sends its own re-serialisation of the parsed ``{tool, args}``, never the
-agent's raw bytes, so the backend sees exactly what Cedar evaluated.
+One bounded exchange (``signed_link.exchange``): no proxies from the environment, no redirects
+followed, a limit on the size and on the whole time. The gateway sends its own re-serialisation of
+the parsed ``{tool, args}``, never the agent's raw bytes, so the backend sees exactly what Cedar
+evaluated.
 """
 
-import http.client
 import json
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
-from urllib.parse import urlsplit
 
 from clausewall.canonical import CanonicalJsonError, sha256_json
+from clausewall.signed_link import AnswerTooLargeError, LinkError, exchange
 
 BACKEND_TIMEOUT_SECONDS = 10
 PREFLIGHT_TIMEOUT_SECONDS = 5
@@ -40,31 +40,20 @@ Preflight = Callable[[str, Args], bool]
 def post_json(
     url: str, body: object, headers: Mapping[str, str], timeout: float
 ) -> tuple[int, object | None]:
-    """POST ``body`` as JSON; return (status, parsed JSON or None if the body is not JSON)."""
-    parts = urlsplit(url)
-    connection = (
-        http.client.HTTPSConnection if parts.scheme == "https" else http.client.HTTPConnection
-    )
-    conn = connection(parts.hostname or "", parts.port, timeout=timeout)
+    """POST ``body`` as JSON; return (status, parsed JSON or None if the body is not JSON or too
+    large). ``timeout`` bounds the whole answer, not each read of it."""
     try:
-        conn.request(
-            "POST",
-            parts.path or "/",
-            body=json.dumps(body).encode(),
-            headers={"Content-Type": "application/json", **headers},
+        status, raw = exchange(
+            "POST", url, json.dumps(body).encode(), timeout, headers, MAX_RESPONSE_BYTES
         )
-        response = conn.getresponse()
-        raw = response.read(MAX_RESPONSE_BYTES + 1)
-    except (OSError, http.client.HTTPException) as exc:
-        raise UpstreamError(type(exc).__name__) from exc
-    finally:
-        conn.close()
-    if len(raw) > MAX_RESPONSE_BYTES:
-        return response.status, None
+    except AnswerTooLargeError:
+        return 0, None
+    except LinkError as exc:
+        raise UpstreamError(str(exc)) from exc
     try:
-        return response.status, json.loads(raw)
+        return status, json.loads(raw)
     except (ValueError, RecursionError):
-        return response.status, None
+        return status, None
 
 
 def classify_backend(status: int, body: object | None) -> BackendReply:

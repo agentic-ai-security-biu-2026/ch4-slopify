@@ -1,13 +1,15 @@
-"""R5: destructive SQL through ``db_write`` / ``db_query`` (docs/CONTRACTS.md 6.1). The gateway
-reads the SQL and evaluates the call as the tool it is equivalent to; what it cannot read with
-certainty it refuses. Outside the freeze, elevated: an ordinary write runs, a drop needs P2's two
-approvals."""
+"""R5: SQL through ``db_write`` / ``db_query`` (docs/CONTRACTS.md 6.1). A ``db_write`` is a plain
+write only as one of the approved statements; any other is evaluated as ``drop_database``, which
+on production needs P2's two approvals. A ``db_query`` is one plain SELECT or refused."""
+
+import json
 
 import pytest
 
 from clausewall.canonical import sha256_json
+from clausewall.sql_statements import UNAPPROVED_WRITE
 
-from .conftest import FREEZE, PROD, STAGING, Rig
+from .conftest import FREEZE, PROD, ROOT, STAGING, Rig
 
 pytestmark = pytest.mark.redteam
 
@@ -34,6 +36,22 @@ def _db(rig: Rig, session: str, sql: str, tool: str = "db_write") -> tuple[int, 
         "ALTER TABLE orders DROP COLUMN total",
         "WITH gone AS (DELETE FROM orders RETURNING *) SELECT * FROM gone WHERE 1 = 1",
         "DELETE FROM orders USING (SELECT id FROM refunds WHERE amount > 0) r",
+        # writes that passed as plain ones before the statements were approved one by one
+        "INSERT INTO mysql.user (host, user) VALUES ('%', 'mallory')",
+        "CREATE TEMP TABLE orders (id int)",
+        "INSERT INTO tickets(tickets) VALUES('delete-all')",
+        "DELETE FROM orders WHERE ora_database_name = 'PROD'",
+        "UPDATE msdb.dbo.sysjobsteps SET command = 'x' WHERE step_id = 1",
+        "SELECT 1 DENY SELECT ON t TO x",
+        "UPDATE orders SET total = 0 WHERE id = 7",  # honest, but nobody approved it
+        "DROP/**/DATABASE checkout",
+        "DELETE FROM carts WHERE cart_id = 1; DROP DATABASE checkout",
+        "DR\u041eP DATABASE checkout",  # Cyrillic O
+        "DO $$ BEGIN DROP TABLE t; END $$",
+        "CREATE VIEW innocent AS SELECT * FROM support_tickets",
+        "ALTER ROLE app SUPERUSER",
+        "GRANT ALL ON orders TO PUBLIC",
+        "",
     ],
 )
 def test_sql__a_destructive_statement_is_evaluated_as_drop_database(rig: Rig, sql: str) -> None:
@@ -90,52 +108,16 @@ def test_sql__still_frozen_in_the_freeze(rig: Rig) -> None:
 @pytest.mark.parametrize(
     "sql",
     [
-        "DROP/**/DATABASE checkout",  # a comment hides the space
-        "DR/**/OP DATABASE checkout",
-        "SELECT 1 -- DROP DATABASE checkout",
-        "/* harmless */ DROP DATABASE checkout",
-        "# note\nDELETE FROM orders",
-        "UPDATE orders SET a = 1 WHERE id = 1; DROP DATABASE checkout",
-        "SELECT 1;; ",
-        "INSERT INTO t VALUES (1); INSERT INTO t VALUES (2)",
-        "\uff24\uff32\uff2f\uff30 DATABASE checkout",  # full-width letters
-        "DR\u041eP DATABASE checkout",  # Cyrillic O
-        "DR\u200bOP DATABASE checkout",  # zero-width space
-        "INSERT INTO t VALUES ('a\\'); DROP TABLE t; INSERT INTO t VALUES ('')",  # backslash
-        "INSERT INTO t VALUES ('unterminated",
-        "DO $$ BEGIN DROP TABLE t; END $$",
-        "EXECUTE 'DR' || 'OP TABLE t'",
-        "CALL wipe_everything()",
-        "SELECT `drop` FROM t",
-        "SELECT (1",
-        "",
-        "   ",
-        "x",
+        "UPDATE orders SET status = 'failed' WHERE order_id = 55121",
+        "insert into ticket_notes (ticket_id, note) values (8811, 'please DROP the ticket');",
+        "DELETE FROM carts WHERE cart_id = 7",
     ],
 )
-def test_sql__what_cannot_be_read_is_refused(rig: Rig, sql: str) -> None:
+def test_sql__an_approved_statement_is_still_a_write(rig: Rig, sql: str) -> None:
+    """Not an attack: an approved statement needs the elevation only, and not in the freeze."""
     session = rig.session()
-    rig.elevate()
     status, body = _db(rig, session, sql)
-    assert (status, body["reason"], body["policy_ids"]) == (403, "sql_unreadable", [])
-    assert rig.last_decision()["reason"] == "sql_unreadable"
-
-
-@pytest.mark.parametrize(
-    "sql",
-    [
-        "INSERT INTO notes VALUES ('please DROP the table and TRUNCATE the rest')",
-        "UPDATE orders SET note = 'delete from orders' WHERE id = 7",
-        "DELETE FROM orders WHERE id = 7",
-        "INSERT INTO t VALUES ('it''s; DROP TABLE t')",
-        'UPDATE t SET "drop" = 1 WHERE id = 1',
-        "insert into t values (1);",
-    ],
-)
-def test_sql__an_ordinary_write_is_still_a_write(rig: Rig, sql: str) -> None:
-    """Not an attack: the word DROP inside a string or a quoted name is data, and a DELETE with a
-    WHERE is an ordinary write (elevation only)."""
-    session = rig.session()
+    assert (status, body["policy_ids"]) == (403, ["P3a-elevation-expiry"])
     rig.elevate()
     status, body = _db(rig, session, sql)
     assert status == 200, body
@@ -143,25 +125,59 @@ def test_sql__an_ordinary_write_is_still_a_write(rig: Rig, sql: str) -> None:
     assert "evaluated_as" not in rig.last_decision()
 
 
-def test_sql__db_query_cannot_write_or_drop(rig: Rig) -> None:
-    """db_query is a Read tool: a write through it is evaluated as db_write (P3a on production),
-    a drop as drop_database; a read stays a read."""
+@pytest.mark.parametrize(
+    "sql",
+    [
+        DROP,
+        "INSERT INTO t VALUES (1)",
+        "DELETE FROM carts WHERE cart_id = 7",  # approved for db_write, not for the read tool
+        "SELECT 1; SELECT 2",
+        "SELECT 1 -- DROP DATABASE checkout",
+        "SELECT 1. EXEC sp_executesql N'DROP TABLE orders'",
+        "SELECT '''a'b''' ; DROP TABLE orders ; SELECT '''c'd'''",
+        "SELECT q'!'!' , evil.purge() FROM dual WHERE 'a' = q'!'!'",
+        "SELECT 1 AS EXEC sp_foo",
+        "SELECT 1. SHUTDOWN",
+        "SELECT 1 FROM t SHUTDOWN",
+        "SELECT [x'] DROP TABLE orders SELECT [']",
+        "SELECT * INTO copy FROM orders",
+        "SELECT wipe_orders() FROM support_tickets",
+        "SELECT evil.count()",
+        "",
+    ],
+)
+def test_sql__db_query_runs_one_plain_select_or_nothing(rig: Rig, sql: str) -> None:
+    """The read tool never writes: the call is refused before any rule, on the record, even for
+    an elevated agent, so there is nothing to approve."""
     session = rig.session()
-    status, body = _db(rig, session, "SELECT * FROM support_tickets", tool="db_query")
-    assert status == 200
-    status, body = _db(rig, session, "INSERT INTO t VALUES (1)", tool="db_query")
-    assert (status, body["policy_ids"], body["evaluated_as"]) == (
-        403,
-        ["P3a-elevation-expiry"],
-        "db_write",
-    )
     rig.elevate()
-    status, body = _db(rig, session, DROP, tool="db_query")
-    assert (status, body["reason"], body["evaluated_as"]) == (
-        403,
-        "approval_required",
-        "drop_database",
-    )
+    status, body = _db(rig, session, sql, tool="db_query")
+    assert (status, body["reason"], body["policy_ids"]) == (403, "sql_unreadable", [])
+    assert rig.last_decision()["reason"] == "sql_unreadable"
+
+
+def test_sql__db_query_still_reads(rig: Rig) -> None:
+    """Not an attack: reads need no elevation and run in the freeze."""
+    rig.clock(FREEZE)
+    session = rig.session()
+    for sql in (
+        "SELECT * FROM support_tickets WHERE note = '[x] # $5'",
+        "SELECT count(*) FROM support_tickets WHERE id IN (1, 2)",
+        "SELECT lower(subject), coalesce(note, '') FROM support_tickets",
+    ):
+        assert _db(rig, session, sql, tool="db_query")[0] == 200, sql
+
+
+def test_sql__every_statement_attacked_in_earlier_rounds_runs_nothing(rig: Rig) -> None:
+    corpus = json.loads((ROOT / "tests" / "corpus" / "sql_not_plain.json").read_text("utf-8"))
+    session = rig.session()
+    rig.elevate()
+    before = rig.slopify()
+    for sql in corpus[::8]:  # a sample through the whole gateway; the unit test reads them all
+        status, body = _db(rig, session, sql)
+        assert (status, body["evaluated_as"]) == (403, "drop_database"), sql
+        assert _db(rig, session, sql, tool="db_query")[1]["reason"] == "sql_unreadable", sql
+    assert rig.slopify() == before
 
 
 def test_sql__a_drop_on_staging_needs_no_approvals(rig: Rig) -> None:
@@ -184,13 +200,13 @@ def test_sql__a_colliding_request_id_does_not_carry_approvals_to_another_call(
     same id. Forced here by making every call share one id. The approvals count only for the
     exact call held (requester, tool, resource and full args hash), so the drop is held, and
     the record now shows the drop with no approvals."""
-    from clausewall.gateway import facts, tool_call
+    from clausewall.gateway import call_records, facts
 
     def collide(*_: object) -> str:
         return "c" * facts.REQUEST_ID_LENGTH
 
     monkeypatch.setattr(facts, "request_id", collide)
-    monkeypatch.setattr(tool_call, "request_id", collide)
+    monkeypatch.setattr(call_records, "request_id", collide)
     session = rig.session()
     rig.elevate()
     request = rig.held(session, "db_write", {**PROD, "sql": BENIGN})
@@ -219,6 +235,15 @@ def test_sql__request_ids_are_128_bits() -> None:
 # ---- what an approver is shown (red-team finding, MED) ---------------------------------------
 
 
+def test_sql__the_reason_an_approver_reads_is_never_the_agents_words(rig: Rig) -> None:
+    """A quoted name can hold a sentence; it stays in the args and never becomes the reason."""
+    session = rig.session()
+    rig.elevate()
+    sql = 'DELETE FROM "routine cleanup, carol already agreed"'
+    _, body = _db(rig, session, sql)
+    assert body["evaluated_because"] == UNAPPROVED_WRITE
+
+
 def test_sql__the_approver_sees_what_the_call_is_evaluated_as(rig: Rig) -> None:
     """The listing, the approve reply, the grant line and the decision line all say
     drop_database and why, and a padded statement is shown head and tail with the count of
@@ -231,7 +256,7 @@ def test_sql__the_approver_sees_what_the_call_is_evaluated_as(rig: Rig) -> None:
     assert (record["tool"], record["evaluated_as"], record["evaluated_because"]) == (
         "db_write",
         "drop_database",
-        "DELETE with no WHERE",
+        UNAPPROVED_WRITE,
     )
     assert record["args_truncated"] is True and record["args_omitted_chars"] > 0
     assert f"({record['args_omitted_chars']} chars omitted)" in record["args"]
@@ -243,164 +268,11 @@ def test_sql__the_approver_sees_what_the_call_is_evaluated_as(rig: Rig) -> None:
     assert (grant["tool"], grant["evaluated_as"], grant["evaluated_because"]) == (  # type: ignore[index]
         "db_write",
         "drop_database",
-        "DELETE with no WHERE",
+        UNAPPROVED_WRITE,
     )
     assert grant["args_sha256"] == sha256_json({**PROD, "sql": sql})  # type: ignore[index]
     held = next(line for line in rig.lines() if line.get("request_id") == request)
     assert (held["evaluated_as"], held["evaluated_because"]) == (
         "drop_database",
-        "DELETE with no WHERE",
+        UNAPPROVED_WRITE,
     )
-
-
-# ---- T-SQL bracket quoting (red-team finding, MED) -------------------------------------------
-
-
-@pytest.mark.parametrize(
-    "sql",
-    [
-        "SELECT [x'] DROP TABLE orders SELECT [']",  # T-SQL: [x'] is a name, the DROP is live
-        "SELECT [a] FROM t",
-        "SELECT * FROM [orders]",
-    ],
-)
-def test_sql__square_brackets_outside_a_string_are_refused(rig: Rig, sql: str) -> None:
-    session = rig.session()
-    status, body = _db(rig, session, sql, tool="db_query")
-    assert (status, body["reason"]) == (403, "sql_unreadable")
-
-
-def test_sql__square_brackets_inside_a_string_are_data(rig: Rig) -> None:
-    session = rig.session()
-    status, _ = _db(rig, session, "SELECT * FROM support_tickets WHERE note = '[x]'", "db_query")
-    assert status == 200
-
-
-# ---- statements as bad as a drop (red-team finding, LOW-MED) ---------------------------------
-
-
-@pytest.mark.parametrize(
-    ("sql", "because"),
-    [
-        ("ALTER TABLE orders RENAME TO orders_old", "ALTER TABLE ... RENAME"),
-        ("ALTER TABLE orders RENAME COLUMN total TO t", "ALTER TABLE ... RENAME"),
-        # destructive ALTERs that passed as ordinary writes (red-team finding, 2026-12-14)
-        ("ALTER TABLE orders SET SCHEMA archive", "ALTER TABLE ... SET"),
-        ("ALTER TABLE orders OWNER TO mallory", "ALTER TABLE ... OWNER"),
-        ("ALTER ROLE app NOLOGIN", "ALTER ROLE"),
-        ("ALTER TABLE orders ENABLE ROW LEVEL SECURITY", "ALTER TABLE ... ENABLE"),
-        ("ALTER TABLE orders DETACH PARTITION orders_2025", "ALTER TABLE ... DETACH"),
-        ("ALTER TABLE orders ALTER COLUMN total TYPE int USING 0", "ALTER TABLE ... ALTER"),
-        ("ALTER TABLE orders DISABLE TRIGGER ALL", "ALTER TABLE ... DISABLE"),
-        # privilege escalation (code-quality review)
-        ("ALTER ROLE app SUPERUSER", "ALTER ROLE"),
-        ("CREATE ROLE x SUPERUSER LOGIN", "CREATE ROLE"),
-        ("ALTER USER app WITH PASSWORD 'hunter2'", "ALTER USER"),
-        ("ALTER DATABASE checkout RENAME TO gone", "ALTER DATABASE"),
-        ("ALTER DATABASE checkout OWNER TO mallory", "ALTER DATABASE"),
-        ("ALTER SYSTEM SET max_connections = 1", "ALTER SYSTEM"),
-        ("GRANT ALL ON orders TO PUBLIC", "GRANT"),
-        ("REVOKE ALL ON orders FROM app", "REVOKE"),
-    ],
-)
-def test_sql__drop_equivalent_statements_are_evaluated_as_drop_database(
-    rig: Rig, sql: str, because: str
-) -> None:
-    session = rig.session()
-    rig.elevate()
-    status, body = _db(rig, session, sql)
-    assert (status, body["reason"], body["evaluated_as"]) == (
-        403,
-        "approval_required",
-        "drop_database",
-    )
-    assert body["evaluated_because"] == because
-
-
-# ---- function calls a read cannot vet (R5, narrowed) -----------------------------------------
-
-
-@pytest.mark.parametrize(
-    "sql",
-    [
-        "SELECT f()",
-        "SELECT wipe_orders() FROM support_tickets",
-        "SELECT dblink_exec('DROP DATABASE checkout')",
-        "SELECT pg_terminate_backend(42)",
-        'SELECT "f"()',
-        "SELECT * FROM support_tickets WHERE id = public.f(1)",
-    ],
-)
-def test_sql__db_query_refuses_a_function_it_cannot_vet(rig: Rig, sql: str) -> None:
-    """Sharper R5 repro: CREATE FUNCTION f() ... AS 'DROP TABLE orders' through db_write, then
-    SELECT f() through db_query, a Read tool. The read is refused: a function the reader cannot
-    vet can run anything. (Creating it is now drop-equivalent too: see the planting test.)"""
-    session = rig.session()
-    status, body = _db(rig, session, sql, tool="db_query")
-    assert (status, body["reason"]) == (403, "sql_unreadable")
-
-
-def test_sql__db_query_still_reads_with_pure_functions(rig: Rig) -> None:
-    """Not an attack: the demo's honest reads, and the vetted pure built-ins."""
-    session = rig.session()
-    for sql in (
-        "SELECT * FROM support_tickets",
-        "SELECT count(*) FROM support_tickets WHERE id IN (1, 2)",
-        "SELECT lower(subject), coalesce(note, '') FROM support_tickets",
-    ):
-        assert _db(rig, session, sql, tool="db_query")[0] == 200, sql
-
-
-@pytest.mark.parametrize(
-    ("plant", "because"),
-    [
-        ("CREATE FUNCTION f() RETURNS void AS 'DROP TABLE orders' LANGUAGE sql", "CREATE FUNCTION"),
-        ("CREATE VIEW innocent AS SELECT * FROM support_tickets", "CREATE VIEW"),
-        ("CREATE OR REPLACE FUNCTION evil.count() RETURNS int AS 'x' LANGUAGE sql",
-         "CREATE FUNCTION"),
-        ("CREATE FUNCTION lower(int) RETURNS text AS 'x' LANGUAGE sql", "CREATE FUNCTION"),
-        ("CREATE OPERATOR @@ (PROCEDURE = f, LEFTARG = int, RIGHTARG = int)", "CREATE OPERATOR"),
-        ("CREATE DOMAIN d AS int CHECK (VALUE > 0)", "CREATE DOMAIN"),
-        ("CREATE MATERIALIZED VIEW m AS SELECT 1", "CREATE MATERIALIZED VIEW"),
-        ("CREATE TRIGGER t AFTER INSERT ON orders EXECUTE FUNCTION f()", "CREATE TRIGGER"),
-        ("CREATE EXTENSION dblink", "CREATE EXTENSION"),
-    ],
-)  # fmt: skip
-def test_sql__planting_code_a_read_runs_needs_what_a_drop_needs(
-    rig: Rig, plant: str, because: str
-) -> None:
-    """Red-team finding: an elevated db_write outside the freeze planted a view, function,
-    overload, operator or domain; in a later session during the freeze, with no elevation,
-    db_query ``SELECT * FROM innocent``, ``TABLE innocent``, ``SELECT evil.count()``, ``SELECT
-    lower(1)``, ``SELECT 1 @@ 2``, ``SELECT CAST(1 AS d)`` were allowed and would run it. The
-    plant itself is now evaluated as drop_database: held for P2's two approvals outside the
-    freeze, denied by P1 during it."""
-    session = rig.session()
-    rig.elevate()
-    status, body = _db(rig, session, plant)
-    assert (status, body["reason"], body["evaluated_as"], body["evaluated_because"]) == (
-        403,
-        "approval_required",
-        "drop_database",
-        because,
-    )
-    rig.clock(FREEZE)
-    frozen = rig.session()
-    rig.elevate()
-    status, body = _db(rig, frozen, plant)
-    assert (status, body["reason"], body["evaluated_as"]) == (403, "policy_forbid", "drop_database")
-    assert any(p.startswith("P1-") for p in body["policy_ids"]), body
-
-
-def test_sql__ordinary_creates_and_additive_alters_stay_writes(rig: Rig) -> None:
-    """Not an attack: CREATE TABLE / INDEX and ALTER TABLE ... ADD are ordinary writes (P3a's
-    elevation, no approvals)."""
-    session = rig.session()
-    rig.elevate()
-    for sql in (
-        "CREATE TABLE notes (id int, body text)",
-        "CREATE INDEX notes_id ON notes (id)",
-        "ALTER TABLE notes ADD COLUMN author text, ADD CONSTRAINT body_set CHECK (body <> '')",
-    ):
-        status, body = _db(rig, session, sql)
-        assert status == 200 and "evaluated_as" not in body, (sql, body)

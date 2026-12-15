@@ -10,7 +10,7 @@ cross-check as a real model's. It never calls a network and costs nothing.
 import re
 from collections.abc import Mapping, Sequence
 
-from agent.live.model import END_TURN, Entry, JsonObject, ToolSpec, Turn, Usage, UserText
+from clausewall.llm.model import END_TURN, Entry, JsonObject, ToolSpec, Turn, Usage, UserText
 from clausewall.suggest.crosscheck import sentence_tiers
 from clausewall.suggest.prompt import DECLINED
 
@@ -54,7 +54,7 @@ def propose(sentence: str) -> str:
 
 
 class OfflineModel:
-    """The ``agent.live.model.Model`` interface; the first user text holds the sentence."""
+    """The ``clausewall.llm.model.Model`` interface; the first user text holds the sentence."""
 
     @property
     def provider(self) -> str:

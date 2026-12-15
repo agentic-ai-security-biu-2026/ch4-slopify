@@ -77,4 +77,4 @@ def test_only_the_claude_adapter_imports_the_sdk() -> None:
         for p in (ROOT / package).rglob("*.py")
         if re.search(r"^\s*(import|from)\s+anthropic\b", p.read_text(encoding="utf-8"), re.M)
     )
-    assert importers == ["agent/live/claude_model.py"]
+    assert importers == ["clausewall/llm/claude_model.py"]

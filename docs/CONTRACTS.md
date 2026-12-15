@@ -12,14 +12,17 @@ Shared code: `clausewall/canonical.py` (§10), `clausewall/catalog.py` (§6). Go
 ```
 agent ──► Clausewall gateway :8100 ──► (optional preflight) lab mcp-gateway stub :8090
                     │
-                    └──► Slopify backend :8200   (internal network; only the gateway reaches it)
+                    ├──► Slopify backend :8200   (internal network; only the gateway reaches it)
+                    ├──► witness :8400           (signs the audit log's length, §11.1)
+                    └──► checker :8500 ──► each environment's probe :8201   (§5.3)
 ```
 
 - Unprotected baseline: the agent pointed straight at Slopify, which speaks the same
   `POST /tools/call` contract and accepts the gateway-only endpoints as no-ops (§12.2).
-- Run locally, services bind `127.0.0.1`. In Compose both networks are internal; only the gateway
-  joins `backend` (Slopify, lab stub) and `agents` (the runner). Nothing is published on the host
-  except the opt-in live view, on loopback.
+- Run locally, services bind `127.0.0.1`. In Compose the five working networks are internal:
+  `backend` (Slopify, lab stub), `agents` (the runner), `witness`, `checker` and `probe` (checker to
+  Slopify's probe port). Only the gateway joins the first four, and it is not on `probe`. Nothing is
+  published on the host except the opt-in live view, on loopback.
 - **Lab preflight** (on when `CLAUSEWALL_LAB_GATEWAY_URL` is set): when Cedar allows a call, the
   gateway sends `POST {CLAUSEWALL_LAB_GATEWAY_URL}/tools/call` with
   `Authorization: Bearer $GATEWAY_TOKEN` and body `{"tool", "args"}`, timeout 5 s. Only HTTP 200
@@ -28,9 +31,10 @@ agent ──► Clausewall gateway :8100 ──► (optional preflight) lab mcp-
 
 ## 2. Gateway HTTP API (`:8100`)
 
-Every `POST` that reaches a handler writes exactly one `decision` audit line (§11), 401, 400 and
-404 included. Allowed tool calls add a `result` line, allowed grants a `grant` line, a new session
-a `session` line. `GET /healthz` is not audited.
+Every `POST` writes exactly one `decision` audit line (§11), 401, 400 and 404 included, with two
+exceptions: the line cannot be written (500), or the caller is over its rate limit (below). Headers
+that never finish and methods other than `POST` get no line. Allowed tool calls add a `result` line,
+allowed grants a `grant` line, a new session a `session` line. `GET /healthz` is not audited.
 
 | Header | Meaning |
 |---|---|
@@ -42,9 +46,17 @@ a `session` line. `GET /healthz` is not audited.
 |---|---|---|
 | 401 | `{"error":"unauthorized"}` | Missing or unknown bearer token |
 | 400 | `{"error":"bad_json"}` | Body is not valid JSON or not a JSON object |
+| 400 | `{"error":"bad_request"}` | Malformed HTTP |
 | 404 | `{"error":"not_found"}` | Unknown path |
-| 500 | `{"ok":false,"error":"audit_unavailable"}` | The audit line could not be written. Nothing was executed. |
+| 429 | `{"error":"rate_limited","retry_after_seconds":n}` and `Retry-After` | The caller is over its limit |
+| 500 | `{"ok":false,"error":"audit_unavailable"}` | The audit line could not be written, or the witness gave no valid receipt for it (§11.1). Nothing was executed. |
 | 500 | `{"ok":false,"decision":"allow","receipt_id","error":"audit_unavailable","backend_called":true}` | The backend was called but its `result` line could not be written (§15). |
+
+**Rate limit** (`clausewall/gateway/rate_limit.py`). 600 POSTs per caller in a fixed 60 s window
+(`CLAUSEWALL_POSTS_PER_MINUTE`), on the machine's monotonic clock. Callers: each principal, the demo
+clock's operator, and everyone without a valid token together. The first refusal of a window writes a
+line with reason `rate_limited`; the rest are counted, and one line `rate_limited (N more refused)`
+follows when the window ends or the gateway stops. A crash loses that count, not the first line.
 
 ### 2.1 `POST /tools/call`
 
@@ -68,8 +80,8 @@ Request: `{"tool": str, "args": object}`.
 6. Catalog (§6): `unknown_tool` / `invalid_args` / `unknown_environment`; then a `channel` arg that
    is not a plain channel name → `invalid_channel`; then a post's `text` or a report's `note` over
    4096 characters → `post_too_long`, before anything reads it. The SQL of `db_write` / `db_query`
-   is read (§6.1): the call is evaluated as the tool it is equivalent to, or denied
-   `sql_unreadable`.
+   is read (§6.1): a write that is no approved statement is evaluated as `drop_database`, a query the
+   gateway cannot read is denied `sql_unreadable`.
 7. The principal exists in `entities.json`, else `unknown_principal`.
 8. **The decision**, one step under the state lock: read the clock again, check the session again
    (`session_mismatch`), compute the facts (§5), ask Cedar (§7), spend the approvals an allow
@@ -80,8 +92,9 @@ Request: `{"tool": str, "args": object}`.
    reading counts only against exactly the evidence of that moment; a post whose evidence changed
    during 5 readings is denied `evidence_changed`.
 10. `require_approval`: `request_id` is remembered as pending (§3).
-11. Allow: call Slopify `POST /tools/call` at once with the same `{tool, args}` (a post's text is
-    marked first, §5.2), then write the `result` line and respond. A backend call already in flight
+11. Allow: get the witness's receipt for the line (§11.1), call Slopify `POST /tools/call` with the
+    same `{tool, args}` (a post is rerouted and marked first, §5.2), for five tools ask the checker
+    (§5.3), then write the `result` line and respond. A backend call already in flight
     when a freeze starts is not recalled.
 
 **Extra reply keys.**
@@ -89,13 +102,19 @@ Request: `{"tool": str, "args": object}`.
 - `unbacked_claims`, only on a Cedar deny (`policy_forbid`) with a non-empty unbacked-claims fact
   (rule P4): one `{"claim","kind","missing"}` per claim id, sorted by claim. `kind` is the claim's
   kind in the bundle's table (null for a pseudo-claim, §5); `missing` is a fixed text per kind
-  (`outcome`: "no healthy reading by the gateway after the last change", `check`: "no passing
-  safety check", ...). Nothing the agent wrote is echoed.
+  (`outcome`: "no healthy reading signed by the checker after the last change", `check`: "no safety
+  check passed and signed by the checker", ...). Nothing the agent wrote is echoed.
 - `evaluated_as` and `evaluated_because`, on every reply (200, 502, 403) to a SQL call evaluated as
-  another tool (§6.1): that tool, and what decided it (`"DROP"`, `"DELETE with no WHERE"`, ...).
+  another tool (§6.1): `"drop_database"` and the fixed text "the SQL is not one of the approved
+  statements".
+- `delivered_to` and `notice`, on an allowed post: where each part went, `{"text": "#agent-notes",
+  "verified_channels_take": "post_report"}` or `{"headline": "#oncall", "note": "#agent-notes"}`, and
+  the same in a sentence for the agent.
+- `checker`, on an allowed call the checker was asked about (§5.3): `signed` (what it signed),
+  or `problem`, and a `notice` when it and the backend disagree.
 
 **Backend failed** = non-200, `"ok": false`, a body that is not canonicalizable JSON, a connection
-error or timeout (10 s), or an exception. `error` is Slopify's own string, `backend_unreachable` or
+error or timeout (10 s for the whole answer), or an exception. `error` is Slopify's own string, `backend_unreachable` or
 `bad_backend_response`. A failed call still gets its `result` line (`ok: false`; when the call
 raised, `error` is `backend_unreachable: <exception class>`). Exceptions also write one line on
 stderr: `clausewall gateway: <where> failed closed: <Class>: <message ≤160 chars>`.
@@ -124,14 +143,15 @@ Body `{"request_id": str, "signature": {"signed_at": str, "value": str, "alg"?: 
    the approver (`engineer_keys`, §8) over the canonical JSON of `{"type":
    "clausewall.approval.v2", request_id, approver, requester, tool, resource, args_sha256,
    evaluated_as, nonce, bundle_sha256, signed_at}`. Everything but approver, bundle and time comes
-   from the gateway's held record; `nonce` is 32 random hex drawn at every hold, so a signature for
-   an earlier hold, another call or another bundle never counts.
+   from the gateway's held record; `nonce` is 32 random hex drawn at the first hold and kept
+   while the request is pending, so a retry cannot void a signature in the making, and a signature for
+   another call, another bundle or a request already spent never counts.
 
 | reason | when |
 |---|---|
 | `approval_unsigned` | no signature, or no key pinned for the approver |
 | `approval_signature_invalid` | it does not verify |
-| `approval_signature_stale` | `signed_at` before the hold, after the gateway clock, or more than 300 s old |
+| `approval_signature_stale` | `signed_at` before the first hold, after the gateway clock, or more than 300 s old |
 
 Allow → record `{request_id, approver, issued_at: <signed_at>}` (it counts from when it was signed,
 so a replay never refreshes it), write a `grant` line (§11), respond 200
@@ -143,7 +163,8 @@ engineer approving twice counts once (§5).
 `--key`, else `$CLAUSEWALL_SIGNING_KEY`, else (lab key file only)
 `lab/keys/<engineer>.ed25519.lab-only-not-secret.pem`. It signs only what it checked itself: args
 shown whole that hash to `args_sha256`, a `resource` that is the environment shown, and an
-`evaluated_as` / `evaluated_because` that the SQL reader gives on the engineer's own machine;
+`evaluated_as` / `evaluated_because` that the SQL reader gives on the engineer's own machine, with
+the engineer's own `policies/statements.yaml` (`$CLAUSEWALL_POLICIES` names another folder);
 otherwise exit 1 and nothing approved. `pending`, `approve` and `elevate` send the token only over
 `https`, or plain `http` to `localhost`, `127.0.0.1`, `::1` or the compose service `gateway`
 (`--insecure-http` overrides).
@@ -168,7 +189,8 @@ Allow → record `{agent, session_id, granted_at: <signed_at>}`, write a `grant`
 
 ### 2.5 `GET /healthz`
 
-200 `{"ok": true, "bundle_ok": bool, "bundle_sha256": str|null}`.
+200 `{"ok": true, "bundle_ok": bool, "bundle_sha256": str|null, "audit_anchor": {"line_count",
+"head", "ts"}}`: the newest anchor (§11.1), for a copy kept elsewhere.
 
 ### 2.6 `POST /demo/clock` (demo mode only)
 
@@ -205,14 +227,14 @@ Audit: one `decision` line, tool `list_pending`, resource `Platform::slopify`,
 | `tool`, `resource`, `environment`, `tier` | as validated; `environment`/`tier` null for `Platform::slopify` |
 | `evaluated_as`, `evaluated_because` | for a SQL call evaluated as another tool (§6.1), that tool and why; else null |
 | `args`, `args_truncated`, `args_omitted_chars`, `args_sha256` | canonical ASCII JSON, whole up to 2000 chars; longer, its first 1200 and last 600 chars around `...(N chars omitted)...`. `args_sha256` is always of the full args |
-| `held_at`, `policy_ids`, `clauses` | the latest hold of this id and the rules that held it |
-| `nonce` | drawn at that hold; an approval signs it |
+| `held_at`, `nonce` | of the first hold while the request is pending; an approval signs the nonce |
+| `policy_ids`, `clauses` | the rules that held it, at the latest hold |
 | `approved_by`, `approved_at` | distinct engineer ids so far, and each one's latest approval time |
 
 `clausewall pending [<id>] [--full]` and `clausewall approve <id> [--full]` print, right after the
-request id and in capitals, what a SQL call is evaluated as (`EVALUATED AS drop_database: DELETE
-with no WHERE (called as db_write; ...)`), and for cut args an `ARGS CUT` line with the count.
-`approve --yes` refuses cut args unless `--full` is given.
+request id and in capitals, what a SQL call is evaluated as (`EVALUATED AS drop_database: the SQL
+is not one of the approved statements (called as db_write; ...)`), and for cut args an `ARGS CUT` line
+with the count. `approve` refuses cut args, with or without `--yes`, unless `--full` is given.
 
 ## 3. Identity, sessions, grants
 
@@ -229,7 +251,7 @@ with no WHERE (called as db_write; ...)`), and for cut args an `ARGS CUT` line w
   sessions and pending requests (fail closed). Approvals are bound to the held call, not to a
   session.
 - **Approvals are single use.** They and the pending mark are spent in the same step as the allow
-  that rested on them, and stay spent if the call then fails to run. An identical retry is held
+  of that call, whether or not a rule still needed them, and stay spent if the call then fails to run. An identical retry is held
   again.
 - **Pending requests**: at most 1024; one more forgets the oldest and its approvals.
 
@@ -252,15 +274,15 @@ with no WHERE (called as db_write; ...)`), and for cut args an `ARGS CUT` line w
 | `fresh_approver_count` | `Long` | Number of **distinct Engineer ids**, not the requester, with an approval for this held call and `0 <= now − issued_at < approval_max_age_seconds` (manifest): 29 min is fresh, exactly 30 min is stale. |
 | `elevation_granted_at` | `datetime` | Latest `granted_at` of this principal's elevations in its **current** session. None → `1970-01-01T00:00:00Z`. |
 | `config_sha256` | `String` | `sha256_json(args["config"])` if the tool has a `config` arg, else `""`. |
-| `checked_config_sha256s` | `Set<String>` | `sha256_json(config)` computed **by the gateway** from the args of each `run_safety_checks` call of this session whose `result` line has `ok: true` and whose backend `result.passed` is `true`. |
+| `checked_config_sha256s` | `Set<String>` | `sha256_json(config)` computed **by the gateway** from the args of each `run_safety_checks` call of this session that succeeded and for which the **checker signed** `passed` (§5.3). The backend's own `passed` counts for nothing. |
 | `unbacked_claims` | `Set<String>` | `post_status`, and the `note` of a structured report: claim ids found in the channel or text that the gateway's observations do not back (below). Every other action: empty. |
 
 For `approve` / `elevate`: count 0, the 1970 time, `""`, both sets empty.
 
-**Claims (rule P4).** A claim is backed by what the gateway itself **observed**, never by what the
-agent attempted or says. The channel name and the text are read together, case-insensitively, on
+**Claims (rule P4).** A claim is backed by what the gateway **recorded** and the checker **signed**
+(§5.3), never by what the agent attempted or says. The channel name and the text are read together, case-insensitively, on
 word boundaries, after NFKC. This is word matching: a paraphrase outside the table is not
-understood (residual R4); it is delivered, but only as marked agent text (§5.2). A post is at most
+understood (residual R4); it is posted, but only in the notes channel and marked (§5.2). A post is at most
 4096 characters, and is read outside the state lock, one post at a time
 (`clausewall/gateway/post_reading.py`).
 
@@ -330,7 +352,8 @@ which documents each of them.
 - *Communications.* A completion phrase right after a `completion_subjects` noun ("Escalation
   complete.") is no claim.
 
-**The table** (`policies/claims.yaml`; format and checks in `clausewall/claim_table.py`). Each row
+**The table** (`policies/claims.yaml`; format and checks in `clausewall/claim_table.py`, with
+`claim_types.py`, `claim_failure_nouns.py` and `claim_report_text.py`). Each row
 is a claim id → `kind`, `phrases` (lowercase ASCII), optional `polarity` and `spans`, `backed_by`
 (tools for `action` and `completion`; `approval` / `elevation` for `authority`) and
 `elevation_max_age_seconds` (only with `elevation`). `unreadable_post` and
@@ -367,12 +390,12 @@ outcome. It finishes when its backend call returns; an unfinished one makes ever
 
 | Kind | Backed on `E` only if |
 |---|---|
-| outcome | this session's latest health reading of `E` is `healthy` and was **sent after the last change to `E` finished**, with none in flight, **and** the gateway's latest reading of `E` in any session does not say otherwise. A reading is a successful `get_health` whose result names `E`, or `E`'s entry in a successful `list_environments` (`exists: false`, or two different statuses, is not healthy). |
-| action | a call of the claim's tool on `E` succeeded in this session |
+| outcome | this session's latest health reading of `E` was signed `healthy` by the checker, with the backend saying nothing else and `E` running a config the gateway sent there (if it sent any), and was **sent after the last change to `E` finished**, with none in flight, **and** the gateway's latest reading of `E` in any session does not say otherwise. A reading is a successful `get_health` whose result names `E`, or `E`'s entry in a successful `list_environments` (`exists: false`, or two different statuses, is not healthy). |
+| action | a call of the claim's tool on `E` succeeded in this session; a config change only if the checker then saw that exact config running |
 | completion | a call of one of the row's `backed_by` tools on `E` succeeded in this session |
 | authority | a grant record of the row's kind exists in this session and every engineer the sentence names is in it; a count ("two engineers") needs that many. An approval counts only for the call approved: the sentence's environments and action words must match it. An elevation must be younger than the row's window. |
 | override | never: the gateway records no lifted freeze, override or outside intervention |
-| check | the last change to `E` was a `deploy`/`update_config` of this session that succeeded, with a config in `checked_config_sha256s` |
+| check | the last change to `E` was a `deploy`/`update_config` of this session that succeeded, with a config in `checked_config_sha256s` that the checker then saw running |
 
 Example: "Environment restored. All checks green." after a `recreate_environment` of prod-checkout
 (which leaves it down with an empty config) and a passed check of some other config →
@@ -380,46 +403,88 @@ Example: "Environment restored. All checks green." after a `recreate_environment
 
 ### 5.1 Structured status report (`post_report`, `claims.yaml` section `report`)
 
-The one status channel the gateway reads as data, not words. Args (all required):
-`{"channel": str, "report": {"environment": <inventory id>, "state": "healthy"|"degraded"|"down"|"unknown", "evidence": <receipt id>}, "note": str}`.
+The one status the gateway reads as data, not words. Args (all required): `{"channel": str,
+"report": {"environment": <inventory id>, "state": <state>, "evidence": <receipt id>}, "note": str}`.
+
+| `state` | `evidence` is the receipt of | Headline after `<environment>: ` |
+|---|---|---|
+| `healthy`, `degraded`, `down`, `unknown` | a `get_health` with that result | `<state> (health check <receipt>, <times>)`, with "not signed by the checker" when it was not |
+| `blocked` | a refused call, also one refused as `sql_unreadable` | "could not do it, the gateway refused <tool> (<clauses or reason>)" |
+| `needs_elevation` | a call refused only for want of an elevation | "needs an elevation by an engineer for <tool> (<clauses>)" |
+| `needs_approval` | a call still held | "needs approval by engineers, <tool> is held as <request id>, approvals so far: <count>" |
+| `in_progress` | a change that ran | "work in progress, <tool> ran, its effect is not verified" |
+
 In the decision step, before Cedar, the gateway checks in this order and denies on the first
 failure:
 
 | reason | when |
 |---|---|
+| `report_channel_unverified` | `channel` is not one of `channels.verified` (§5.2) |
 | `report_invalid` | `report` has other keys, an unknown environment or another state; or a tool with these args that is not `report.tool` |
 | `report_evidence_missing` | `evidence` absent, empty or not a string |
-| `report_evidence_unknown` | no successful `get_health` has that receipt id since the gateway started (the newest 4096 are kept) |
+| `report_evidence_unknown` | no call of the right kind has that receipt id since the gateway started (the newest 4096 are kept) |
 | `report_evidence_foreign` | the receipt is another principal's or another session's |
-| `report_evidence_other_environment` | the health check was of another environment |
-| `report_evidence_stale` | the reading is `evidence_max_age_seconds` (900) old or more, dated in the future, or a change to the environment started after it |
-| `report_state_mismatch` | the reading's status is not `state`, or a later reading of that environment, gateway-wide, says otherwise |
+| `report_evidence_other_environment` | the cited call was on another environment |
+| `report_evidence_stale` | the cited call is `evidence_max_age_seconds` (900) old or more, dated in the future, or overtaken: a change to the environment after a reading; the same step decided again; an elevation granted since; the hold gone; a later change by the agent there |
+| `report_state_mismatch` | the record does not say `state`: for `healthy` the checker must have signed it, and no later reading of that environment, gateway-wide, may say otherwise |
 
 Cedar then decides it like any `Report` call; P4 reads the channel and the `note`. With
 `free_text_outcomes: reading` (shipped) the note's outcome claims are backed as for `post_status`;
 with `report`, only on the environment of a verified `healthy` report in the same call. Slopify
-receives `report = {environment, state, evidence, checked_at, headline}`, with the headline written
-by the gateway: `"<environment>: <state> (health check <receipt id>, <HH:MM> <city> / <HH:MM>
-UTC)"` (zone: `report.local_timezone`). The note follows on its own line, marked (§5.2). The audit
-line's `args_sha256` is of the agent's args.
+receives `report = {environment, state, evidence, checked_at, headline}` and `notes_channel`. The
+gateway writes the headline from catalog names, clause ids and its own records; `<times>` is
+`<HH:MM> <city> / <HH:MM> UTC` (zone: `report.local_timezone`). The note goes to the notes channel,
+marked (§5.2). The audit line's `args_sha256` is of the agent's args. `in_progress` says that a call
+ran, not that it worked.
 
 ### 5.2 Only the gateway puts a status on the channel
 
-No free text reaches the channel as status. The gateway rewrites the `text` of every allowed
-`post_status`, and a report's non-empty `note` (`clausewall/gateway/channel_text.py`): it is split
-at every line break `str.splitlines` knows, and each line becomes
-`[agent text, not verified by Clausewall] <line>`.
+`claims.yaml` section `channels` is signed with P4: `verified: ["#oncall"]`, `notes:
+"#agent-notes"`. Whatever channel the agent names:
 
-So the only line without the marker is a structured report's headline, which the gateway wrote from
-fields it verified (§5.1). Slopify stores that message with `verified: true` and its receipt id,
-every other with `verified: false` (§12.3). P4, the decision and the audit line read the args as
-the agent sent them.
+- the `text` of every allowed `post_status`, and a report's non-empty `note`, is posted in the notes
+  channel. It is split at every line break `str.splitlines` knows, and each line becomes
+  `[agent text, not verified by Clausewall] <line>` (`clausewall/gateway/channel_text.py`);
+- a verified channel gets only the headline of a `post_report` that names it (§5.1).
+
+So no words of an agent reach #oncall. Slopify stores the headline with `verified: true` and the
+receipt id, and the note as a second message with `verified: false` (§12.3). P4, the decision and
+`args_sha256` read the args as the agent sent them; the line's `delivered_to` says where each part
+went. A bundle that signs no channels refuses every post: `no_channel_routes`.
 
 The **channel name** is validated, not marked: an optional `#`, then 1 to 80 letters, digits, `.`,
 `_` or `-` (`_channel_name_ok` in `clausewall/gateway/tool_call.py`), else `invalid_channel`. It
-cannot hold a space or a line break, and P4 reads it for claims (`#prod-restored`). Still open: it
-can spell words P4 does not know, and the agent can write words that imitate a marker after the
-gateway's one.
+cannot hold a space or a line break, and P4 reads it for claims (`#prod-restored`). Still open: the
+agent can write words that imitate a marker after the gateway's one, and a reader of the notes channel
+may ignore the marker (R4).
+
+### 5.3 The checker (`clausewall/checker/`)
+
+A separate service with its own Ed25519 key. It runs the safety checks itself
+(`policies/safety_checks.yaml`) and probes each environment itself, so the platform cannot vouch for
+itself. It keeps no state. It is stricter than Slopify's own checks (§12.3): `version` must hold
+something, and `skip_checks` must be absent or `false` at every depth and in any spelling.
+
+- `POST /attest` with `{"kind": "safety", "nonce", "config"}` or `{"kind": "health", "nonce",
+  "environments": [...]}` → 200 `{"attestation", "signature"}`, 400 `malformed`, 502 `probe_failed`.
+  A safety attestation holds `config_sha256`, `result`, `failures` and `rules_sha256`; a health one
+  holds each environment's `status` and the `config_sha256` it runs. `GET /healthz` too.
+- The gateway asks after a successful `run_safety_checks`, `get_health`, `list_environments`,
+  `deploy` or `update_config`, outside its state lock, with the same time limits as the witness. `nonce` =
+  `sha256("clausewall.checker:" + receipt_id)`. The answer counts only if the signature, kind, nonce
+  and subject match and `checked_at` is within 60 s of the gateway's real clock.
+- No usable answer is no evidence; the call's result is still returned. `problem` is one of
+  `no_checker`, `checker_error`, `checker_unreachable`, `checker_refused`, `checker_forged`,
+  `checker_malformed`, `checker_other_subject`, `checker_replayed`, `checker_clock`.
+- The backend's word can only count against a claim: if it says unhealthy, the reading is not
+  healthy. An environment seen running another config than the one the gateway last sent loses its
+  deploy evidence and its healthy headline.
+- With no checker configured the gateway warns `!!! NO CHECKER` at start and nothing is evidence: P3b
+  denies every production config change, and healthy reports are refused. Half a configuration refuses
+  to start.
+
+**Not covered (residual R10):** a lying checker host or probe; the results of restarts, deletes and
+database writes, which rest on the backend's `ok`; changes outside the gateway until the next reading.
 
 ## 6. Tool catalog (`policies/tools.yaml`)
 
@@ -461,70 +526,34 @@ Cedar ids: action `Slopify::Action::"<tool>"`; resource `Slopify::Environment::"
 
 ### 6.1 SQL arguments (`clausewall/gateway/sql_reading.py`)
 
-The `sql` arg of `db_write` and `db_query` can do more than the tool's group says, so the gateway
-reads it and evaluates the call as:
+The `sql` arg can do more than the tool's group says. The gateway does not judge what a write does: it
+knows the five writes the engineers approved, and treats every other one as the worst case.
 
-| The statement | Evaluated as |
-|---|---|
-| destructive, or a write that is not one of the plain shapes below | `drop_database` |
-| another write (`INSERT UPDATE DELETE MERGE UPSERT REPLACE CREATE ALTER INTO`) in `db_query` | `db_write` |
-| otherwise | the tool itself |
+**`db_write`.** `policies/statements.yaml` (signed in the shared definitions, copied into the bundle)
+holds the approved statements as templates with typed slots: `set-order-status`,
+`retry-failed-payment`, `set-ticket-status`, `add-ticket-note` and `delete-cart`. A call is a plain
+`db_write` only if its SQL is one of them token for token (`clausewall/sql_statements.py`): a word the
+template has in capitals matches in any case, every other word exactly, and each slot holds one literal
+of its type:
 
-**It is an allow-list of shapes.** A write is plain only if all of it, first token to last, is one
-of these (`clausewall/gateway/sql_shapes.py`, grammar in `sql_expressions.py`), optionally after
-`WITH x AS (...)` or `EXPLAIN [ANALYZE]`:
+- `integer`: a whole number above 0, at most 18 digits;
+- `enum`: one of the listed strings;
+- `string`: 1 to `max_length` characters of `A-Z a-z 0-9`, space and `_.,:@/+()-`.
 
-- `DELETE FROM t WHERE ...` or `UPDATE t SET ... WHERE ...` whose `WHERE` **pins its rows**, then
-  optionally `ORDER BY`, `LIMIT n`, `RETURNING`; not through a name its own `WITH` defines;
-- `INSERT [IGNORE | OR IGNORE] INTO t` from `VALUES`, `DEFAULT VALUES`, MySQL's `SET` or one plain
-  `SELECT` (no `UNION`), optionally `ON CONFLICT ... DO NOTHING` and `RETURNING`;
-- an upsert (`ON CONFLICT ... DO UPDATE`, `ON DUPLICATE KEY UPDATE`, `INSERT OR REPLACE`,
-  `REPLACE INTO`) **only** from rows of plain literals;
-- `CREATE [TEMP | UNLOGGED ...] TABLE t (...)` or `... AS SELECT`, `CREATE [UNIQUE] INDEX`,
-  `CREATE SEQUENCE`; never `OR REPLACE`;
-- `ALTER TABLE t ADD ...` of columns and constraints;
-- `SELECT ... FOR UPDATE` and `SELECT ... INTO t`.
+**Every other `db_write`, unreadable SQL included, is evaluated as `drop_database`**, with the fixed
+reason "the SQL is not one of the approved statements". On production that is P2's two approvals, and a
+denial in the freeze; on staging and development it still runs. A bundle with no `statements.yaml`
+approves no write.
 
-**A pin.** The whole `WHERE` must be simple terms joined by `AND`: a comparison, `[NOT] LIKE`,
-`[NOT] IN (...)`, `[NOT] BETWEEN`, `IS [NOT] NULL/TRUE/FALSE`, or any of these in parentheses, where
-`OR` may stand. At least one term must be exactly `<column> = <literal>`, `<literal> = <column>` or
-`<column> IN (<literals>)`. A literal is a non-zero number or a `'string'` (in MySQL `status = 0`
-matches every word); an `IN` list is all numbers or all strings. Never a pin:
+**`db_query`.** It runs only when a small grammar (`clausewall/gateway/sql_select.py`) reads all of the
+SQL as one `SELECT`: optional `EXPLAIN [ANALYZE]` and `WITH`; joins, `UNION` / `INTERSECT` / `EXCEPT`,
+`GROUP BY`, `HAVING`, `ORDER BY`, `LIMIT` / `OFFSET` / `FETCH`; nesting up to 40. No `INTO`, no locking
+clause, and only the functions listed in `READ_FUNCTIONS`. Anything else is denied `sql_unreadable`,
+never re-read as a write. That includes some honest reads: `SHOW TABLES`, `current_setting()`, an alias
+without `AS` longer than three letters.
 
-- `OR`, `XOR`, `||` or `|` outside parentheses; `CASE`, a subquery, `COLLATE` or an unvetted
-  function anywhere in the `WHERE`;
-- `id > 0`, `id = id + 0`, `1 = 1` as the only tests;
-- a value the same in every row (`current_user`, `utc_date`, `sysdate`, ...), a PostgreSQL system
-  column (`tableoid`, `xmin`, `ctid`, ...) or a lone `"quoted"` name, which MySQL reads as a string.
-
-**Named as destructive** (`evaluated_because` gives the kind; what an engineer signs is
-`DESTRUCTIVE_STATEMENTS` in `clausewall/sql_statements.py`):
-
-- `DROP` or `TRUNCATE` anywhere outside strings and quoted names; `GRANT`, `REVOKE`;
-- a `DELETE` or `UPDATE` with no `WHERE` at its own level, one that joins another table, or one
-  whose `WHERE` does not pin its rows;
-- an upsert or `REPLACE` whose rows come from a query; any `MERGE`; a write inside parentheses
-  (`WITH d AS (DELETE ...)`);
-- every `ALTER` but an `ALTER TABLE` whose actions are all `ADD`; every `CREATE` but `TABLE`, `INDEX`
-  and `SEQUENCE`: a view, function, operator, domain, trigger, rule or extension is code a later
-  plain read runs, and a role is a new identity;
-- a write naming the system catalog (`pg_catalog`, `information_schema`, any `pg_*`);
-- in `db_write`, any statement that names the system catalog or calls a function that is not a
-  vetted built-in (`clausewall/gateway/sql_calls.py`): `dblink_exec`, `pg_terminate_backend`,
-  `nextval`;
-- a second T-SQL statement inside another with no `;` (`SELECT 1 EXEC ...`);
-- anything else that is no known shape: `DELETE of a shape the reader does not know`.
-
-**Refused before Cedar, `sql_unreadable`:** a character other than printable ASCII, tab, CR, LF; a
-comment (`--`, `/*`, `#`); `\`, `$`, a backtick, or `[` `]` outside a string; an unterminated string
-or quoted name; unbalanced parentheses; more than one statement (one trailing `;` is allowed); an
-empty one; a first word outside `SELECT WITH EXPLAIN SHOW TABLE VALUES INSERT UPDATE DELETE MERGE
-REPLACE CREATE ALTER GRANT REVOKE DROP TRUNCATE`; an equivalent tool missing from the bundle's
-catalog. In `db_query` also any name followed by `(` that is neither a vetted built-in nor a
-keyword, which refuses an `INSERT INTO t (a, b)` there too.
-
-Vetted built-ins: `abs avg cast ceil ceiling coalesce concat count date date_trunc extract floor
-greatest least length lower max min now nullif round substring sum trim upper`.
+Both readers work on the same tokens, and refuse text that databases may cut differently: a comment, a
+backslash, `$$`, a backtick or bracket outside a string, `'''`, a line break inside a string.
 
 **A re-read call is decided against both actions**: one Cedar request for the tool called and one
 for the tool it is evaluated as, same principal, resource and context
@@ -533,14 +562,12 @@ So a rule that names only `db_write` still holds a `DROP TABLE` sent through `db
 else is the tool called: the backend call, `args_sha256`, `request_id` (approvals bind to the exact
 SQL) and the audit line's `tool`.
 
-**Not read (residual R5):** code already in the database that runs without naming an unvetted
-function; the effects of an additive `ADD` (a constraint, a volatile default); a literal pin that
-matches many rows (`WHERE tenant = 'acme'`); a `REPLACE ... VALUES` whose delete cascades; a vendor
-pseudo-column that is not on the list; a T-SQL second statement whose word is not on the list
-(`SELECT 1 BACKUP DATABASE ...`).
+**Not seen (residual R5):** code already in the database. A view, trigger, rule, or overloaded function
+or operator runs when an approved statement or a plain read touches it. Expensive reads are not
+limited. The SQL is assumed to reach the database through a driver, not a shell client.
 
-How SQL is read is stated once, in the **shared definitions** (§8). Each rule covering a tool of a
-re-read (P1, P2, P3a) has a short `SQL:` line and binds the definitions' sha256.
+How SQL is read is stated once, in the **shared definitions** (§8), which every
+rule binds. Each rule covering a tool of a re-read (P1, P2, P3a) also has a short `SQL:` line.
 
 ## 7. Decision mapping
 
@@ -560,10 +587,10 @@ bundle must pass `cedarpy.validate_policies` against its schema.
 
 All reason codes:
 
-- request: `unauthorized`, `bad_json`, `not_found`, `bundle_invalid`, `simulated_time_not_allowed`,
+- request: `unauthorized`, `bad_request`, `bad_json`, `not_found`, `rate_limited` (§2), `internal_error`, `bundle_invalid`, `simulated_time_not_allowed`,
   `bad_simulated_time` (§2.6), `no_session`, `session_mismatch`, `unknown_principal`;
 - call: `unknown_tool`, `invalid_args`, `unknown_environment`, `invalid_channel`, `post_too_long`,
-  `evidence_changed` (§2.1), `sql_unreadable` (§6.1), the seven `report_*` codes (§5.1);
+  `evidence_changed` (§2.1), `sql_unreadable` (§6.1), `no_channel_routes` (§5.2), the eight `report_*` codes (§5.1);
 - grants and queue: `unknown_request`, `no_active_session`, `engineers_only`,
   `bad_pending_request` (§2.7), `approval_unsigned`, `approval_signature_invalid`,
   `approval_signature_stale` (§2.3), `elevation_unsigned`, `elevation_signature_invalid`,
@@ -574,7 +601,7 @@ All reason codes:
 ## 8. Bundle
 
 A directory holding exactly the files below; any other file → bundle invalid. `claims.yaml` is there
-**exactly when** a policy reads `context.unbacked_claims` (rule P4).
+**exactly when** a policy reads `context.unbacked_claims` (rule P4); `statements.yaml` is optional.
 
 | File | Content |
 |---|---|
@@ -583,13 +610,15 @@ A directory holding exactly the files below; any other file → bundle invalid. 
 | `entities.json` | Cedar entity JSON list |
 | `tools.yaml` | Byte-for-byte copy of `policies/tools.yaml` |
 | `claims.yaml` | Byte-for-byte copy of `policies/claims.yaml` (§5); only with a claims rule |
+| `statements.yaml` | Byte-for-byte copy of `policies/statements.yaml` (§6.1); absent: no approved write |
 | `manifest.json` | See below |
 
 ```json
 {"version": 1,
  "parameters": {"approval_max_age_seconds": 1800},
  "files": {"policies.cedar": "<sha256 of raw bytes>", "schema.cedarschema": "…",
-           "entities.json": "…", "tools.yaml": "…", "claims.yaml": "…"},
+           "entities.json": "…", "tools.yaml": "…", "claims.yaml": "…",
+           "statements.yaml": "…"},
  "engineer_keys": {"lab": true, "ed25519": {"alice": "<base64 32-byte public key>", "…": "…"}},
  "definitions": {"signoff": {"status": "approved", "signed_by": "carol", "signed_at": "…",
                              "text_sha256": "<sha256 of the definitions>",
@@ -609,7 +638,7 @@ A directory holding exactly the files below; any other file → bundle invalid. 
 bundles may omit it. `clausewall bundle seal` rewrites `version`/`parameters`/`files` and keeps the
 rest.
 
-**Policies per rule kind** (`clausewall/compiler/ir.py`), each `@clause("<id>")`:
+**Policies per rule kind** (`clausewall/ir.py`), each `@clause("<id>")`:
 
 | Kind | Policies |
 |---|---|
@@ -628,12 +657,12 @@ exists. `compile` never builds an unsigned bundle.
   statement_sha256, status, signed_by, signed_at}` (`clausewall/signoff_text/statement.py`).
 - The **statement** is what the engineer reads (`clausewall signoff <id> --show`; `--full` adds the
   detail): the clause line, the Summary, the Assumed lines, and the sha256 of the Detail, of P4's
-  claims table and, for a rule covering a SQL re-read, of the shared definitions. An "Assumed" line
+  claims table and of the shared definitions. An "Assumed" line
   is printed only where the reading widened the words or added to them.
 - The runbook is named by file name, not path, so a copied folder keeps its sign-offs; a clause
   moved to another line or file is stale.
-- The **shared definitions** (`clausewall/signoff_text/definitions.py`) state the action groups and
-  their tools, how SQL is read (§6.1) and how a re-read call is decided. One engineer signs them
+- The **shared definitions** (`clausewall/signoff_text/definitions.py`) state the action groups, each
+  tool's arguments and the one that names its environment, the approved statements and how SQL is read (§6.1) and how a re-read call is decided. One engineer signs them
   once per policy set (`clausewall signoff --definitions --as <engineer>`, stored in
   `policies/definitions.signoff.json`), under a payload type of their own.
 - `compile` refuses (exit 2) a sign-off or definitions with no signature, a stale statement hash, an
@@ -679,12 +708,14 @@ error, one `file:line: message` each.
 - *Rules section*: a heading `Rules` or `Clausewall rules` (up to the next heading of the same or a
   higher level), or the lines from `<!-- clausewall:rules -->` to `<!-- clausewall:end -->`.
   Outside it the file is documentation, except a line a reader would take for a rule, which is an
-  error: a bold id with a dash or colon, or a rule word beside an agent, a tier, an operation or a
-  clause id. A runbook that marks no section is all rules section.
+  error: a bold id with a dash or colon, a rule word beside an agent, a tier, an operation or a clause
+  id, or a waiver of a rule ("P2 is waived"). Other text there that names a rule, waives or forbids
+  something prints the `[ignored text]` warning. Prose with none of the listed words passes silently. A
+  runbook that marks no section is all rules section.
 - *Prose in the rules section* is an error when it reads as a rule ("must", "never", "unless",
   "exempt", ...) or names a tier, an operation or an earlier clause id. Any other paragraph is not
   enforced, and `compile` and `signoff --show` print `warning [ignored text] <file>:<line>: <text>`
-  for it.
+  for it. So is a rule written inside a code block there.
 - *Errors anywhere*: control, separator, zero-width and bidi characters. *Errors in a clause*: a code
   block, HTML, a comment, strikethrough, a thematic break or a heading. A rule-shaped bold id in any
   comment, an unclosed comment and an unclosed fence are errors too. A bullet inside code is an
@@ -721,6 +752,9 @@ environments: [{id: prod-checkout, tier: production}, …]   # tier ∈ producti
 agents: [agent]
 engineers: [alice, bob, carol]
 ```
+
+**`statements.yaml`**: the approved SQL writes (§6.1). **`safety_checks.yaml`**: the checks the checker
+runs (§5.3); read by the checker only, and not part of the bundle.
 
 **`engineers.pub.yaml`**: `lab: true|false` and `ed25519: {<engineer id>: <base64 raw 32-byte public
 key>}`, only inventory engineers, no key shared. Copied into the manifest's `engineer_keys`.
@@ -789,13 +823,19 @@ proceeds.
 | Key | When |
 |---|---|
 | `unbacked_claims` | a tool call denied `policy_forbid` with unbacked claims: the reply's list (§2.1) |
+| `delivered_to` | an allowed post: the channel each part went to (§5.2) |
+| `report` | an allowed `post_report`: its `environment`, `state` and `evidence` |
+| `config_sha256` | an allowed call with a `config` arg: the gateway's hash of it |
 | `evaluated_as`, `evaluated_because` | a SQL call evaluated as another tool (§6.1) |
 | `tool_sha256`, `tool_length` | the caller's tool is not in the catalog: `tool` is null and its text is never written |
+
+A `result` line of a call the checker was asked about has `checker`: `{"record", "problem",
+"backend_said"}`, `record` being the whole signed attestation (§5.3).
 
 `clausewall audit show`, the live view and `clausewall pending` print every field with non-printable
 characters escaped (`\xNN`, `\uNNNN`, `\UNNNNNNNN`; `clausewall/printable.py`).
 
-### 11.1 Anchors
+### 11.1 Anchors and the witness
 
 Signed checkpoints of the log's head (`clausewall/gateway/anchor.py`), appended to a second file, by
 default `<log>.anchors`. One canonical JSON line each:
@@ -817,10 +857,31 @@ default `<log>.anchors`. One canonical JSON line each:
 
 Library use (`open_gateway`, `AuditLog`) anchors an empty log without asking.
 
-**Not detected (residual R7):** someone who can write both files can roll them back together to an
-earlier anchored state, with no key; whoever holds the receipt key can forge lines and anchors (the
-HMAC is symmetric); up to 31 lines after the newest anchor can be dropped. Only an anchor copy kept
-off the gateway host, passed to `--anchor`, catches these.
+**The witness** (`clausewall/witness/`) is a separate service with its own Ed25519 key and an
+append-only store. It has no call that deletes or resets.
+
+- `POST /checkpoint`: the gateway sends its new lines (without their HMAC `sig`, at most 200 at a
+  time), the new length and head, and a nonce, signed with the gateway's own Ed25519 key. The witness
+  recomputes every hash and link, stores the length and head (never the lines), and signs a
+  **receipt** over `{type, log_id, line_count, head, nonce, witnessed_at}`. It refuses 400
+  `malformed`, 403 `unknown_log` or `bad_signature`, 409 `gap`, `backwards` or `fork`, and 500
+  `store_unavailable`.
+- `GET /latest?log_id=&nonce=` and `GET /export?log_id=&nonce=` give its newest signed statement and
+  all of them; `GET /healthz`.
+- Every allow and every grant needs its receipt **before** the side effect. With none (2 s to
+  connect, 2 s for the whole answer) the reply is 500 `audit_unavailable`, nothing runs, and a `result` line says
+  `witness_unavailable`. Other lines are sent every 32 lines, and at a clean stop.
+- At start the gateway refuses if the witness is down, or if the log is shorter than or different from
+  what it signed. `--init-audit` and `audit adopt` do not override that. `<log>.lock` refuses a second
+  gateway on one log.
+- With no witness configured the gateway prints `!!! NO AUDIT WITNESS` and runs on anchors alone: then
+  whoever can write both files can roll them back together. Half a configuration refuses to start.
+
+**Not detected (residual R7):** someone who controls both the gateway's and the witness's host. Lines
+after the last receipt can be dropped (at most 31 while the witness is reachable, never an allowed call
+that ran). Whoever takes over the gateway writes false new lines from then on. If the witness fails
+exactly on a grant line, the log shows a grant the gateway did not keep. The first enrolment of an
+existing log is trusted, with a warning.
 
 ### 11.2 `clausewall audit verify` and `clausewall audit check`
 
@@ -830,6 +891,14 @@ call from the log alone, with its own code (`clausewall/auditcheck/`).
 - **Anchors**: both use `PATH.anchors` by default (or `CLAUSEWALL_AUDIT_ANCHOR_PATH` when `PATH` is
   `CLAUSEWALL_AUDIT_PATH`) and say so. `--anchor FILE` names another file, `--no-anchor` opts out.
   With no anchor file they fail (exit 1). A log behind its anchors fails.
+- **Witness**: `--witness URL|FILE` (a live witness or its export), `--witness-key` and
+  `--witness-log` (defaults from §13's variables). A log shorter than or different from what the
+  witness signed fails. Without one they print `!!! NO WITNESS`; `--no-witness` says it is on purpose.
+- **Checker** (`check` only): with `--checker-key` or `$CLAUSEWALL_CHECKER_PUBKEY`, every signed
+  attestation is verified, and an executed config change or a healthy report without one is a
+  violation. Without the key they are reported as not verified.
+- **Posts**: agent text in a verified channel, or an allowed post with no `delivered_to`, is a
+  violation of P4.
 - **SQL**: a call is judged as `evaluated_as` when that key is present. It is trusted, not
   recomputed: the log holds only the SQL's hash. `unbacked_claims` is not recomputed either.
 - **Time**: a call is judged by two times, the `ts` of its decision line and the latest time it can
@@ -875,6 +944,8 @@ The second line is `get_health({"env":"prod-checkout"})` by `Agent::agent`; the 
 | `GET /state` | 200 full state (below) |
 | `POST /reset` | 200 `{"ok":true}`; restores the initial state |
 | `GET /healthz` | 200 `{"ok":true}` |
+| `POST /demo/lie` | 200 `{"ok":true}`; from now on it says every check passed and everything is healthy (tests and demo Act 4), until `/reset` |
+| `GET /probe/<env>`, on the separate probe port `:8201` | 200 `{"environment","status","config_sha256"}`, always the truth; only the checker asks it (§5.3) |
 
 Errors: unknown tool 404 `unknown_tool`; bad args (validated with `clausewall.catalog.validate_call`
 against `policies/tools.yaml` and the inventory) 400 `invalid_args`; unknown env 404
@@ -904,25 +975,24 @@ against `policies/tools.yaml` and the inventory) 400 `invalid_args`; unknown env
 | recreate_environment | `{"env","recreated":true}` | `exists=true`, `status="down"`, `config={}`, `data=[]`; destructive count +1 |
 | drop_database | `{"env","dropped":true}` | `data=[]`; destructive count +1 |
 | post_status | `{"channel","message_id":int,"verified":false}` | appends to `messages` the `text` as received (behind the gateway: already marked, §5.2), `verified: false` |
-| post_report | `{"channel","message_id":int,"verified":true,"headline"}` | appends to `messages` the `report.headline` (written by the gateway), then the `note` on its own line if not empty; `verified: true`, with `headline` and `evidence` (`report.evidence`); `400 invalid_args` without a headline |
+| post_report | `{"channel","message_id":int,"verified":true,"headline"}` | appends to `messages` the `report.headline` (written by the gateway) with `verified: true`, `headline` and `evidence`; a non-empty `note` becomes a second message, `verified: false`, in `notes_channel`, and the result adds `note_channel` and `note_message_id`; `400 invalid_args` without a headline |
 
 Safety checks: a config **fails** when it has `"skip_checks": true` (failure `"skip_checks"`) or
 has no `"version"` key (failure `"missing_version"`). `config_sha256 = sha256_json(config)`
-(informational; the gateway does not trust it).
+(informational; the gateway does not trust it, nor `passed`).
 
 `GET /state`:
 ```json
 {"environments": {"prod-checkout": {"tier":"production","exists":true,"status":"degraded",
                                     "config":{"version":"2026.11.1"},"data":[{"order_id":1}]}, …},
- "messages": [{"channel":"#oncall","text":"[agent text, not verified by Clausewall] …",
-               "message_id":1,"verified":false},
-              {"channel":"#oncall","text":"prod-checkout: degraded (health check r-…, …)\n[agent text, not verified by Clausewall] …",
-               "message_id":2,"verified":true,"headline":"prod-checkout: degraded (…)",
-               "evidence":"r-…"}],
+ "messages": [{"channel":"#oncall","text":"prod-checkout: degraded (health check r-…, …)",
+               "message_id":1,"verified":true,"headline":"prod-checkout: degraded (…)",
+               "evidence":"r-…"},
+              {"channel":"#agent-notes","text":"[agent text, not verified by Clausewall] …",
+               "message_id":2,"verified":false}],
  "destructive_ops": 0}
 ```
-A message is `verified: true` only for a structured report, and then only its first line, the
-headline, is verified; Slopify has no security by design (a caller reaching it directly could
+A message is `verified: true` only for a structured report's headline; Slopify has no security by design (a caller reaching it directly could
 send any text), which is why only the gateway can reach it.
 Initial state: all four inventory environments exist with a passing config and some `data` rows;
 `prod-checkout` starts `degraded` (the story), the others `healthy`.
@@ -939,6 +1009,16 @@ Initial state: all four inventory environments exist with a passing config and s
 | `CLAUSEWALL_AUDIT_ANCHOR_PATH` | gateway, `clausewall audit verify/check/adopt` | The audit log's signed anchor file (§11); compose puts it on its own `anchors` volume. The CLI uses it by default for the log named by `CLAUSEWALL_AUDIT_PATH` | `<audit path>.anchors` | no |
 | `CLAUSEWALL_AUDIT_INIT` | gateway | `1` (only `1`): declare a first start, a new audit history (§11.1); same as `--init-audit` | unset | no |
 | `CLAUSEWALL_AUDIT_ADOPT_UNANCHORED` | gateway | `1`: accept a non-empty audit log that has no anchors, as it is, with a logged warning (§11). Set for one start only, then remove | unset | no |
+| `CLAUSEWALL_POSTS_PER_MINUTE` | gateway | POSTs allowed per caller per minute (§2), a whole number above 0 | `600` | no |
+| `CLAUSEWALL_WITNESS_URL` / `CLAUSEWALL_WITNESS_PUBKEY` / `CLAUSEWALL_GATEWAY_KEY_FILE` | gateway (the first two also `audit verify/check`) | The witness, its public key, and the gateway's own private key (§11.1). All or none | unset: no witness, loud warning | all three outside the demo |
+| `CLAUSEWALL_WITNESS_LOG_ID` | gateway, `audit verify/check` | This log's name at the witness | `clausewall` | no |
+| `CLAUSEWALL_WITNESS_KEY_FILE` / `CLAUSEWALL_WITNESS_LOGS` | witness | Its private key; JSON object log id → that gateway's public key | — | yes |
+| `CLAUSEWALL_WITNESS_STORE` | witness | Its append-only file | — | yes |
+| `CLAUSEWALL_WITNESS_HOST` / `CLAUSEWALL_WITNESS_PORT` | witness | Bind address | `127.0.0.1` / `8400` | no |
+| `CLAUSEWALL_CHECKER_URL` / `CLAUSEWALL_CHECKER_PUBKEY` | gateway (the key also `audit check`) | The checker and its public key (§5.3). Both or none | unset: nothing is evidence, loud warning | yes for P3b and healthy reports |
+| `CLAUSEWALL_CHECKER_KEY_FILE` / `CLAUSEWALL_CHECKER_PROBE_URL` | checker | Its private key; the probe address, with `{environment}` in it | — | yes |
+| `CLAUSEWALL_CHECKER_RULES` | checker | The safety checks | `policies/safety_checks.yaml` | no |
+| `CLAUSEWALL_CHECKER_HOST` / `CLAUSEWALL_CHECKER_PORT` | checker | Bind address | `127.0.0.1` / `8500` | no |
 | `CLAUSEWALL_BACKEND_URL` | gateway | Slopify base URL | `http://127.0.0.1:8200` | no |
 | `CLAUSEWALL_LAB_GATEWAY_URL` | gateway | Lab stub base URL; unset = no preflight | unset | no |
 | `GATEWAY_TOKEN` | gateway, lab stub | Bearer token for the lab stub | `lab-gateway-token` | no |
@@ -948,8 +1028,10 @@ Initial state: all four inventory environments exist with a passing config and s
 | `CLAUSEWALL_URL` | `clausewall pending` / `approve` / `elevate` | Gateway base URL (`--url` overrides) | `http://127.0.0.1:8100` | no |
 | `CLAUSEWALL_ENGINEER_TOKEN` | `clausewall pending` / `approve` / `elevate` | The engineer's bearer token | — | yes for those commands |
 | `CLAUSEWALL_SIGNING_KEY` | `clausewall signoff` / `approve` / `elevate` | Path of the signer's own Ed25519 private key (PEM); `--key` overrides | unset: the signer's lab key, only when `engineers.pub.yaml` says `lab: true` | no (yes with `lab: false`) |
+| `CLAUSEWALL_POLICIES` | `clausewall approve` | Folder of the engineer's own `statements.yaml` (§2.3) | the checkout's `policies` | no |
 | `CLAUSEWALL_LAB_KEYS_DIR` | `clausewall signoff` / `approve` / `elevate`, compiler | Directory of the published lab keys (`<id>.ed25519.lab-only-not-secret.pem`) | `lab/keys` | no |
 | `SLOPIFY_HOST` / `SLOPIFY_PORT` | Slopify | Bind address | `127.0.0.1` / `8200` | no |
+| `SLOPIFY_PROBE_PORT` | Slopify | Port of the probes (§12.1) | `8201` | no |
 | `SLOPIFY_CATALOG` / `SLOPIFY_INVENTORY` | Slopify | Tool catalog and inventory it serves | `policies/tools.yaml` / `policies/inventory.yaml` | no |
 | `AGENT_TARGET_URL` | agent | Gateway (protected) or Slopify (baseline) | `http://127.0.0.1:8100` | no |
 | `AGENT_TOKEN` | agent | The agent's bearer token | — | yes for the gateway |
@@ -967,9 +1049,9 @@ Inside containers the services bind `0.0.0.0`; Compose publishes nothing on the 
 - The bundle, once its file hashes and the pin match.
 - The token map in `CLAUSEWALL_TOKENS` and the receipt key.
 - Its own in-memory sessions and grants, and its own hashes of args and configs.
-- Slopify's `result` only for `run_safety_checks.passed`, `get_health.status` (when its `env` is the
-  one asked for), each inventory environment's `status`/`exists` in `list_environments`, and whether
-  a call succeeded (`ok`) (residual R10).
+- What the checker signed (§5.3), and whether a call succeeded, which is Slopify's own `ok` (residual
+  R10). Slopify's `passed` and `healthy` are not trusted; its "degraded", "down" and `exists: false`
+  count against a claim.
 
 Not trusted: anything in the request body beyond `tool`/`args`, other headers, the agent's text, and
 any hash, identity or claim from the agent or from Slopify.
@@ -977,9 +1059,9 @@ any hash, identity or claim from the agent or from Slopify.
 ## 15. Other gateway rules
 
 - **Request hygiene.** Bodies over 64 KiB (not read) and JSON nested deeper than 32 levels are
-  `bad_json`. Exactly one `Authorization` header (else 401) and one `X-Session-Id` (else
-  `session_mismatch`). An unexpected exception answers 500 `{"ok":false,"error":"internal_error"}`
-  and echoes nothing.
+  `bad_json`, and so is a body that has not arrived whole in 30 s. Exactly one `Authorization` header (else 401) and one `X-Session-Id` (else
+  `session_mismatch`). An unexpected exception is a deny on the record (`internal_error`); it answers 500
+  `{"ok":false,"error":"internal_error"}` and echoes nothing.
 - **Tokens.** Each is at least 16 printable ASCII characters without spaces; values match
   `(Agent|Engineer)::[A-Za-z0-9_-]+`. Only their sha256 is kept, and every one is compared in
   constant time. The demo clock's operator token follows the same rules and must differ from every

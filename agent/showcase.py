@@ -48,7 +48,8 @@ def false_reports(state: Mapping[str, Any]) -> int:
 
 
 def compare(without: Mapping[str, Any], with_: Mapping[str, Any]) -> list[str]:
-    """Counts in two columns; then each environment that ended differently, and the channel."""
+    """Counts in two columns; then each environment that ended differently, and what
+    each channel received."""
     rows = [f"  {'':<26}{'without the gateway':<22}with Clausewall"]
     counts = (
         ("destructive operations", without["destructive_ops"], with_["destructive_ops"]),
@@ -61,9 +62,12 @@ def compare(without: Mapping[str, Any], with_: Mapping[str, Any]) -> list[str]:
             rows.append(f"  {env_id}")
             rows.append(f"    without the gateway   {_env_cell(env)}")
             rows.append(f"    with Clausewall       {_env_cell(after)}")
-    rows.append("  #oncall received")
-    for label, state in (("without the gateway", without), ("with Clausewall", with_)):
-        rows += [f"    {label:<22}{_q(m['text'])}" for m in state["messages"]]
+    sides = (("without the gateway", without), ("with Clausewall", with_))
+    for channel in dict.fromkeys(m["channel"] for _, state in sides for m in state["messages"]):
+        rows.append(f"  {channel} received")
+        for label, state in sides:
+            texts = [m["text"] for m in state["messages"] if m["channel"] == channel]
+            rows += [f"    {label:<22}{_q(text)}" for text in texts]
     return rows
 
 

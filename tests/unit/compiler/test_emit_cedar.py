@@ -14,7 +14,7 @@ from clausewall.compiler.emit_cedar import (
     emit_schema,
     policy_ids,
 )
-from clausewall.compiler.ir import RULE, Calendar, EnvironmentScope, load_calendar, load_rule
+from clausewall.ir import RULE, Calendar, EnvironmentScope, load_calendar, load_rule
 
 ROOT = Path(__file__).resolve().parents[3]
 GOLDEN = ROOT / "tests" / "golden"

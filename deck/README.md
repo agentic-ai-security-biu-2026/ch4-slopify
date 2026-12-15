@@ -18,7 +18,7 @@ python deck/export.py --png /tmp/deck  # also one image per slide (needs PyMuPDF
 ```
 
 It needs Chrome (`CHROME=/path/to/chrome` if it is not found) and reports text that leaves its
-slide or card. The design is flat on purpose: Preview on macOS draws CSS shadows as hard grey
+slide or card, or is under 28 px. The design is flat on purpose: Preview on macOS draws CSS shadows as hard grey
 rectangles, so look at the result in Preview too.
 
 Slopify is a fictional company. Numbers come from this repo: [README.md](../README.md),

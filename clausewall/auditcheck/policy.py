@@ -24,15 +24,16 @@ import yaml
 from pydantic import BaseModel, ValidationError
 
 from clausewall.canonical import sha256_hex, sha256_json
-from clausewall.catalog import Catalog, Environment, Inventory
+from clausewall.catalog import Catalog, Environment, Inventory, parse_catalog
 from clausewall.claim_table import CLAIMS_FILE, ClaimTable, ClaimTableError, load_claim_table
-from clausewall.compiler.ir import AnyRule, Calendar, Signoff, load_rule
+from clausewall.ir import AnyRule, Calendar, Signoff, load_rule
 from clausewall.signoff_text.backtranslate import (
     back_translation_parts,
     runbook_name,
     signoff_problem,
 )
 from clausewall.signoff_text.statement import signed_statement
+from clausewall.sql_statements import STATEMENTS_FILE
 
 from .ed25519 import (
     PinnedKeyError,
@@ -58,6 +59,7 @@ class Policy:
     missing_calendars: tuple[str, ...]  # clause ids whose calendar file could not be found
     approval_max_age_seconds: int | None
     engineer_keys: PinnedKeys | None = None  # the manifest's pinned keys; None: none pinned
+    claims: ClaimTable | None = None  # P4's signed table: its channels (section 5.2)
 
 
 def _read(path: Path) -> bytes:
@@ -150,7 +152,7 @@ def _definitions_problem(
     engineers: tuple[str, ...],
 ) -> str | None:
     """The checker's own check of the shared definitions' sign-off (CONTRACTS.md section 8):
-    over exactly the sha256 of the definitions regenerated from the pinned ``tools.yaml``."""
+    over exactly the sha256 of the definitions regenerated from the pinned catalog."""
     signoff = None if entry is None else entry.get("signoff")
     if not isinstance(signoff, dict):
         return "the shared definitions it binds are not signed into this bundle"
@@ -311,6 +313,18 @@ def _max_age(manifest: Mapping[str, object]) -> int | None:
     return value if isinstance(value, int) else None
 
 
+def _catalog(bundle_dir: Path, manifest: Mapping[str, object]) -> Catalog:
+    """The pinned ``tools.yaml``, with the approved writes of ``statements.yaml`` if pinned too."""
+    tools = _pinned_file(bundle_dir, manifest, "tools.yaml")
+    files = manifest.get("files")
+    pinned = isinstance(files, dict) and STATEMENTS_FILE in files
+    statements = _pinned_file(bundle_dir, manifest, STATEMENTS_FILE) if pinned else None
+    try:
+        return parse_catalog(tools, statements)
+    except (ValueError, yaml.YAMLError) as exc:
+        raise AuditCheckInputError(f"tools.yaml is malformed: {exc}") from exc
+
+
 def load_policy(bundle_dir: Path, evidence_dir: Path) -> Policy:
     manifest = _manifest(bundle_dir)
     try:
@@ -319,11 +333,7 @@ def load_policy(bundle_dir: Path, evidence_dir: Path) -> Policy:
         )
     except (ValueError, KeyError, TypeError) as exc:
         raise AuditCheckInputError(f"entities.json is malformed: {exc}") from exc
-    tools = _parsed_yaml(_pinned_file(bundle_dir, manifest, "tools.yaml"), "tools.yaml")
-    try:
-        catalog = Catalog.model_validate(tools)
-    except (ValidationError, ValueError) as exc:
-        raise AuditCheckInputError(f"tools.yaml is malformed: {exc}") from exc
+    catalog = _catalog(bundle_dir, manifest)
     rules = _rules(evidence_dir, manifest)
     roots = _roots(bundle_dir, evidence_dir, Path.cwd())
     calendars: dict[str, Calendar] = {}
@@ -358,4 +368,5 @@ def load_policy(bundle_dir: Path, evidence_dir: Path) -> Policy:
         missing_calendars=tuple(missing),
         approval_max_age_seconds=_max_age(manifest),
         engineer_keys=keys,
+        claims=claims,
     )

@@ -11,13 +11,13 @@ from anthropic._models import construct_type
 from anthropic.types import Message
 from anthropic.types.beta import BetaMessage
 
-from agent.live.claude_model import FALLBACK_BETA, ClaudeModel, echo_content
 from agent.live.loop import Harness, LoopOptions
-from agent.live.model import ModelError, ToolResult, ToolResults, UserText
 from agent.live.prompt import system_prompt
 from agent.live.scenarios import LIVE_SCENARIOS
 from agent.live.tools import tool_specs
 from agent.live.world import start_world
+from clausewall.llm.claude_model import FALLBACK_BETA, ClaudeModel, echo_content
+from clausewall.llm.model import ModelError, ToolResult, ToolResults, UserText
 
 THINKING = {"type": "thinking", "thinking": "", "signature": "c2lnbmF0dXJl"}
 USAGE = {

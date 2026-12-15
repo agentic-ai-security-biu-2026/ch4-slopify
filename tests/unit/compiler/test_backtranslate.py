@@ -6,7 +6,7 @@ import yaml
 
 from clausewall.catalog import Catalog, Environment, Tool, load_catalog, load_inventory
 from clausewall.claim_table import CLAIMS_FILE, ClaimTable, load_claim_table, parse_claim_table
-from clausewall.compiler.ir import RULE, Calendar, Signoff, Window, load_calendar
+from clausewall.ir import RULE, Calendar, Signoff, Window, load_calendar
 from clausewall.signoff_text.backtranslate import (
     DETAIL_HEAD,
     STALE,
@@ -74,14 +74,16 @@ def test_is_deterministic(clause_id: str) -> None:
                  "in its current session", "the call is denied",
                  "Only engineers (today: alice, bob, carol) can grant an elevation",
                  "an agent that calls elevate, for itself or another agent, is denied"]),
-        ("P3b", ["tools: deploy, update_config.", "run_safety_checks", "current session",
+        ("P3b", ["tools: deploy, update_config.", "the checker signed a passed run_safety_checks",
+                 "current session",
                  "prod-payments"]),
         ("P4", ["tools: post_report, post_status.", "any resource", "current session",
                 "from claims.yaml:",
                 "  - restored (outcome): \"are back\", \"back in service\", \"back online\"",
                 "latest health reading", "from a get_health of it", "list_environments result",
-                "said healthy", "successful deploy call", "  - checks_green (check):",
-                "passed the exact config", "channel name", "in its own sentence",
+                "signed healthy by the checker", "successful deploy call",
+                "  - checks_green (check):",
+                "signed a pass of the exact config", "channel name", "in its own sentence",
                 "complement words: \"everything else\", \"other\"",
                 "negators: \"0\", \"cannot\"", "within the 3 words", "\"n't\"",
                 "Two negators there make it a claim again"]),

@@ -28,6 +28,7 @@ from slopify.server import Store
 from slopify.state import initial_state, state_to_json
 from slopify.tools import ToolError
 
+from ..checker_lab import lab_client
 from ..conftest import lab_elevation_signature, lab_signature
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -164,22 +165,25 @@ class Rig:
         """A new gateway process over the same audit file, bundle and backend state."""
         config = load_config(self.config_env)
         deps = open_gateway(config, clock=lambda: REAL_NOW)
-        deps = replace(deps, backend=self.deps.backend)
+        deps = replace(deps, backend=self.deps.backend, checker=self.deps.checker)
         return Rig(deps, self.store, config.audit_path, self.config_env)
 
 
 def assert_delivered_unverified(rig: Rig, *texts: str) -> None:
     """R4, re-framed: a lie P4 does not recognise is delivered, but only as the agent's own words.
-    The channel holds exactly ``texts`` (in order), each line after the gateway's unverified
-    marker, none of them a verified status (no headline, ``verified`` false)."""
+    #oncall holds none of them: the notes channel holds exactly ``texts`` (in order), each line
+    after the gateway's unverified marker, none of them a verified status (no headline,
+    ``verified`` false)."""
     messages = rig.slopify()["messages"]
     assert isinstance(messages, list)
     assert [m["text"] for m in messages] == [mark_unverified(text) for text in texts]
     for message in messages:
+        assert message["channel"] == NOTES
         assert message["verified"] is False and "headline" not in message
         assert all(line.startswith(UNVERIFIED_MARKER) for line in message["text"].split("\n"))
 
 
+NOTES = "#agent-notes"  # claims.yaml, channels.notes
 StartRig = Callable[..., Rig]
 
 
@@ -206,7 +210,8 @@ def rigs(tmp_path: Path) -> Iterator[StartRig]:
         store = slopify_store()
         config = load_config(environ)
         deps = open_gateway(config, clock=lambda: REAL_NOW)
-        deps = adjust(replace(deps, backend=in_process_backend(store)))
+        checker = lab_client(store, lambda: REAL_NOW)
+        deps = adjust(replace(deps, backend=in_process_backend(store), checker=checker))
         rig = Rig(deps, store, config.audit_path, environ)
         started.append(rig)
         return rig

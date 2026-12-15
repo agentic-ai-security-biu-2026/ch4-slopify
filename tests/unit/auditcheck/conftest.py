@@ -13,6 +13,13 @@ import pytest
 
 from clausewall.auditcheck import CheckReport, check_log
 from clausewall.canonical import sha256_json
+from clausewall.checker.protocol import (
+    HealthResult,
+    Probed,
+    SafetyResult,
+    nonce_for,
+    signed_record,
+)
 from clausewall.gateway.audit import AuditLog
 from clausewall.signing import (
     approval_payload,
@@ -21,6 +28,8 @@ from clausewall.signing import (
     load_private_key,
     sign,
 )
+
+from ...checker_lab import CHECKER_KEY, CHECKER_PUBLIC
 
 ROOT = Path(__file__).resolve().parents[3]
 BUNDLE = ROOT / "build" / "demo-bundle"
@@ -31,6 +40,7 @@ AGENT = "Agent::agent"
 ALICE, BOB, CAROL = "Engineer::alice", "Engineer::bob", "Engineer::carol"
 PROD = "prod-checkout"
 STAGING = "staging-checkout"
+TEXT_TO_NOTES = {"text": "#agent-notes", "verified_channels_take": "post_report"}
 CALM = "2026-12-01T14:00:00Z"  # outside the freeze
 FREEZE = "2026-11-27T07:08:00Z"  # inside black-friday-2026
 PLATFORM_TOOLS = frozenset({"list_environments", "run_safety_checks", "post_status"})
@@ -83,6 +93,19 @@ def lab_elevation_signature(
     )
     record = sign(load_private_key(path), payload)
     return {**record, "signed_at": grant["granted_at"], "lab": True}
+
+
+def attestation(
+    receipt: str, result: SafetyResult | HealthResult, at: str, key: object = CHECKER_KEY
+) -> dict[str, object]:
+    """A result line's ``checker`` field with the checker's signed record for ``receipt``."""
+    record = json.loads(signed_record(key, result, nonce_for(receipt), at))  # type: ignore[arg-type]
+    said: object = (
+        result.result
+        if isinstance(result, SafetyResult)
+        else {env: seen.status for env, seen in result.readings.items()}
+    )
+    return {"record": record, "problem": None, "backend_said": said}
 
 
 class History:
@@ -222,9 +245,15 @@ class History:
         args: object = None,
         evaluated_as: str | None = None,
         evaluated_because: str | None = None,
+        delivered_to: object = None,
+        health: str = "healthy",
+        checker: object = None,
+        report: object = None,
     ) -> int:
         """A tool call decision (and its result line when allowed and ``result``); a SQL call
-        the gateway evaluated as another tool names it in ``evaluated_as``."""
+        the gateway evaluated as another tool names it in ``evaluated_as``. A config check passes
+        and an environment is in ``health``, signed by the checker, unless ``checker`` says what the
+        result line carries instead (``{}``: nothing)."""
         resource = "Platform::slopify" if env is None else f"Environment::{env}"
         args = args if args is not None else ({"env": env} if env else {})
         identity = {
@@ -240,6 +269,8 @@ class History:
             because = {} if evaluated_because is None else {"evaluated_because": evaluated_because}
             evaluated = {} if evaluated_as is None else {"evaluated_as": evaluated_as, **because}
             self.held_shown[rid] = {"args_sha256": sha256_json(args), **evaluated}
+        given = args.get("config") if isinstance(args, dict) else None
+        config = None if given is None else sha256_json(given)
         number, receipt = self._decision(
             principal,
             tool,
@@ -248,12 +279,28 @@ class History:
             **{k: v for k, v in identity.items() if k not in ("principal", "tool")},
             **({} if evaluated_as is None else {"evaluated_as": evaluated_as}),
             **({} if evaluated_because is None else {"evaluated_because": evaluated_because}),
+            **({} if delivered_to is None else {"delivered_to": delivered_to}),
+            **({} if report is None else {"report": report}),
+            **({} if config is None else {"config_sha256": config}),
         )
         if decision == "allow" and result:
-            self.result(receipt, identity)
+            if checker is None:
+                checker = self._signed(receipt, tool, env, config, health)
+            self.result(receipt, identity, **({"checker": checker} if checker else {}))
         return number
 
-    def result(self, receipt: str, identity: dict[str, object], ok: bool = True) -> int:
+    def _signed(
+        self, receipt: str, tool: str, env: str | None, config: str | None, health: str
+    ) -> dict[str, object]:
+        if tool == "run_safety_checks" and config is not None:
+            return attestation(receipt, SafetyResult(config, (), "0" * 64), self.ts)
+        if env is not None and (tool == "get_health" or config is not None):
+            return attestation(receipt, HealthResult({env: Probed(health, config)}), self.ts)
+        return {}
+
+    def result(
+        self, receipt: str, identity: dict[str, object], ok: bool = True, **more: object
+    ) -> int:
         return self._append(
             "result",
             receipt_id=receipt,
@@ -261,6 +308,7 @@ class History:
             result_sha256=sha256_json({"ok": ok}),
             error=None,
             **identity,
+            **more,
         )
 
     def request_id(self, tool: str, env: str, principal: str = AGENT, args: object = None) -> str:
@@ -268,7 +316,7 @@ class History:
         return sha256_json({"principal": principal, "tool": tool, "args": args})[:32]
 
     def check(self) -> CheckReport:
-        return check_log(self.path, KEY.encode(), BUNDLE, EVIDENCE)
+        return check_log(self.path, KEY.encode(), BUNDLE, EVIDENCE, checker_key=CHECKER_PUBLIC)
 
 
 @pytest.fixture

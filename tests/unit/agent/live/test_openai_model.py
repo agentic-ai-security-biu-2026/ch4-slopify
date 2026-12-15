@@ -9,11 +9,11 @@ from typing import Any
 import pytest
 
 from agent.live.loop import Harness, LoopOptions
-from agent.live.model import ModelError, UserText
-from agent.live.openai_model import OpenAICompatibleModel, completions_url
 from agent.live.scenarios import LIVE_SCENARIOS
 from agent.live.tools import tool_specs
 from agent.live.world import start_world
+from clausewall.llm.model import ModelError, UserText
+from clausewall.llm.openai_model import OpenAICompatibleModel, completions_url
 
 
 class FakeServer:

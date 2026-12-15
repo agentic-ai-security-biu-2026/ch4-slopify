@@ -2,15 +2,15 @@
 an unpriced model is refused (never counted as free), and a call is refused before it is sent
 when this run's spend plus the call's worst case would pass ``--max-usd``.
 
-Prices are the project's own: ``agent.live.pricing`` for Claude models, the second reader's
+Prices are the project's own: ``clausewall.llm.pricing`` for Claude models, the second reader's
 table (``clausewall.second_reader.client``) for the OpenAI-compatible models it already priced.
 Worst case of a call: its prompt at two characters a token, plus ``max_tokens`` of output.
 """
 
 from dataclasses import dataclass
 
-from agent.live.model import Usage
-from agent.live.pricing import PRICES as CLAUDE_PRICES
+from clausewall.llm.model import Usage
+from clausewall.llm.pricing import PRICES as CLAUDE_PRICES
 from clausewall.second_reader.client import CHARS_PER_TOKEN_WORST
 from clausewall.second_reader.client import PRICES as OPENAI_PRICES
 

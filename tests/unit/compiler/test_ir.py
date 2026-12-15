@@ -6,7 +6,7 @@ import pytest
 from pydantic import ValidationError
 
 from clausewall.compiler.clauses import split_clauses
-from clausewall.compiler.ir import (
+from clausewall.ir import (
     RULE,
     SCHEMA_PATH,
     Calendar,
@@ -35,7 +35,7 @@ def without(data: dict, path: str) -> dict:
 
 
 def test_schema_file_is_up_to_date() -> None:
-    assert SCHEMA_PATH.read_text() == schema_text(), "run: python -m clausewall.compiler.ir"
+    assert SCHEMA_PATH.read_text() == schema_text(), "run: python -m clausewall.ir"
 
 
 @pytest.mark.parametrize("clause_id", IDS)

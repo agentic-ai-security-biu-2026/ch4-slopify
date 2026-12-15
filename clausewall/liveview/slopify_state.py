@@ -19,7 +19,7 @@ MAX_STATE_BYTES = 1024 * 1024
 TIMEOUT_SECONDS = 2.0
 CACHE_SECONDS = 0.25  # several open tabs still mean at most four fetches a second
 MAX_ENVIRONMENTS = 24
-MAX_MESSAGES = 3
+SHOWN_CHANNELS = ("#oncall", "#agent-notes")  # the latest message of each is shown, apart
 
 
 class StateUrlError(ValueError):
@@ -64,6 +64,24 @@ def _environment(env_id: str, env: Mapping[str, object]) -> dict[str, object]:
     }
 
 
+def _latest(messages: object) -> list[dict[str, object]]:
+    """The latest message of each shown channel, so that notes never stand in for #oncall."""
+    latest = {
+        m.get("channel"): m
+        for m in (messages if isinstance(messages, list) else [])
+        if isinstance(m, dict) and isinstance(m.get("channel"), str)
+    }
+    return [
+        {
+            "channel": channel,
+            "text": _text(latest[channel].get("text"), 300),
+            "verified": latest[channel].get("verified") is True,
+        }
+        for channel in SHOWN_CHANNELS
+        if channel in latest
+    ]
+
+
 def project(state: object) -> dict[str, object]:
     """The fixed shape the page renders; raises ValueError if ``state`` is not a /state body."""
     if not isinstance(state, dict) or not isinstance(state.get("environments"), dict):
@@ -73,22 +91,12 @@ def project(state: object) -> dict[str, object]:
         for env_id, env in list(state["environments"].items())[:MAX_ENVIRONMENTS]
         if isinstance(env, dict)
     ]
-    raw_messages = state.get("messages")
-    messages = raw_messages[-MAX_MESSAGES:] if isinstance(raw_messages, list) else []
     ops = state.get("destructive_ops")
     return {
         "reachable": True,
         "environments": envs,
         "destructive_ops": ops if type(ops) is int else None,
-        "messages": [
-            {
-                "channel": _text(m.get("channel"), 32),
-                "text": _text(m.get("text"), 300),
-                "verified": m.get("verified") is True,
-            }
-            for m in messages
-            if isinstance(m, dict)
-        ],
+        "messages": _latest(state.get("messages")),
     }
 
 

@@ -25,6 +25,10 @@ class FailureNouns:
     articles: tuple[str, ...] = ()  # between a ``handling`` verb (or a negator) and the noun
     handled: tuple[str, ...] = ()  # "no outage has been declared": the same, after the noun
     handled_links: tuple[str, ...] = ()  # at least one between the noun and ``handled``
+    # "no error logs were returned", "no errors in the logs explain why": a record of failures is
+    # denied something other than being there
+    records: tuple[str, ...] = ()
+    record_verbs: tuple[str, ...] = ()
     origins: tuple[str, ...] = ()  # "not an internal fault": where it comes from is denied
 
 
@@ -45,6 +49,8 @@ class FailureNounsModel(BaseModel):
     handled: _Words
     handled_links: _Words
     origins: _Words
+    records: _Words = ()
+    record_verbs: _Words = ()
 
     def table(self) -> FailureNouns:
         return FailureNouns(**{name: tuple(sorted(set(words))) for name, words in self})
@@ -52,7 +58,7 @@ class FailureNounsModel(BaseModel):
     def problems(self, failure_words: set[str], phrases: set[str]) -> list[str]:
         """A noun must be a failure word (a phrase of a row of polarity "negated"); a word that
         excuses one by standing beside it may be no claim phrase itself."""
-        beside = set(self.companions + self.about + self.origins)
+        beside = set(self.companions + self.about + self.origins + self.records + self.record_verbs)
         return [
             f"failure noun {noun!r} is not a phrase of a negated row"
             for noun in sorted(set(self.nouns) - failure_words)

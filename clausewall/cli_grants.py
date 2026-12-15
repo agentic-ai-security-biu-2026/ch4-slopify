@@ -1,22 +1,14 @@
-"""`clausewall pending`, `clausewall approve <request_id>`, `clausewall elevate <agent>`: an
-engineer's view of what is held, and the two keys.
+"""`clausewall pending`, `clausewall approve <request_id>`, `clausewall elevate <agent>`: what is
+held, and an engineer's two keys (HTTP clients for docs/CONTRACTS.md sections 2.3, 2.4, 2.7).
 
-Tiny HTTP clients for the gateway's endpoints (docs/CONTRACTS.md sections 2.3, 2.4, 2.7). The
-bearer token is read ONLY from the environment, never from the command line, so it does not end
-up in shell history or in the process list. `approve` first shows what the request really is,
-as the gateway holds it (what a SQL call is evaluated as and why, first and in capitals; tool,
-environment and tier, who asked, args, which rules held it), and on a terminal asks before
-approving; `--yes` skips the question for scripts, but never over args that were cut for length:
-`--full` (also `clausewall pending <id> --full`) shows them whole. Everything the gateway sends
-back is printed with non-printable characters escaped. `approve` signs exactly the record it
-showed with the engineer's Ed25519 key (`--key`, else $CLAUSEWALL_SIGNING_KEY, else their lab
-key), at the gateway time the lookup named: the token alone approves nothing. It signs only what
-it could check: args shown whole that hash to `args_sha256`, a resource that is the environment
-shown, and an `evaluated_as` it reads the same way itself (`clausewall.gateway.sql_reading`); a
-gateway that shows one call and asks for a signature over another is refused. `elevate` looks up
-the agent's current session (`POST /pending {"agent"}`) and signs it the same way. The token and
-signatures go only over https, or plain http to this machine or the compose service `gateway`
-(`--insecure-http` to override). Exit 0 on success, else 1.
+- The bearer token comes only from the environment, and goes only over https or plain http to this
+  machine or the compose service `gateway` (`--insecure-http` overrides).
+- `approve` shows the request as the gateway holds it, asks (`--yes` skips the question), and signs
+  that record with the engineer's Ed25519 key. It signs only what it checked itself (`check_shown`):
+  args shown whole (`--full` for long ones), the environment shown, and the same reading of the SQL.
+- `elevate` signs the agent's current session as the gateway names it.
+
+Text from the gateway is printed with non-printable characters escaped. Exit 0 on success, else 1.
 """
 
 import argparse
@@ -32,6 +24,7 @@ from clausewall.gateway.sql_reading import UnreadableSqlError, evaluation
 from clausewall.gateway.upstream import UpstreamError, post_json
 from clausewall.printable import printable
 from clausewall.signing import SigningError, approver_key, sign_approval, sign_elevation
+from clausewall.sql_statements import STATEMENTS_FILE, Statement, load_statements
 
 URL_ENV = "CLAUSEWALL_URL"
 TOKEN_ENV = "CLAUSEWALL_ENGINEER_TOKEN"
@@ -41,6 +34,8 @@ YES = frozenset({"y", "yes"})
 # Hosts plain http may reach: this machine, and the gateway's service name in compose.yaml.
 PLAIN_HTTP_HOSTS = frozenset({"localhost", "127.0.0.1", "::1", "gateway"})
 PLATFORM_RESOURCE = "Platform::slopify"
+POLICIES_ENV = "CLAUSEWALL_POLICIES"  # the engineer's own copy of the policy set
+_OWN_POLICIES = Path(__file__).resolve().parent.parent / "policies"
 
 
 def _safe(value: object) -> str:
@@ -62,7 +57,7 @@ def _approvals(record: Mapping[str, object]) -> str:
 
 def _evaluated(record: Mapping[str, object]) -> list[str]:
     """The line that says what the gateway really evaluates: a SQL call held as another tool
-    ("DELETE with no WHERE" under db_write is held as drop_database), first and in capitals."""
+    (a db_write that is no approved statement is held as drop_database), first and in capitals."""
     evaluated = record.get("evaluated_as")
     if not evaluated:
         return []
@@ -214,24 +209,21 @@ def _pending(args: argparse.Namespace) -> int:
 
 
 def _confirmed(args: argparse.Namespace, record: Mapping[str, object]) -> bool:
-    """Approve only what was shown: never ``--yes`` over args that were cut (``--full`` first);
-    on a terminal, ask (and say when part of the args was not shown)."""
-    cut = record.get("args_truncated") is True
+    """Approve only a call shown whole (cut args are refused at once, never asked about), after
+    the engineer says yes on a terminal or with ``--yes``."""
+    if record.get("args_truncated") is True:
+        print(
+            "ERROR part of the args was not shown, and only a call shown whole can be approved. "
+            f"See it all: clausewall approve {_safe(record.get('request_id'))} --full",
+            file=sys.stderr,
+        )
+        return False
     if args.yes:
-        if cut:
-            print(
-                "ERROR the args shown are cut: --yes approves only a call shown whole "
-                "(add --full); nothing approved",
-                file=sys.stderr,
-            )
-        return not cut
+        return True
     if not sys.stdin.isatty():
         print("ERROR not a terminal: nothing approved (pass --yes to approve)", file=sys.stderr)
         return False
-    question = "Approve exactly this request?"
-    if cut:
-        question = "Part of the args was NOT shown (rerun with --full). Approve anyway?"
-    return input(f"{question} [y/N] ").strip().casefold() in YES
+    return input("Approve exactly this request? [y/N] ").strip().casefold() in YES
 
 
 def _approve(args: argparse.Namespace) -> int:
@@ -276,6 +268,16 @@ def _shown_args(record: Mapping[str, object]) -> dict[str, object]:
     return args
 
 
+def _own_statements() -> Mapping[str, Statement]:
+    """The approved writes as the engineer's own copy of the policy set has them, never the
+    gateway's word; with no copy none is approved, so every write reads as a drop."""
+    path = Path(os.environ.get(POLICIES_ENV) or _OWN_POLICIES) / STATEMENTS_FILE
+    try:
+        return load_statements(path.read_bytes()) if path.exists() else {}
+    except (OSError, ValueError) as exc:
+        raise SigningError(f"cannot read {STATEMENTS_FILE}: {exc}") from exc
+
+
 def check_shown(record: Mapping[str, object]) -> None:
     """Refuse (SigningError) to sign a record whose signed fields are not what was shown: the
     args whole and hashing to ``args_sha256``; the resource the environment shown (or the
@@ -288,7 +290,7 @@ def check_shown(record: Mapping[str, object]) -> None:
     if not isinstance(tool, str):
         raise SigningError("the request names no tool")
     try:
-        read = evaluation(tool, args)
+        read = evaluation(tool, args, _own_statements())
     except UnreadableSqlError as exc:
         raise SigningError(f"the SQL shown cannot be read here: {exc}") from exc
     own = read.tool == tool
@@ -355,7 +357,7 @@ def add_grant_commands(commands: "argparse._SubParsersAction[argparse.ArgumentPa
     approve.add_argument(
         "--yes",
         action="store_true",
-        help="do not ask (for scripts); refused when the args shown are cut, unless --full",
+        help="do not ask (for scripts)",
     )
     for parser in (pending, approve):
         parser.add_argument(

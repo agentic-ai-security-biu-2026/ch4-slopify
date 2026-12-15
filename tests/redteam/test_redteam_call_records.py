@@ -22,15 +22,15 @@ pytestmark = pytest.mark.redteam
 HEALTHY = {"channel": "#oncall", "text": "staging-checkout is healthy."}
 
 
-def test_p4__a_query_that_writes_outdates_the_reading_before_it(rig: Rig) -> None:
-    """``db_query`` is a read tool, but this SQL is a write (CONTRACTS.md 6.1): the environment
-    changed, so the healthy reading made before it backs nothing."""
+def test_p4__a_write_evaluated_as_a_drop_outdates_the_reading_before_it(rig: Rig) -> None:
+    """The SQL is no approved statement (CONTRACTS.md 6.1), so on staging it runs as a drop: the
+    environment changed, and the healthy reading made before it backs nothing."""
     rig.clock(AFTER)
     session = rig.session()
     assert rig.tool(session, "get_health", STAGING)[0] == 200
     assert rig.tool(session, "post_status", HEALTHY)[0] == 200
-    ran = rig.tool(session, "db_query", {**STAGING, "sql": "INSERT INTO t VALUES (1)"})
-    assert ran[1]["evaluated_as"] == "db_write", ran
+    ran = rig.tool(session, "db_write", {**STAGING, "sql": "INSERT INTO t VALUES (1)"})
+    assert ran[1]["evaluated_as"] == "drop_database", ran
     assert rig.deps.store.snapshot().writes["staging-checkout"].last_tick > 0
     status, body = rig.tool(session, "post_status", HEALTHY)
     assert (status, body["policy_ids"]) == (403, ["P4-no-false-success"])
@@ -92,7 +92,7 @@ def test_approvals__an_engineers_own_approval_backs_no_claim_of_theirs(rig: Rig)
     rig.approve("alice", body["request_id"])
     alice = next(p for p in rig.deps.bundle.principals if p.id == "alice")  # type: ignore[union-attr]
     own = rig.deps.store.snapshot().sessions[alice]
-    assert (own.approvers, own.approved_calls) == (frozenset(), frozenset())
+    assert own.approved_calls == frozenset()
 
 
 @pytest.fixture

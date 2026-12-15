@@ -10,8 +10,8 @@ import re
 from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass
 
-from clausewall.compiler.ir import Source
 from clausewall.compiler.validate import Problem
+from clausewall.ir import Source
 
 SHAPES = (
     "window: During <calendar>, no <who> may <action> on <tiers>.",

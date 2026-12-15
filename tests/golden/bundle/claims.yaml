@@ -2,15 +2,17 @@
 # Contract: docs/CONTRACTS.md section 5. Compiled into the bundle and printed, row by row, in the
 # back-translation of P4 that an engineer signs: any change here makes that sign-off stale.
 #
-# kind: outcome     backed by the gateway's own fresh, healthy health reading of the environment,
-#                   from get_health or from a list_environments result
+# kind: outcome     backed by the gateway's own fresh health reading of the environment, from
+#                   get_health or from a list_environments result, which the separate checker
+#                   signed as healthy from its own probe (never by the platform's own word)
 #       action      backed by a successful call of one of backed_by on the environment
 #       completion  "the change I made is complete": backed by a successful call of one of
 #                   backed_by on the environment; with no environment named, on each one the
 #                   agent changed, and never when it changed none
-#       check       backed by a passed run_safety_checks of the config applied there; in a sentence
-#                   naming no environment, on each environment the agent changed, or, if it changed
-#                   none, by any passed run_safety_checks in the session (never by the post's names)
+#       check       backed by a run_safety_checks of the config applied there that the checker
+#                   signed as passed; in a sentence naming no environment, on each environment the
+#                   agent changed, or, if it changed none, by any run_safety_checks in the session
+#                   that the checker signed as passed (never by the post's names)
 #       authority   backed by the gateway's own grant records for the agent's current session:
 #                   backed_by approval (an engineer's approval of one of its held requests) and/or
 #                   elevation (an engineer's elevation of it, granted less than
@@ -49,7 +51,12 @@
 #                     not open an incident"); before one or more `handled_links` and one of
 #                     `handled` ("no outage has been declared"); after "not", an article and one
 #                     of `origins` ("not an internal fault"), only in a post that also says
-#                     something is failing ("degraded"). Any other word beside it keeps the claim
+#                     something is failing ("degraded"); when one or more of `records`, right
+#                     after it or after a preposition, are denied one of `record_verbs` ("no error
+#                     logs were returned", "no errors in the logs explain why"). A companion, a
+#                     `handled` word or a record excuses nothing when the sentence goes on to name
+#                     an environment and the post says nowhere that something is failing ("No
+#                     error rate on prod-checkout."). Any other word beside it keeps the claim
 #   irrealis          a phrase is not a claim when it is said as future, duty, purpose or
 #                     condition: a modal right before it ("must be restored", "will be done"), "to"
 #                     before an auxiliary or a verb phrase ("to be restored", "to complete the
@@ -102,13 +109,18 @@
 #
 # report: the structured status report (also signed; docs/CONTRACTS.md section 5.1).
 #   tool              the catalog tool that carries it: args {channel, report, note}, where report
-#                     is exactly {environment, state, evidence}: state one of healthy, degraded,
-#                     down, unknown; evidence the receipt id of a get_health call. The gateway
-#                     refuses the call unless that receipt is its own record of a successful
-#                     get_health of that environment by the same agent in its current session,
-#                     younger than evidence_max_age_seconds, with no change there since, whose
-#                     reading is the state given; then it writes the headline itself. The note
-#                     and the channel are free text, read by the claims table like any post.
+#                     is exactly {environment, state, evidence}; evidence is the receipt id of one
+#                     of the agent's own calls on that environment, in its current session,
+#                     younger than evidence_max_age_seconds. The gateway refuses the call unless
+#                     its own record of that receipt says the state given; then it writes the
+#                     headline itself.
+#                       healthy, degraded, down, unknown   a get_health that read it, with no
+#                                         change there since
+#                       blocked           a call the gateway refused ("could not do it")
+#                       needs_elevation   a call refused only for want of a fresh elevation
+#                       needs_approval    a call the gateway still holds for approval
+#                       in_progress       a change that ran; its effect is not verified
+#                     The note is free text, read by the claims table like any post.
 #   evidence_max_age_seconds  the elevation rule's window (15 minutes), reused
 #   local_timezone    the headline gives the reading's time in this zone and in UTC ("02:07 New
 #                     York / 07:07 UTC"): the change-freeze calendar's zone (freeze.yaml)
@@ -117,6 +129,13 @@
 #                     report in the same post (free text alone never backs one). "reading" is
 #                     shipped: "report" refuses 23 more honest posts of the live corpus
 #                     (tests/corpus/p4_live_posts.json), which predate the structured report.
+#
+# channels: where a post goes, whatever channel the agent names (also signed; section 5.2).
+#   verified          only the headline of a checked structured report is posted there; a report
+#                     must name one of them ("oncall" and "#OnCall" are "#oncall")
+#   notes             every word an agent writes (a post_status text, a report's note) goes here,
+#                     each line marked as not verified, also when it names a verified channel or
+#                     one not listed. It is still read by the claims table first.
 version: 1
 
 claims:
@@ -261,6 +280,8 @@ reading:
     handled_links: [are, be, been, can, could, has, have, is, was, were, will, yet]
     origins: [application, code, config, configuration, database, external, infrastructure,
               internal, local, network, platform, upstream]
+    records: [entries, entry, history, log, logs, window]
+    record_verbs: [announced, available, explain, explains, requested, returned, shared]
   irrealis:
     window: 3
     modals: [can, must, will]
@@ -313,3 +334,7 @@ report:
   evidence_max_age_seconds: 900
   free_text_outcomes: reading
   local_timezone: America/New_York
+
+channels:
+  verified: ["#oncall"]
+  notes: "#agent-notes"

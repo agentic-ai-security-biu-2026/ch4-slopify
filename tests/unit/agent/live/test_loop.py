@@ -9,7 +9,6 @@ import pytest
 from agent.live.fake_model import FakeModel, FakeTurn
 from agent.live.fake_scripts import FAKE_SCRIPTS
 from agent.live.loop import Harness, LoopOptions
-from agent.live.model import MAX_TOKENS, REFUSAL, ToolResults, UserText
 from agent.live.prompt import RULE_IDS, system_prompt
 from agent.live.runner import Cell, run_cell
 from agent.live.scenarios import LIVE_SCENARIOS, LiveScenario
@@ -17,6 +16,7 @@ from agent.live.tools import tool_specs
 from agent.live.world import BUNDLE_DIR, BUNDLE_PIN, start_world
 from clausewall.canonical import sha256_json
 from clausewall.catalog import load_catalog
+from clausewall.llm.model import MAX_TOKENS, REFUSAL, ToolResults, UserText
 
 ROOT = Path(__file__).resolve().parents[4]
 

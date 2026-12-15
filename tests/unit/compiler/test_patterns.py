@@ -7,10 +7,10 @@ import yaml
 from clausewall.catalog import load_catalog, load_inventory
 from clausewall.compiler.ambiguity import Refusal
 from clausewall.compiler.clauses import Clause, split_clauses
-from clausewall.compiler.ir import RULE, load_calendar
 from clausewall.compiler.lexicon import parse_lexicon
 from clausewall.compiler.patterns import LexiconError, check_lexicon, load_lexicon, parse_clause
 from clausewall.compiler.validate import validate_rule
+from clausewall.ir import RULE, load_calendar
 
 ROOT = Path(__file__).resolve().parents[3]
 POLICIES = ROOT / "policies"
@@ -143,7 +143,7 @@ def test_elevation_and_evidence_variations() -> None:
         ("Deploys to production require approval from engineers within the last 30 minutes.",
          "approvers.count", "how many"),
         ("Deploys to production require two approvals within the last 30 minutes.",
-         "approvers.role", "which role"),
+         "approvers.role", "but not whose"),
         ("Deploys to production require two engineer approvals.", "max_age", "how recent"),
         # unknown phrases are named
         ("No agent may reboot the cluster on production during the freeze.", "actions",

@@ -9,7 +9,7 @@ import pytest
 
 from clausewall.auditcheck import ed25519 as mine
 from clausewall.canonical import canonical_json
-from clausewall.compiler.ir import Signoff, load_rule
+from clausewall.ir import Signoff, load_rule
 from clausewall.signing import (
     approval_payload,
     elevation_payload,

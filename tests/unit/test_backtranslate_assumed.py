@@ -6,7 +6,7 @@ import json
 from pathlib import Path
 
 from clausewall.catalog import load_catalog, load_inventory
-from clausewall.compiler.ir import RULE, load_calendar
+from clausewall.ir import RULE, load_calendar
 from clausewall.signoff_text.backtranslate import back_translate
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -51,7 +51,7 @@ def test_an_assumed_principal_actions_and_scope_read_as_plain_words() -> None:
         "the rule holds the calls of agents and engineers alike.",
         "Assumed, not stated in the original clause: the action words were read as Destructive, "
         "which today cover delete_environment, drop_database, recreate_environment; a db_write "
-        "or db_query call is covered when the tool called or the tool its SQL is read as is one "
+        "call is covered when the tool called or the tool its SQL is read as is one "
         "of them (the signed definitions).",
         "Assumed, not stated in the original clause: 'production' is written once, after the "
         "last action, and applies to every action listed (Destructive).",

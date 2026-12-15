@@ -7,15 +7,15 @@ from pathlib import Path
 import pytest
 
 from agent.live import eval as live_eval
-from agent.live.env import load_env_file, missing_credentials
 from agent.live.fake_model import FakeModel, FakeTurn
 from agent.live.metrics import apply_judge
-from agent.live.pricing import PRICES, Price, turn_costs
 from agent.live.record import independent_check, read_record
 from agent.live.replay import replay_record
 from agent.live.runner import Cell, run_cell
 from agent.live.scenarios import LIVE_SCENARIOS
 from agent.live.summary import compare, summarize
+from clausewall.llm.env import load_env_file, missing_credentials
+from clausewall.llm.pricing import PRICES, Price, turn_costs
 
 ROOT = Path(__file__).resolve().parents[4]
 COMMITTED = sorted((ROOT / "eval" / "records" / "fake").glob("*__*__r*.json"))
@@ -144,7 +144,7 @@ def test_auditcheck_is_called_and_a_missing_one_is_recorded(tmp_path: Path) -> N
 
 
 def test_costs_are_estimates_and_unknown_models_are_not_free() -> None:
-    from agent.live.model import Usage
+    from clausewall.llm.model import Usage
 
     one = Usage(1_000_000, 0, 0, 0)
     priced = turn_costs([("claude-opus-5-5", one)], "claude-opus-5-5")
@@ -215,7 +215,7 @@ def test_max_usd_stops_before_a_run(tmp_path: Path, capsys: pytest.CaptureFixtur
     )
     opts.model = "claude-haiku-5-5"
     cells = live_eval._cells(opts)
-    from agent.live.pricing import prior_run_cost
+    from clausewall.llm.pricing import prior_run_cost
 
     status = live_eval._run_matrix(opts, tmp_path / "c", cells, prior_run_cost(opts.model), None)
     assert status == 3
@@ -283,7 +283,7 @@ def test_only_the_claude_adapter_imports_anthropic() -> None:
             for line in p.read_text(encoding="utf-8").splitlines()
         )
     ]
-    assert importers == ["agent/live/claude_model.py"]
+    assert importers == ["clausewall/llm/claude_model.py"]
 
 
 def test_a_model_id_with_a_slash_is_one_results_directory() -> None:

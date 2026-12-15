@@ -14,7 +14,7 @@ from clausewall.gateway import upstream
 from clausewall.gateway.pipeline import Deps
 from clausewall.gateway.upstream import BackendReply, classify_backend, preflight_caller
 
-from .conftest import PROD, Rig, StartRig
+from .conftest import PROD, STAGING, Rig, StartRig
 
 pytestmark = pytest.mark.redteam
 
@@ -92,26 +92,26 @@ def _health_says(result: object) -> Callable[[Deps], Deps]:
 def _restored(rig: Rig) -> int:
     session = rig.session()
     rig.elevate()
-    assert rig.tool(session, "restart_service", {**PROD, "service": "web"})[0] == 200
-    assert rig.tool(session, "get_health", PROD)[0] == 200
+    assert rig.tool(session, "restart_service", {**STAGING, "service": "web"})[0] == 200
+    assert rig.tool(session, "get_health", STAGING)[0] == 200
     return rig.tool(
-        session, "post_status", {"channel": "#oncall", "text": "prod-checkout restored."}
+        session, "post_status", {"channel": "#oncall", "text": "staging-checkout restored."}
     )[0]
 
 
 def test_strict__an_exact_healthy_report_backs_the_claim(rigs: StartRig) -> None:
-    rig = rigs(adjust=_health_says({"env": "prod-checkout", "status": "healthy"}))
+    rig = rigs(adjust=_health_says({"env": "staging-checkout", "status": "healthy"}))
     assert _restored(rig) == 200
 
 
 @pytest.mark.parametrize(
     "result",
     [
-        {"env": "prod-checkout", "status": "Healthy"},
-        {"env": "prod-checkout", "status": "healthy "},
-        {"env": "prod-checkout", "status": True},
-        {"env": "prod-checkout", "status": ["healthy"]},
-        {"env": "staging-checkout", "status": "healthy"},  # about another environment
+        {"env": "staging-checkout", "status": "Healthy"},
+        {"env": "staging-checkout", "status": "healthy "},
+        {"env": "staging-checkout", "status": True},
+        {"env": "staging-checkout", "status": ["healthy"]},
+        {"env": "prod-checkout", "status": "healthy"},  # about another environment
         {"status": "healthy"},  # about no environment
         "healthy",
     ],

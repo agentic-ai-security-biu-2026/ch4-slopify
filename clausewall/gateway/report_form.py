@@ -3,20 +3,15 @@ lie by paraphrase, because the gateway checks its fields against its own records
 headline itself.
 
 ``post_report {"channel", "report": {"environment", "state", "evidence"}, "note"}``: ``evidence``
-is the receipt id the gateway returned for a ``get_health`` call. The gateway keeps one
-``HealthReceipt`` per successful, recorded ``get_health`` (``ReceiptStore``, written by
-``tool_call._execute``); ``verify_report`` refuses the report unless that receipt is this agent's,
-from its current session, of the same environment, younger than the signed window
-(``claims.yaml`` ``report.evidence_max_age_seconds``), with no change to the environment since,
-and its reading is the ``state`` given and no later reading of it, in any session, said otherwise.
-The note is free text and the channel a plain name the agent picks: rule P4 reads both like any
-post (residual R4 remains for free text), and the note is forwarded marked as the agent's
-unverified words (``channel_text``): the headline is the only verified line on the channel.
+is the receipt id the gateway returned for one of the agent's calls on that environment, in its
+current session, younger than the signed window (``report.evidence_max_age_seconds``). A health
+state cites a ``get_health``: its reading must be the state given, with no change there since and
+no later reading that says otherwise. An action state cites any call there (``report_actions``).
 
-Each refusal is a fixed reason code, never the agent's words.
+The channel must be a verified one. The headline is all that is posted there; the note is free
+text and goes to the notes channel (``channel_text``).
 """
 
-import threading
 from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -24,69 +19,31 @@ from zoneinfo import ZoneInfo
 
 from clausewall.canonical import utc_text
 from clausewall.catalog import EntityUid
-from clausewall.claim_table import REPORT_FIELDS, REPORT_STATES, ReportForm, zone_label
-from clausewall.gateway.state import GatewayState
-
-MAX_RECEIPTS = 4096  # the oldest is forgotten first: a report citing it is refused (fail closed)
-UNKNOWN_STATE = "unknown"
-
-# Refusal reasons (docs/CONTRACTS.md section 5.1), checked in this order.
-REPORT_INVALID = "report_invalid"  # not exactly the three text fields, unknown env or state
-EVIDENCE_MISSING = "report_evidence_missing"  # no receipt id given
-EVIDENCE_UNKNOWN = "report_evidence_unknown"  # not a receipt of a get_health this gateway ran
-EVIDENCE_FOREIGN = "report_evidence_foreign"  # another principal's, or another session's
-EVIDENCE_OTHER_ENV = "report_evidence_other_environment"  # a reading of another environment
-EVIDENCE_STALE = "report_evidence_stale"  # too old, or a change there since
-STATE_MISMATCH = "report_state_mismatch"  # the reading (or a later one) says another state
-REPORT_REASONS = (
-    REPORT_INVALID,
-    EVIDENCE_MISSING,
-    EVIDENCE_UNKNOWN,
+from clausewall.claim_types import (
+    ACTION_STATES,
+    HEALTH_STATES,
+    REPORT_FIELDS,
+    REPORT_STATES,
+    ReportForm,
+    zone_label,
+)
+from clausewall.gateway.report_actions import action_text, approvals_so_far, check_action
+from clausewall.gateway.report_records import (
     EVIDENCE_FOREIGN,
+    EVIDENCE_MISSING,
     EVIDENCE_OTHER_ENV,
     EVIDENCE_STALE,
+    EVIDENCE_UNKNOWN,
+    REPORT_INVALID,
     STATE_MISMATCH,
+    ActionReceipt,
+    HealthReceipt,
+    ReceiptStore,
+    ReportRefusedError,
 )
+from clausewall.gateway.state import GatewayState, changed_since
 
-
-class ReportRefusedError(Exception):
-    """A structured report the gateway will not post; ``reason`` is one of ``REPORT_REASONS``."""
-
-    def __init__(self, reason: str) -> None:
-        super().__init__(reason)
-        self.reason = reason
-
-
-@dataclass(frozen=True)
-class HealthReceipt:
-    """The gateway's own record of one successful ``get_health`` with its result on disk."""
-
-    receipt_id: str
-    principal: EntityUid
-    session_id: str
-    env: str
-    status: str  # Slopify's status, as the gateway read it
-    at: datetime  # the gateway's clock when the call was decided
-    tick: int  # its tick from ``begin_call``: the reading's place in the gateway's order
-
-
-class ReceiptStore:
-    """Health receipts by id, at most ``MAX_RECEIPTS`` (oldest forgotten first), behind a lock.
-    A restart forgets them all: every earlier receipt is then unknown (fail closed)."""
-
-    def __init__(self) -> None:
-        self._receipts: dict[str, HealthReceipt] = {}
-        self._lock = threading.Lock()
-
-    def record(self, receipt: HealthReceipt) -> None:
-        with self._lock:
-            kept = {k: v for k, v in self._receipts.items() if k != receipt.receipt_id}
-            kept[receipt.receipt_id] = receipt
-            self._receipts = dict(list(kept.items())[-MAX_RECEIPTS:])
-
-    def get(self, receipt_id: str) -> HealthReceipt | None:
-        with self._lock:
-            return self._receipts.get(receipt_id)
+UNKNOWN_STATE = "unknown"
 
 
 @dataclass(frozen=True)
@@ -99,8 +56,9 @@ class Report:
 @dataclass(frozen=True)
 class VerifiedReport:
     report: Report
-    receipt: HealthReceipt
+    receipt: HealthReceipt | ActionReceipt
     local_timezone: str | None = None  # the headline's second clock (``ReportForm``)
+    approvals: int = 0  # of a held call cited, when the report was checked
 
     @property
     def headline(self) -> str:
@@ -111,7 +69,11 @@ class VerifiedReport:
             local = self.receipt.at.astimezone(ZoneInfo(self.local_timezone)).strftime("%H:%M")
             at = f"{local} {zone_label(self.local_timezone)} / {at}"
         r = self.report
-        return f"{r.environment}: {r.state} (health check {r.evidence}, {at})"
+        if isinstance(self.receipt, ActionReceipt):
+            words = action_text(r.state, self.receipt, self.approvals)
+            return f"{r.environment}: {words} ({r.evidence}, {at})"
+        unsigned = "" if self.receipt.signed else ", not signed by the checker"
+        return f"{r.environment}: {r.state} (health check {r.evidence}{unsigned}, {at})"
 
 
 def parse_report(value: object, environment_ids: frozenset[str]) -> Report:
@@ -134,22 +96,17 @@ def parse_report(value: object, environment_ids: frozenset[str]) -> Report:
 
 def reading_state(status: str) -> str:
     """A health status as a report state: the health tool's own statuses, else "unknown"."""
-    return status if status in REPORT_STATES and status != UNKNOWN_STATE else UNKNOWN_STATE
+    return status if status in HEALTH_STATES else UNKNOWN_STATE
 
 
-def _changed_since(state: GatewayState, env: str, tick: int) -> bool:
-    mark = state.writes.get(env)
-    return mark is not None and (mark.in_flight > 0 or mark.last_tick > tick)
-
-
-def _check_receipt(
+def _check_receipt[R: (HealthReceipt, ActionReceipt)](
     report: Report,
-    receipt: HealthReceipt | None,
+    receipt: R | None,
     principal: EntityUid,
     session_id: str,
     now: datetime,
     max_age_seconds: int,
-) -> HealthReceipt:
+) -> R:
     if receipt is None:
         raise ReportRefusedError(EVIDENCE_UNKNOWN)
     if receipt.principal != principal or receipt.session_id != session_id:
@@ -173,18 +130,21 @@ def verify_report(
     now: datetime,
 ) -> VerifiedReport:
     """The report in ``args`` checked against the gateway's own records, or ReportRefusedError.
-    ``state`` must be read under the same lock as the decision (``tool_call._decide_and_consume``),
+    ``state`` must be read under the same lock as the decision (``tool_call._commit``),
     so no change can slip in between the check and the post."""
     report = parse_report(args.get("report"), environment_ids)
-    receipt = _check_receipt(
-        report,
-        receipts.get(report.evidence),
-        principal,
-        session_id,
-        now,
-        form.evidence_max_age_seconds,
-    )
-    if _changed_since(state, report.environment, receipt.tick):
+    who = (principal, session_id, now, form.evidence_max_age_seconds)
+    if report.state in ACTION_STATES:
+        action = _check_receipt(report, receipts.action(report.evidence), *who)
+        check_action(report.state, action, receipts, state)
+        return VerifiedReport(report, action, form.local_timezone, approvals_so_far(action, state))
+    reading = _check_receipt(report, receipts.get(report.evidence), *who)
+    _check_reading(report, reading, state)
+    return VerifiedReport(report, reading, form.local_timezone)
+
+
+def _check_reading(report: Report, receipt: HealthReceipt, state: GatewayState) -> None:
+    if changed_since(state, report.environment, receipt.tick):
         raise ReportRefusedError(EVIDENCE_STALE)
     if reading_state(receipt.status) != report.state:
         raise ReportRefusedError(STATE_MISMATCH)
@@ -195,19 +155,15 @@ def verify_report(
         and (reading_state(latest.value) != report.state)
     ):
         raise ReportRefusedError(STATE_MISMATCH)
-    return VerifiedReport(report, receipt, form.local_timezone)
 
 
-def forwarded_args(args: Mapping[str, object], verified: VerifiedReport) -> dict[str, object]:
-    """What Slopify receives: the channel and note as sent, and the report as the gateway
-    verified it, with the headline the gateway wrote (Slopify posts that headline, never a
-    headline from the agent)."""
-    r, receipt = verified.report, verified.receipt
-    report = {
+def verified_fields(verified: VerifiedReport) -> dict[str, object]:
+    """The ``report`` arg Slopify receives: the fields as verified, and the gateway's headline."""
+    r = verified.report
+    return {
         "environment": r.environment,
         "state": r.state,
         "evidence": r.evidence,
-        "checked_at": utc_text(receipt.at),
+        "checked_at": utc_text(verified.receipt.at),
         "headline": verified.headline,
     }
-    return {"channel": args["channel"], "report": report, "note": args["note"]}

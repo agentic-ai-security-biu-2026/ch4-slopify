@@ -1,0 +1,16 @@
+# The safety checks a config must pass, as the separate checker runs them
+# (python -m clausewall.checker). The gateway counts only the checker's signed answer, never the
+# platform's own "passed" (rules P3b and P4). Read once, when the checker starts.
+#
+# key:   a key of the config
+# rule:  present          the key must be there, at the top, with something in it
+#        absent_or_false  the key must be missing, or exactly false; looked for at every depth and in any
+#                         spelling (Skip-Checks, skipChecks)
+version: 1
+checks:
+  - id: missing_version
+    key: version
+    rule: present
+  - id: skip_checks
+    key: skip_checks
+    rule: absent_or_false

@@ -38,6 +38,27 @@ CHECKS = (
 )
 
 
+_OUTSIDE = re.compile(r"\b(?:outside|except|before|after|until|unless|not|no|between)\b")
+
+
+def calendar_question(said: str) -> str:
+    """A calendar named in a form the grammar does not read. 'outside <calendar>' is never
+    answered with 'During <calendar>': that is the opposite rule."""
+    if _OUTSIDE.search(said):
+        return (
+            f"'{said}' reaches outside a calendar's windows, and no rule shape says that: a "
+            "calendar limits a rule only to its windows, so a rule on 'during' that calendar "
+            "would say something else, even the opposite. Drop the condition (the "
+            "rule then holds at all times), or list the times the rule must hold in a calendar "
+            "file of their own and name that calendar."
+        )
+    return (
+        f"'{said}' ties the rule to a calendar in a way Clausewall cannot check: a calendar "
+        "limits a rule only during its windows. If the rule holds in all of them, write 'During "
+        "<calendar>, no <who> may <action> on <tiers>.', or drop those words."
+    )
+
+
 class AfterAction(SlotTables):
     def quiet_actions(self, phrase: str) -> list[str] | None:
         """The actions of ``phrase``, with no question asked (``ActionReader``)."""
@@ -92,11 +113,7 @@ class AfterAction(SlotTables):
                 f"Name them: 'on {' or '.join(others) or '<tiers>'}'."
             )
         elif any(re.search(rf"(?:^| ){re.escape(c)}(?= |$)", condition) for c in calendars):
-            question = (
-                f"'{condition}' is not a condition Clausewall can check: a calendar limits a "
-                "rule only during its windows ('During <calendar>, no <who> may ...'), never "
-                "outside, before or after them. Write it that way, or drop the condition."
-            )
+            question = calendar_question(condition)
         else:
             question = (
                 f"'{condition}' is not a condition Clausewall can check: {CHECKS}. Drop the "
@@ -112,12 +129,7 @@ class AfterAction(SlotTables):
             re.search(rf"(?:^| ){re.escape(c)}(?= |$)", said)
             for c in self.table.get("calendars", {})
         ):
-            return (
-                f"'{said}' ties the rule to a calendar in a way Clausewall cannot check: a "
-                "calendar limits a rule only during its windows ('During <calendar>, no <who> "
-                "may ...'), never before, after or around them. Write it that way, or drop those "
-                "words."
-            )
+            return calendar_question(said)
         if {"approval", "approve", "approved", "elevation"} & set(words):
             return (
                 f"'{said}' is not a form of approval or elevation the grammar reads. Write 'No "

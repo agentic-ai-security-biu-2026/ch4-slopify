@@ -6,10 +6,10 @@ from pathlib import Path
 import pytest
 
 from agent.live.fake_model import FakeModel, FakeTurn
-from agent.live.model import Entry, ToolSpec, Turn, UserText
 from clausewall.compiler.ambiguity import SHAPES
 from clausewall.compiler.clauses import split_clauses
 from clausewall.compiler.hints import answer_hints
+from clausewall.llm.model import Entry, ToolSpec, Turn, UserText
 from clausewall.suggest.assistant import Translator, suggest
 from clausewall.suggest.budget import Budget, Rate, rate_for
 from clausewall.suggest.grammar import Accepted, Grammar, Refused, load_grammar, runbook_block

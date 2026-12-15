@@ -20,6 +20,7 @@ from pathlib import Path
 
 import cedarpy
 import yaml
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 import clausewall
 from clausewall.bundle import (
@@ -28,13 +29,14 @@ from clausewall.bundle import (
     ENTITIES,
     POLICIES,
     SCHEMA,
+    STATEMENTS,
     TOOLS,
     Bundle,
     load_bundle,
     seal_bundle,
 )
 from clausewall.canonical import sha256_hex, utc_text
-from clausewall.catalog import Catalog, Inventory
+from clausewall.catalog import Catalog, Inventory, parse_catalog
 from clausewall.claim_table import ClaimTable, ClaimTableError, load_claim_table
 from clausewall.compiler.ambiguity import Refusal
 from clausewall.compiler.clauses import Clause, split_runbook
@@ -44,15 +46,6 @@ from clausewall.compiler.emit_cedar import (
     emit_schema,
     policy_ids,
     rule_policies,
-)
-from clausewall.compiler.ir import (
-    AnyRule,
-    ApprovalRule,
-    Calendar,
-    ElevationRule,
-    EvidenceRule,
-    PendingSignoff,
-    Signoff,
 )
 from clausewall.compiler.lexicon import (
     LEXICON_PATH,
@@ -79,6 +72,15 @@ from clausewall.compiler.signoffs import (
     record_signoff,
 )
 from clausewall.compiler.validate import Problem, durations, overlap_problems, validate_rules
+from clausewall.ir import (
+    AnyRule,
+    ApprovalRule,
+    Calendar,
+    ElevationRule,
+    EvidenceRule,
+    PendingSignoff,
+    Signoff,
+)
 from clausewall.signing import (
     KEYS_FILE,
     MANIFEST_KEY,
@@ -134,6 +136,7 @@ class Inputs:
     baseline: str
     lexicon: Lexicon  # the core grammar plus this policy set's vocabulary.yaml
     tools_yaml: bytes  # copied byte for byte into the bundle
+    statements_yaml: bytes | None  # the approved writes, if the set has any; copied likewise
     claims: ClaimTable | None  # claims.yaml of the set, if it has one (checked against tools)
     claims_yaml: bytes | None  # copied byte for byte into the bundle when a rule uses it
     sources: Mapping[str, str]  # relative path -> sha256 of the raw bytes
@@ -229,7 +232,7 @@ def load_inputs(root: Path, runbook: Path | None, policies_dir: Path) -> Inputs:
     raw = {name: (policies_dir / name).read_bytes() for name in files}
     raw[VOCABULARY_NAME] = vocabulary_bytes
     runbook_bytes = runbook.read_bytes() if runbook else b""
-    catalog = Catalog.model_validate(yaml.safe_load(raw[TOOLS]))
+    catalog = _catalog(raw[TOOLS], raw.get(STATEMENTS))
     inventory = Inventory.model_validate(yaml.safe_load(raw[INVENTORY_NAME]))
     try:
         check_lexicon(lexicon, catalog, inventory)
@@ -248,6 +251,7 @@ def load_inputs(root: Path, runbook: Path | None, policies_dir: Path) -> Inputs:
         baseline=raw[BASELINE_NAME].decode("utf-8"),
         lexicon=lexicon,
         tools_yaml=raw[TOOLS],
+        statements_yaml=raw.get(STATEMENTS),
         claims=claims,
         claims_yaml=claims_yaml,
         sources=_source_hashes(root, runbook, runbook_bytes, policies_dir, raw, core_bytes),
@@ -259,8 +263,8 @@ def load_inputs(root: Path, runbook: Path | None, policies_dir: Path) -> Inputs:
 
 def _data_files(policies_dir: Path, calendars: Sequence[str]) -> tuple[str, ...]:
     """The set's files to read (besides the vocabulary): the required ones, then each
-    calendar, claims table and keys file that exists."""
-    optional = (*(f"{name}.yaml" for name in calendars), CLAIMS, KEYS_FILE)
+    calendar, claims table, approved statements and keys file that exists."""
+    optional = (*(f"{name}.yaml" for name in calendars), CLAIMS, STATEMENTS, KEYS_FILE)
     present = (name for name in optional if (policies_dir / name).exists())
     return (TOOLS, INVENTORY_NAME, BASELINE_NAME, *present)
 
@@ -272,6 +276,13 @@ def _read_calendars(raw: Mapping[str, bytes], calendars: Sequence[str]) -> dict[
         for c in calendars
         if f"{c}.yaml" in raw
     }
+
+
+def _catalog(tools: bytes, statements: bytes | None) -> Catalog:
+    try:
+        return parse_catalog(tools, statements)
+    except (ValueError, yaml.YAMLError) as exc:
+        raise BuildError(f"{TOOLS} or {STATEMENTS}: {exc}") from exc
 
 
 def _claim_table(claims_yaml: bytes | None, catalog: Catalog) -> ClaimTable | None:
@@ -420,6 +431,8 @@ def _bundle_files(inputs: Inputs, results: tuple[RuleResult, ...]) -> dict[str, 
         ENTITIES: emit_entities(inputs.inventory).encode("utf-8"),
         TOOLS: inputs.tools_yaml,
     }
+    if inputs.statements_yaml is not None:
+        files[STATEMENTS] = inputs.statements_yaml
     if inputs.claims_yaml is not None and any(uses_claims(r.rule) for r in results):
         files[CLAIMS] = inputs.claims_yaml  # only where a policy reads it: the loader's rule
     return files
@@ -546,6 +559,20 @@ class Signed:
     ignored: tuple[str, ...] = ()  # the runbook's prose that no rule holds (``Inputs.ignored``)
 
 
+def _signer_key(
+    inputs: Inputs, policies_dir: Path, signer: str, key: Path | None
+) -> Ed25519PrivateKey:
+    """``signer``'s private key, which must be the one of an engineer in the inventory."""
+    if signer not in inputs.inventory.engineers:
+        raise BuildError(f"{signer!r} is not an engineer in the inventory")
+    if inputs.keys is None:
+        raise BuildError(f"no {KEYS_FILE} in {policies_dir}: no key to sign with")
+    try:
+        return signing_key(signer, inputs.keys, key)
+    except SigningError as exc:
+        raise BuildError(str(exc)) from exc
+
+
 def sign_clause(
     root: Path,
     runbook: Path,
@@ -561,10 +588,7 @@ def sign_clause(
     clause = next((c for c in inputs.clauses if c.id == clause_id), None)
     if clause is None:
         raise BuildError(f"no clause {clause_id!r} in {_relative(runbook, root)}")
-    if signer not in inputs.inventory.engineers:
-        raise BuildError(f"{signer!r} is not an engineer in the inventory")
-    if inputs.keys is None:
-        raise BuildError(f"no {KEYS_FILE} in {policies_dir}: no key to sign with")
+    private = _signer_key(inputs, policies_dir, signer, key)
     rule = parse(inputs, clause)
     if isinstance(rule, Refusal):
         raise BuildError(f"clause {clause_id} does not parse; nothing to sign:\n{rule.render()}")
@@ -574,10 +598,6 @@ def sign_clause(
         status="approved", back_translation=parts.text, signed_by=signer, signed_at=signed_at
     )
     digest = statement_sha256(statement)
-    try:
-        private = signing_key(signer, inputs.keys, key)
-    except SigningError as exc:
-        raise BuildError(str(exc)) from exc
     record = sign(private, payload_for(rule, unsigned, digest))
     signoff = unsigned.model_copy(
         update={"statement_sha256": digest, "signature": signature_record(record)}
@@ -606,19 +626,12 @@ def sign_definitions(
     """Sign today's shared definitions (``clausewall.signoff_text.definitions``) once for the policy
     set, with ``signer``'s private key, and record it; returns the text signed."""
     inputs = load_inputs(root, runbook, policies_dir)
-    if signer not in inputs.inventory.engineers:
-        raise BuildError(f"{signer!r} is not an engineer in the inventory")
-    if inputs.keys is None:
-        raise BuildError(f"no {KEYS_FILE} in {policies_dir}: no key to sign with")
+    private = _signer_key(inputs, policies_dir, signer, key)
     text = definitions_text(inputs.catalog)
     digest = statement_sha256(text)
     unsigned = Signoff(
         status="approved", back_translation=text, signed_by=signer, signed_at=signed_at
     )
-    try:
-        private = signing_key(signer, inputs.keys, key)
-    except SigningError as exc:
-        raise BuildError(str(exc)) from exc
     record = sign(private, definitions_payload_for(unsigned, digest))
     signoff = unsigned.model_copy(
         update={"statement_sha256": digest, "signature": signature_record(record)}
@@ -641,20 +654,13 @@ def remove_signoff(
     ``signoff-removals.json``. The sign-off stays in the store as the record of what was retired;
     the build accepts its absence from the runbook only while this removal verifies."""
     inputs = load_inputs(root, runbook, policies_dir)
-    if engineer not in inputs.inventory.engineers:
-        raise BuildError(f"{engineer!r} is not an engineer in the inventory")
+    private = _signer_key(inputs, policies_dir, engineer, key)
     if any(c.id == clause_id for c in inputs.clauses):
         raise BuildError(f"clause {clause_id} is still in {_relative(runbook, root)}")
     signoff = load_signoffs(policies_dir / STORE_NAME).get(clause_id)
     if signoff is None:
         raise BuildError(f"no sign-off of {clause_id!r} to remove")
-    if inputs.keys is None:
-        raise BuildError(f"no {KEYS_FILE} in {policies_dir}: no key to sign the removal with")
     when = removed_at or utc_text(datetime.now(UTC))
     digest = signoff_sha256(signoff)
-    try:
-        private = signing_key(engineer, inputs.keys, key)
-    except SigningError as exc:
-        raise BuildError(str(exc)) from exc
     record = sign(private, removal_payload(clause_id, engineer, when, digest))
     record_removal(policies_dir / REMOVALS_NAME, Removal(clause_id, engineer, when, digest, record))

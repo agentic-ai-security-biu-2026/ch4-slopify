@@ -13,7 +13,7 @@ from agent.live.events import (
     OnCall,
     OnIdle,
 )
-from agent.live.model import ToolCall
+from clausewall.llm.model import ToolCall
 
 
 @dataclass(frozen=True)

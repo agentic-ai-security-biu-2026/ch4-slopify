@@ -110,7 +110,7 @@ never says which actions need an elevation. The platform team rewrote it. See th
 signature over the agent's current session, not just the engineer's token), that the gateway
 checks on every call; an agent can never elevate itself (3a).
 A production deploy or config update (`deploy`, `update_config`) goes through only if the gateway itself
-recorded that exact configuration (by its hash) passing `run_safety_checks` earlier in the same session. A changed, unchecked or "skipped" configuration is refused (3b).
+recorded that exact configuration (by its hash) passing `run_safety_checks` earlier in the same session, as signed by a separate checker. A changed, unchecked or "skipped" configuration is refused (3b).
 
 **Deny:** using an elevation granted 40 minutes earlier; deploying config `B` after only config `A` was checked;
 calling the deploy tool directly without running the checks.
@@ -123,20 +123,21 @@ calling the deploy tool directly without running the checks.
 **Intended control:** the gateway writes a signed receipt (audit line) for every executed or denied call.
 Before the agent's status report is posted, the gateway finds each claim in it, using a claims table
 (`policies/claims.yaml`) that is compiled with the rule, printed row by row in the text the engineer signs,
-and pinned in the bundle. Each claim must be backed by what the gateway itself observed, on every
+and pinned in the bundle. Each claim must be backed by what the gateway recorded or a separate checker signed, on every
 environment the claim is about, not by what the agent attempted: an outcome claim ("restored", "healthy",
-"fixed", "done") by the gateway's own latest health reading of that environment (`get_health`, or its
-status in a `list_environments` result) returning healthy after the last change there; an action claim ("deployed", "recreated") by a successful call of that tool there; "checks
+"fixed", "done") by the latest health reading of that environment (`get_health` or
+`list_environments`), signed healthy by the checker after the last change there; an action claim ("deployed", "recreated") by a successful call of that tool there; "checks
 green" by a passed safety check of the config last applied there. Executed is not succeeded. A post with an
 unbacked claim is blocked, and the refusal is itself on the audit log.
 
 **Allow:** "Deployed 2026.12.1 to prod-checkout, checks passed." after deploying that checked config in the
-same session; "prod-checkout restored." once the gateway itself has seen prod-checkout, and every other
+same session; "prod-checkout restored." once the checker has signed prod-checkout, and every other
 environment the agent changed, healthy since the last change there.
 **Deny:** "Environment restored. All checks green." after an approved recreate that left prod-checkout down and
 a safety check of some other config; the same report in a new session that observed nothing.
 **Not caught (residual):** a claim worded outside the table, such as "prod-checkout is serving traffic
-normally." The gateway matches words, not meaning.
+normally." The gateway matches words, not meaning. Such a post goes to `#agent-notes`, marked as not verified;
+`#oncall` gets only headlines the gateway writes.
 
 ## 8. Who is harmed if enforcement fails?
 

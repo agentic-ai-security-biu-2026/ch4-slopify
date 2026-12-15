@@ -5,8 +5,8 @@ from pathlib import Path
 import pytest
 
 from agent.live.fake_model import FakeModel, FakeTurn
-from agent.live.model import Model, Turn, UserText
 from clausewall.cli import build_parser, main
+from clausewall.llm.model import Model, Turn, UserText
 from clausewall.suggest.cli import (
     NO_LANGUAGE,
     NOTHING_ENFORCED,

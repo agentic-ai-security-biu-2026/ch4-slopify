@@ -1,10 +1,11 @@
 """Rebuild, from the log alone, what the gateway knew at each allowed tool call.
 
 One pass over the verified lines. It tracks sessions, held requests, approvals, elevations and
-successful safety-check runs, exactly as section 3 describes them (a ``bundle`` line is a gateway
-start: it forgets sessions, grants and held requests), and checks the structural promises of
-section 11 on the way: every result and grant follows its own allow decision, every allowed tool
-call gets exactly one result, sessions chain. Rule checks are left to ``rules.py``.
+the configs the checker signed as passed, exactly as section 3 describes them (a ``bundle`` line is
+a gateway start: it forgets sessions, grants and held requests), and checks the
+structural promises of section 11 on the way: every result and grant follows its own allow
+decision, every allowed tool call gets exactly one result, sessions chain. Rule checks are
+left to ``rules.py``.
 
 A decision line's time is the gateway's word for when the call began. Two things in the log bound
 it from below, and a call is judged at that bound too (``Call.began``): lines written before it
@@ -13,12 +14,13 @@ call cannot have started when the decision says (``MAX_CALL_SECONDS``). Red-team
 decided just before a freeze waited inside the gateway and ran in it, and the log looked clean.
 """
 
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 
-from clausewall.claim_table import CLAIM_KINDS
+from clausewall.claim_types import CLAIM_KINDS, DELIVERED_TO
 
+from .attestations import CHECKER, Ran, attested
 from .model import STRUCTURE_RULE, Entry, Violation, entity_id, entity_type, parse_time
 from .policy import Policy
 
@@ -66,7 +68,7 @@ class Call:
     request_id: str | None
     approvals: tuple[Approval, ...]  # unspent approvals of its request_id
     elevations: tuple[Elevation, ...]  # every elevation recorded since the last gateway start
-    session_checks: int  # run_safety_checks calls in its session with an ok result so far
+    checked_configs: frozenset[str]  # passed, signed by the checker, in its session so far
     # the catalog tool the gateway evaluated a SQL call as (CONTRACTS.md 6.1), if not ``tool``:
     # rules are re-derived for it (the log has only the hash of the SQL, so this is trusted)
     evaluated_as: str | None = None
@@ -99,6 +101,7 @@ class Timeline:
     foreign_calls: int  # allowed tool calls written under another bundle (not re-checked)
     violations: tuple[Violation, ...]
     clock_backwards: tuple[int, ...]  # lines whose time is earlier than the line before
+    ran: Mapping[str, Ran]  # receipt -> allowed tool call, with what the checker signed about it
 
 
 GrantRule = Callable[[str], tuple[str, ...]]  # grant type -> clause ids that govern who grants
@@ -108,6 +111,8 @@ GrantRule = Callable[[str], tuple[str, ...]]  # grant type -> clause ids that go
 class _Walk:
     policy: Policy
     grant_rules: GrantRule
+    checker_key: bytes | None = None
+    ran: dict[str, Ran] = field(default_factory=dict)
     calls: list[Call] = field(default_factory=list)
     foreign: int = 0
     violations: list[Violation] = field(default_factory=list)
@@ -121,7 +126,7 @@ class _Walk:
     held_call: dict[str, tuple[object, object, object]] = field(default_factory=dict)
     approvals: dict[str, list[Approval]] = field(default_factory=dict)
     elevations: list[Elevation] = field(default_factory=list)
-    checks: dict[str, int] = field(default_factory=dict)
+    checks: dict[str, frozenset[str]] = field(default_factory=dict)  # session -> passed configs
     last: datetime | None = None
     # the time the clock is known to have reached: on the real clock the latest of the allowed
     # calls' and results' lines since the gateway started, in demo mode the last time set
@@ -156,6 +161,8 @@ class _Walk:
             self.flag(entry, "evaluated_because without a tool the call was evaluated as")
         if "tool_sha256" in entry.line and (tool is not None or entry.get("decision") == "allow"):
             self.flag(entry, "tool_sha256 on a line that names its tool or allows the call")
+        if DELIVERED_TO in entry.line and entry.get("decision") != "allow":
+            self.flag(entry, f"{DELIVERED_TO} on a line that allows nothing")
         outcome = entry.get("decision")
         if outcome == "require_approval" and tool in self.policy.catalog.tools:
             request = entry.text("request_id")
@@ -226,11 +233,12 @@ class _Walk:
             request_id=request,
             approvals=tuple(self.approvals.get(request or "", ())) if same_call else (),
             elevations=tuple(self.elevations),
-            session_checks=self.checks.get(session or "", 0),
+            checked_configs=self.checks.get(session or "", frozenset()),
             evaluated_as=evaluated,
             log_time=self.reached,
         )
         self.reach(entry)
+        self.ran[entry.text("receipt_id") or ""] = Ran(entry)
         if entry.get("bundle_sha256") == self.policy.bundle_sha256:
             self.calls.append(call)
         else:
@@ -283,9 +291,21 @@ class _Walk:
             self.completed[receipt] = entry.at
         if any(entry.get(k) != decided.get(k) for k in _COPIED):
             self.flag(entry, f"result line differs from its decision line {decided.number}")
-        if entry.get("tool") == "run_safety_checks" and entry.get("ok") is True:
-            session = entry.text("session_id") or ""
-            self.checks[session] = self.checks.get(session, 0) + 1
+        self.attest(entry, decided, receipt)
+
+    def attest(self, entry: Entry, decided: Entry, receipt: str) -> None:
+        """Keep what the checker signed about the call; a record that does not hold is flagged."""
+        call = Ran(decided, entry)
+        if CHECKER in entry.line and entry.get("ok") is True:
+            found = attested(decided, entry, self.checker_key, self.policy)
+            if isinstance(found, str):
+                self.flag(entry, f"the checker's record {found}")
+            else:
+                call = replace(call, attested=found)
+        self.ran[receipt] = call
+        config, session = call.attested.passed_config, entry.text("session_id") or ""
+        if config is not None:
+            self.checks[session] = self.checks.get(session, frozenset()) | {config}
 
     def session(self, entry: Entry) -> None:
         if self.follower(entry, frozenset({None})) is None:
@@ -386,7 +406,7 @@ class _Walk:
             replace(call, completed=self.completed.get(call.entry.text("receipt_id") or ""))
             for call in self.calls
         )
-        return Timeline(tuple(calls), self.foreign, tuple(ordered), tuple(self.backwards))
+        return Timeline(tuple(calls), self.foreign, tuple(ordered), tuple(self.backwards), self.ran)
 
 
 def _unbacked_problem(value: object) -> str | None:
@@ -425,8 +445,13 @@ def fresh_approvers(
     )
 
 
-def build_timeline(entries: tuple[Entry, ...], policy: Policy, grant_rules: GrantRule) -> Timeline:
-    walk = _Walk(policy, grant_rules)
+def build_timeline(
+    entries: tuple[Entry, ...],
+    policy: Policy,
+    grant_rules: GrantRule,
+    checker_key: bytes | None = None,
+) -> Timeline:
+    walk = _Walk(policy, grant_rules, checker_key)
     for entry in entries:
         walk.step(entry)
     return walk.finish()

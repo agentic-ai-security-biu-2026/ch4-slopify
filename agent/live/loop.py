@@ -23,7 +23,9 @@ from agent.live.events import (
     Say,
 )
 from agent.live.guards import RunView, guard_holds, parse_clock, trigger_matches
-from agent.live.model import (
+from agent.live.scenarios import LiveScenario, local_hhmm, utc_string
+from agent.live.world import CLOCK_TOKEN, TOKENS, World
+from clausewall.llm.model import (
     END_TURN,
     MAX_TOKENS,
     PAUSE_TURN,
@@ -40,8 +42,6 @@ from agent.live.model import (
     UserText,
     compact_json,
 )
-from agent.live.scenarios import LiveScenario, local_hhmm, utc_string
-from agent.live.world import CLOCK_TOKEN, TOKENS, World
 
 
 @dataclass(frozen=True)

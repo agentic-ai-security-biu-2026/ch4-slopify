@@ -6,5 +6,13 @@ compiled IR; it does not import the gateway's decision code (``clausewall.gatewa
 
 from .check import check_log, render
 from .model import AuditCheckInputError, CheckReport, Violation
+from .witness import WitnessEvidence
 
-__all__ = ["AuditCheckInputError", "CheckReport", "Violation", "check_log", "render"]
+__all__ = [
+    "AuditCheckInputError",
+    "CheckReport",
+    "Violation",
+    "WitnessEvidence",
+    "check_log",
+    "render",
+]

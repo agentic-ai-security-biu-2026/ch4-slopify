@@ -98,6 +98,7 @@ def test_allowed_call_writes_decision_then_result(gw: Gateway) -> None:
         "decision": "allow",
         "receipt_id": body["receipt_id"],
         "result": {"env": "prod-checkout", "status": "degraded"},
+        "checker": {"signed": {"health": {"prod-checkout": "degraded"}}},
     }
     decision, result = gw.lines()[-2:]
     assert (decision["event"], result["event"]) == ("decision", "result")

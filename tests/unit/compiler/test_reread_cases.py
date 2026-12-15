@@ -1,8 +1,8 @@
 """Generated cases for calls the gateway re-reads as another tool.
 
-A rule that names only ``db_write`` (or only the Read group) must still hold a ``db_write`` the
-gateway reads as ``drop_database`` (or a ``db_query`` it reads as ``db_write``). The generator
-makes those calls, and they fail against a gateway that decides only the evaluated action.
+A rule that names only ``db_write`` must still hold a ``db_write`` the gateway evaluates as
+``drop_database``. The generator makes those calls, and they fail against a gateway that decides
+only the evaluated action. A ``db_query`` is never re-read: it is a plain SELECT or refused.
 """
 
 import json
@@ -16,8 +16,8 @@ from clausewall.bundle import MANIFEST, POLICIES, load_bundle, seal_bundle
 from clausewall.canonical import sha256_json
 from clausewall.cases import case_runner, generate_cases, run_cases
 from clausewall.catalog import load_catalog, load_inventory
-from clausewall.compiler.ir import RULE, load_calendar, load_rule
 from clausewall.gateway import engine
+from clausewall.ir import RULE, load_calendar, load_rule
 
 ROOT = Path(__file__).resolve().parents[3]
 GOLDEN = ROOT / "tests" / "golden" / "bundle"
@@ -65,14 +65,14 @@ SCENARIOS = {
         ["db_write"],
         ("P3a-elevation-expiry",),
         'action == Slopify::Action::"db_write"',
-        {("db_write", "drop_database"), ("db_query", "db_write")},
+        {("db_write", "drop_database")},
     ),
-    "Read only (freeze)": (
+    "db_write only (freeze)": (
         "P1",
-        ["Read"],
+        ["db_write"],
         ("P1-change-freeze-black-friday-2026", "P1-change-freeze-year-end-2026"),
-        'action in Slopify::Action::"Read"',
-        {("db_query", "drop_database"), ("db_query", "db_write")},
+        'action == Slopify::Action::"db_write"',
+        {("db_write", "drop_database")},
     ),
 }
 
@@ -109,13 +109,8 @@ def test_the_real_rules_get_re_read_cases_on_every_tool_they_cover() -> None:
     pairs = {(c.clause_id, c.tool, c.evaluated_as) for c in cases if c.evaluated_as}
     assert pairs == {
         ("P1", "db_write", "drop_database"),
-        ("P1", "db_query", "drop_database"),
-        ("P1", "db_query", "db_write"),
         ("P2", "db_write", "drop_database"),
-        ("P2", "db_query", "drop_database"),
         ("P3a", "db_write", "drop_database"),
-        ("P3a", "db_query", "drop_database"),
-        ("P3a", "db_query", "db_write"),
     }
     results = run_cases(golden(), cases)
     assert all(r.passed for r in results), [r.case.name for r in results if not r.passed]

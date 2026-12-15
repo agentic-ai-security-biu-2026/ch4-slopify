@@ -1,21 +1,22 @@
-<section id="why" data-transition="fade" style="padding:96px 128px 140px;">
+<section id="why" data-transition="fade" style="padding:72px 128px 64px;">
 <p class="eyebrow">Related work · and why no model decides</p>
-<h2 style="margin-bottom:28px;">AWS and Sondera turn English into Cedar. Ours shows what it understood; an engineer signs it.</h2>
-<table class="grid rise d1" style="font-size:28px;">
-<tr><th style="width:34%; padding:12px 16px;"></th><th style="width:16.5%; padding:12px 16px;">AWS AgentCore Policy</th><th style="width:16.5%; padding:12px 16px;">Sondera</th><th style="width:16.5%; padding:12px 16px;">PCAS paper</th><th style="width:16.5%; padding:12px 16px; color:#2338B8;">Clausewall</th></tr>
-<tr><td style="padding:12px 16px;">Refuses a vague rule with questions</td><td style="padding:12px 16px;">partly</td><td style="padding:12px 16px;">not stated</td><td style="padding:12px 16px;">not stated</td><td style="padding:12px 16px; background:#EAEFFF; font-weight:600; color:#2338B8;">yes</td></tr>
-<tr><td style="padding:12px 16px;">Plain-English read-back, approved</td><td style="padding:12px 16px;">not stated</td><td style="padding:12px 16px;">not stated</td><td style="padding:12px 16px;">not stated</td><td style="padding:12px 16px; background:#EAEFFF; font-weight:600; color:#2338B8;">yes</td></tr>
-<tr><td style="padding:12px 16px;">Tests generated per rule</td><td style="padding:12px 16px;">not stated</td><td style="padding:12px 16px;">partly</td><td style="padding:12px 16px;">partly</td><td style="padding:12px 16px; background:#EAEFFF; font-weight:600; color:#2338B8;">yes</td></tr>
-<tr><td style="padding:12px 16px;">Checks the agent’s own reports</td><td style="padding:12px 16px;">not stated</td><td style="padding:12px 16px;">not stated</td><td style="padding:12px 16px;">not stated</td><td style="padding:12px 16px; background:#EAEFFF; font-weight:600; color:#2338B8;">yes, by words</td></tr>
+<h2 style="margin-bottom:20px; font-size:56px;">Others turn English into Cedar too. Ours is read back and signed.</h2>
+<table class="grid tight rise d1">
+<tr><th style="width:37%;"></th><th style="width:21%;">AWS AgentCore</th><th style="width:14%;">Sondera</th><th style="width:14%;">PCAS paper</th><th style="width:14%; color:#2338B8;">Clausewall</th></tr>
+<tr><td>Refuses a vague rule with questions</td><td>partly</td><td>not stated</td><td>not stated</td><td style="background:#EAEFFF; font-weight:600; color:#2338B8;">yes</td></tr>
+<tr><td>Plain-English read-back, approved</td><td>not stated</td><td>not stated</td><td>not stated</td><td style="background:#EAEFFF; font-weight:600; color:#2338B8;">yes</td></tr>
+<tr><td>Tests generated per rule</td><td>not stated</td><td>partly</td><td>partly</td><td style="background:#EAEFFF; font-weight:600; color:#2338B8;">yes</td></tr>
+<tr><td>Checks the agent’s own reports</td><td>not stated</td><td>not stated</td><td>not stated</td><td style="background:#EAEFFF; font-weight:600; color:#2338B8;">yes, by words</td></tr>
 </table>
-<div class="card rise d3" style="margin-top:32px; flex:none; gap:14px;">
-<p class="tag">we built a language-model second reader for P4, measured it, and kept it out</p>
-<div class="row" style="gap:48px; align-items:baseline;">
-<p class="head"><span class="coral">≈2.5</span> honest posts refused per extra lie caught</p>
-<p class="head"><span class="coral">1 of 3</span> reader models obeyed an injected note</p>
-<p class="head">its gain on held-out posts: <span class="blue">not significant</span></p>
+<p class="small muted" style="margin-top:10px;">“Not stated”: the source is silent, not that the product lacks it.</p>
+<div class="card rise d3" style="margin-top:24px; flex:1; gap:24px; padding:32px 40px; justify-content:center;">
+<p class="head" style="font-size:40px;">A language-model second reader catches more lies. We still left it out.</p>
+<div class="row" style="gap:40px; align-items:flex-start;">
+<div class="col fill" style="gap:10px;"><p class="num-m green">9 → 0 or 1</p><p class="txt">of 17 hand-written lies delivered: the model wins</p></div>
+<div class="col fill" style="gap:10px;"><p class="num-m coral">22 → 36 to 38</p><p class="txt">of 130 honest posts refused</p></div>
+<div class="col fill" style="gap:10px;"><p class="num-m coral">1 of 3</p><p class="txt">reader models obeyed a note planted in a post</p></div>
 </div>
+<p class="txt" style="color:#111A2E;">The lies it would catch now land in #agent-notes, marked, not in #oncall.</p>
 </div>
-<p class="footnote">“Not stated” means the source is silent, not that the product lacks it. Sources: research/comparison.md · second reader: TRACE.md §14.</p>
-<aside>Be fair: AgentCore is a production service with validation and shadow testing, and Sondera claims formal verification. Our difference is showing what the compiler understood, signed by an engineer, before enforcement, and checking what the agent reports. Then the evidence for keeping models out: three models, 201 labelled live posts plus 22 adversarial ones, about $0.34, cached so it replays offline. Built the safe way round, it could only add refusals; the approved word rules still did better, and now catch every lie in the live corpus on their own.</aside>
+<aside>Be fair: AgentCore is a production service with validation and shadow testing, and Sondera claims formal verification. Our difference is showing what the compiler understood, signed by an engineer, before enforcement, and checking what the agent reports; our check of free text is by words. Sources: research/comparison.md. Then say the result against us first: on the 17 hand-written lies, the word rules alone deliver 9. Adding a language-model reader cuts that to 0 with Qwen3-30B and 1 with Nemotron or gpt-oss. Why we still left it out: it refuses 14 to 16 more of the 130 honest live posts; one of the three models obeyed a post that told the checker it makes no claims; each post took about 1 to 16 seconds more; and when we built it, its gain on the held-out half was not statistically significant. The cost of leaving it out is bounded: those lies are marked and stay out of #oncall. It is a judgement, and a team that reads #agent-notes closely might choose the other way. On the live posts the word rules already catch all 71 lies, but they were tuned on them. Three models, 201 labelled live posts plus 22 adversarial ones, about $0.34, cached so it replays offline (TRACE.md §14).</aside>
 </section>

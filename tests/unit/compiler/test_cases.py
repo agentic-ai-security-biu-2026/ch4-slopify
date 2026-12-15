@@ -19,9 +19,9 @@ from clausewall.cases import (
     render_results,
     run_cases,
 )
-from clausewall.compiler.ir import RULE, Calendar
 from clausewall.gateway import claims as gateway_claims
 from clausewall.gateway.state import HeldCall
+from clausewall.ir import RULE, Calendar
 
 ROOT = Path(__file__).resolve().parents[3]
 GOLDEN = ROOT / "tests" / "golden" / "bundle"

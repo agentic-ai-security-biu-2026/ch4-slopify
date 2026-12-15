@@ -4,6 +4,7 @@ import argparse
 import base64
 import json
 import shutil
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -84,10 +85,11 @@ def test_p4_reads_in_a_dozen_lines_and_binds_its_claims_table() -> None:
     statement = signed_statement("P4", parts)
     assert len(parts.text.split()) > 1500 and len(statement.split()) < 150
     assert parts.claims and set(parts.claims) <= set(parts.detail)
-    shorter = parts.__class__(parts.head, parts.detail[:-2], parts.claims[:-1], parts.sql)
+    shorter = replace(parts, detail=parts.detail[:-2], claims=parts.claims[:-1])
     changed = signed_statement("P4", shorter).splitlines()
-    assert changed[:-2] == statement.splitlines()[:-2]  # the head reads the same...
-    assert changed[-2:] != statement.splitlines()[-2:]  # ...but both hashes moved
+    same = statement.splitlines()
+    moved = [a.split(":")[0].strip() for a, b in zip(same, changed, strict=True) if a != b]
+    assert moved == ["Detail", "Claims table"]  # both hashes, and no words
 
 
 def test_signing_records_a_signature_the_build_verifies(repo: Path) -> None:

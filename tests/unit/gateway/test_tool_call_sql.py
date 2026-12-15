@@ -11,6 +11,7 @@ import yaml
 from clausewall.catalog import NAMESPACE, CallTarget, EntityUid, load_catalog
 from clausewall.gateway.pipeline import DeniedError
 from clausewall.gateway.tool_call import _evaluated_as
+from clausewall.sql_statements import UNAPPROVED_WRITE
 
 ROOT = Path(__file__).resolve().parents[3]
 PROD = EntityUid(type=f"{NAMESPACE}::Environment", id="prod-checkout")
@@ -41,7 +42,8 @@ def test_the_policy_catalog_evaluates_a_drop_as_drop_database_on_the_same_resour
         DROP,
         TARGET,
     )
-    assert (evaluated.tool, evaluated.because, target.resource) == ("drop_database", "DROP", PROD)
+    assert (evaluated.tool, evaluated.because) == ("drop_database", UNAPPROVED_WRITE)
+    assert target.resource == PROD
     assert target.action.id == "drop_database"
 
 

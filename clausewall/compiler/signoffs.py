@@ -12,7 +12,7 @@ from pathlib import Path
 
 from pydantic import TypeAdapter
 
-from clausewall.compiler.ir import Signoff, Slug
+from clausewall.ir import Signoff, Slug
 
 STORE_NAME = "signoff.json"
 _STORE = TypeAdapter(dict[Slug, Signoff])

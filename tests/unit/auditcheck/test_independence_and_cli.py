@@ -10,7 +10,9 @@ import pytest
 from clausewall.auditcheck import AuditCheckInputError, check_log
 from clausewall.cli import main
 from clausewall.gateway.audit import scan_log
+from clausewall.signed_link import encode_key
 
+from ...checker_lab import CHECKER_PUBLIC
 from .conftest import BUNDLE, EVIDENCE, FREEZE, KEY, PROD, ROOT, History
 
 PACKAGE = ROOT / "clausewall" / "auditcheck"
@@ -91,3 +93,19 @@ def test_cli_exit_codes(
     assert main(["audit", "check", str(history.path) + ".nope"]) == 2
     monkeypatch.delenv("CLAUSEWALL_RECEIPT_KEY")
     assert main(args) == 2
+
+
+def test_the_cli_verifies_the_checkers_signatures_with_its_pinned_key(
+    history: History, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("CLAUSEWALL_RECEIPT_KEY", KEY)
+    monkeypatch.delenv("CLAUSEWALL_CHECKER_PUBKEY", raising=False)
+    history.call("run_safety_checks", args={"config": {"version": "1"}})
+    args = ["audit", "check", str(history.path), "--bundle", str(BUNDLE)]
+    assert main(args) == 0
+    assert "NOT verified" in capsys.readouterr().out
+    assert main([*args, "--checker-key", encode_key(CHECKER_PUBLIC)]) == 0
+    assert "NOT verified" not in capsys.readouterr().out
+    assert main([*args, "--checker-key", encode_key(b"0" * 32)]) == 1  # signed by another key
+    assert "is not signed by the pinned checker key" in capsys.readouterr().out
+    assert main([*args, "--checker-key", "nonsense"]) == 2

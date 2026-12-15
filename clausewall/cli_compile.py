@@ -28,8 +28,8 @@ from clausewall.compiler.build import (
     sign_definitions,
 )
 from clausewall.compiler.clauses import ClauseError
-from clausewall.compiler.ir import Signoff
 from clausewall.compiler.removals import REMOVALS_NAME
+from clausewall.ir import Signoff
 
 DEFAULT_RUNBOOK = Path("policies/slopify-runbook.md")
 DEFAULT_POLICIES = Path("policies")
@@ -43,7 +43,7 @@ def _indent(text: str) -> str:
 
 
 def _ignored(ignored: Sequence[str]) -> list[str]:
-    """One warning per paragraph of the rules section that belongs to no rule."""
+    """One warning per paragraph a reader may take for policy that belongs to no rule."""
     return [
         f"warning [ignored text] {text}\n    This text is in no rule, so nothing enforces it. If "
         "it limits or suspends a rule, write it in that rule's bullet."

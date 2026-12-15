@@ -156,4 +156,4 @@ def test_merge_never_removes_a_code_refusal_on_the_live_corpus() -> None:
 def test_a_failed_or_invalid_reading_falls_back_to_the_code_and_says_so(status: str) -> None:
     for code in (frozenset(), frozenset({"restored"})):
         verdict = merge(code, Reading(status, detail="why"), NOTHING, ENVS, TABLE)  # type: ignore[arg-type]
-        assert verdict.unbacked == code and verdict.fell_back and verdict.detail == "why"
+        assert verdict.unbacked == code and verdict.detail == "why"

@@ -15,6 +15,7 @@ from typing import Protocol
 from clausewall.bundle import Bundle
 from clausewall.canonical import CanonicalJsonError, sha256_json, utc_text
 from clausewall.catalog import EntityUid
+from clausewall.gateway.attesting import CheckerPort
 from clausewall.gateway.audit import (
     AuditError,
     AuditLine,
@@ -25,7 +26,8 @@ from clausewall.gateway.audit import (
 )
 from clausewall.gateway.config import TokenDigests, token_digest
 from clausewall.gateway.engine import Decision
-from clausewall.gateway.report_form import ReceiptStore
+from clausewall.gateway.rate_limit import RateLimiter
+from clausewall.gateway.report_records import ReceiptStore
 from clausewall.gateway.state import GatewayState, StateStore
 from clausewall.gateway.upstream import Backend, Preflight
 
@@ -56,8 +58,10 @@ class Deps:
     demo_clock_token: bytes | None  # None: no demo clock, POST /demo/clock does not exist
     clock: Callable[[], datetime]  # the real clock
     tiers: Mapping[str, str] = field(default_factory=dict)  # env id -> tier, for held requests
-    # get_health receipts a structured report may cite (section 5.1); a restart forgets them
+    # the receipts a structured report may cite (section 5.1); a restart forgets them
     receipts: ReceiptStore = field(default_factory=ReceiptStore)
+    limiter: RateLimiter = field(default_factory=RateLimiter)  # POSTs per caller (section 2)
+    checker: CheckerPort | None = None  # None: nothing counts as checked or healthy (R10)
 
 
 @dataclass(frozen=True)
@@ -71,6 +75,7 @@ class Request:
 class Reply:
     status: int
     body: Mapping[str, object]
+    headers: Mapping[str, str] = field(default_factory=dict)
 
 
 AUDIT_UNAVAILABLE = Reply(500, {"ok": False, "error": "audit_unavailable"})
@@ -94,6 +99,10 @@ class Draft:
     # length are, and ``tool`` stays None
     tool_sha256: str | None = None
     tool_length: int | None = None
+    # an allowed post: where each part of it goes (section 5.2); names of the signed table only
+    delivered_to: Mapping[str, str] | None = None
+    config_sha256: str | None = None  # the gateway's hash of the call's config, if it has one
+    report: Mapping[str, str] | None = None  # an allowed report: its verified fields
 
 
 class DeniedError(Exception):
@@ -231,6 +240,9 @@ def write_decision(
             evaluated_because=draft.evaluated_because,
             tool_sha256=draft.tool_sha256,
             tool_length=draft.tool_length,
+            delivered_to=draft.delivered_to,
+            config_sha256=draft.config_sha256,
+            report=draft.report,
         )
     )
 

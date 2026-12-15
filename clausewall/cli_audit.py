@@ -5,17 +5,32 @@ anchors (residual R7): by default the gateway's anchor file for that log when it
 beside it, ``<log>.anchors``, or ``CLAUSEWALL_AUDIT_ANCHOR_PATH`` when the log is the gateway's
 own ``CLAUSEWALL_AUDIT_PATH``); ``--anchor FILE`` names a copy kept elsewhere, ``--no-anchor``
 skips them. A log with no anchor file to check, empty or not, is refused (exit 1) unless
-``--no-anchor`` is given: adopt a non-empty one first (``clausewall audit adopt``)."""
+``--no-anchor`` is given: adopt a non-empty one first (``clausewall audit adopt``).
+
+Anchors do not catch a log rolled back *together with* them. A separate witness does: both
+commands compare the log with it (``--witness``, ``cli_audit_witness``), and say loudly when there
+is none."""
 
 import argparse
 import os
 import sys
 from pathlib import Path
 
-from clausewall.auditcheck import AuditCheckInputError, check_log, render
+from clausewall.auditcheck import AuditCheckInputError, WitnessEvidence, check_log, render
+from clausewall.cli_audit_witness import (
+    NO_WITNESS,
+    WitnessChoice,
+    add_witness_options,
+    choose_witness,
+    confirm,
+    describe,
+    obtain,
+)
 from clausewall.gateway import anchor as anchors
 from clausewall.gateway.audit import AuditError, AuditLine, ChainScan, scan_log
 from clausewall.printable import printable
+from clausewall.signed_link import decode_key
+from clausewall.witness.protocol import WitnessError
 
 RECEIPT_KEY_ENV = "CLAUSEWALL_RECEIPT_KEY"
 AUDIT_PATH_ENV = "CLAUSEWALL_AUDIT_PATH"
@@ -80,8 +95,8 @@ def _unanchored_problem(args: argparse.Namespace) -> str | None:
     make a cut log verify, and an empty log is exactly what deleting or emptying both files
     leaves. ``--no-anchor`` opts out; a log adopted with ``clausewall audit adopt`` has its
     anchor file again, and the gateway writes a genesis anchor for the log it starts."""
-    if args.no_anchor or args.anchor is not None:
-        return None
+    if args.no_anchor or args.anchor is not None or args.witness:
+        return None  # an explicit witness is stronger evidence than the missing anchors
     found = default_anchor_path(args.path)
     try:
         empty_log = args.path.stat().st_size == 0
@@ -126,12 +141,43 @@ def _plural(count: int, word: str) -> str:
     return f"{count} {word}" if count == 1 else f"{count} {word}s"
 
 
+def _own_log(path: Path) -> bool:
+    audit = os.environ.get(AUDIT_PATH_ENV)
+    return bool(audit) and _same_file(path, Path(str(audit)))
+
+
+def _witness_of(args: argparse.Namespace) -> tuple[WitnessChoice, WitnessEvidence] | None:
+    """The witness to compare with and its answer; None without one. Raises WitnessError."""
+    choice = choose_witness(args, _own_log(args.path))
+    return None if choice is None else (choice, obtain(choice))
+
+
 def _audit_verify(args: argparse.Namespace) -> int:
+    """The witness first (its answer is fetched before the log is read), then the rest."""
+    try:
+        asked = _witness_of(args)
+    except WitnessError as exc:
+        print(printable(f"FAILED: {exc}"))
+        return 1
+    return _verify_log(args, asked)
+
+
+def _verify_log(
+    args: argparse.Namespace, asked: tuple[WitnessChoice, WitnessEvidence] | None
+) -> int:
     anchor_path, note = _choose_anchor(args)
     found = None if anchor_path is None else _read_anchors(anchor_path)
     scan = _scan_with_env_key(args.path)
     if scan is None:
         return 1
+    witnessed = NO_WITNESS
+    if asked is not None:
+        try:
+            signed = confirm(asked[1], [str(line["hash"]) for line in scan.lines])
+        except WitnessError as exc:
+            print(printable(f"FAILED against the witness: {exc}"))
+            return 1
+        witnessed = describe(asked[0], signed, len(scan.lines))
     unanchored = _unanchored_problem(args)
     if unanchored is not None:  # one plain sentence; no "behind its anchors", no "anchors:" note
         print(printable(f"FAILED: {unanchored}"))
@@ -151,6 +197,8 @@ def _audit_verify(args: argparse.Namespace) -> int:
         print(f"OK: {len(scan.lines)} lines, head {scan.head}")
     if note:
         print(printable(note))
+    if not problems:
+        print(printable(witnessed))
     return 1 if problems else 0
 
 
@@ -244,6 +292,7 @@ def _audit_show(args: argparse.Namespace) -> int:
     return 0
 
 
+CHECKER_KEY_ENV = "CLAUSEWALL_CHECKER_PUBKEY"
 DEFAULT_BUNDLE = Path("build/demo-bundle")
 ANCHOR_HELP = (
     "an anchor file to check against, e.g. a copy kept off the gateway host (default: the "
@@ -251,6 +300,14 @@ ANCHOR_HELP = (
     "than, or different from, what any anchor records"
 )
 NO_ANCHOR_HELP = "do not check anchors, even the gateway's own beside the log"
+
+
+def _checker_key(args: argparse.Namespace) -> bytes | None:
+    text = args.checker_key or os.environ.get(CHECKER_KEY_ENV, "")
+    try:
+        return decode_key(text) if text else None
+    except ValueError as exc:
+        raise AuditCheckInputError(f"the pinned checker key is {exc}") from exc
 
 
 def _audit_check(args: argparse.Namespace) -> int:
@@ -263,13 +320,19 @@ def _audit_check(args: argparse.Namespace) -> int:
     evidence: Path = args.evidence or bundle.with_name(bundle.name + ".evidence")
     anchor_path, note = _choose_anchor(args)
     try:
-        report = check_log(args.path, key.encode("utf-8"), bundle, evidence, anchor_path)
-    except AuditCheckInputError as exc:
+        asked = _witness_of(args)
+        proof = None if asked is None else asked[1]
+        report = check_log(
+            args.path, key.encode("utf-8"), bundle, evidence, anchor_path, proof, _checker_key(args)
+        )
+    except (AuditCheckInputError, WitnessError) as exc:
         print(f"cannot check: {exc}", file=sys.stderr)
         return 2
     print(render(report, args.path))
     if note:
         print(printable(note))
+    if asked is None:
+        print(NO_WITNESS)
     unanchored = _unanchored_problem(args)
     if unanchored is not None:
         print(printable(f"FAILED: {unanchored}"))
@@ -281,6 +344,7 @@ def _anchor_options(parser: argparse.ArgumentParser) -> None:
     group = parser.add_mutually_exclusive_group()
     group.add_argument("--anchor", type=Path, help=ANCHOR_HELP)
     group.add_argument("--no-anchor", action="store_true", help=NO_ANCHOR_HELP)
+    add_witness_options(parser)
 
 
 def add_audit_commands(commands: "argparse._SubParsersAction[argparse.ArgumentParser]") -> None:
@@ -303,6 +367,12 @@ def add_audit_commands(commands: "argparse._SubParsersAction[argparse.ArgumentPa
         "--evidence", type=Path, help="compiled IR directory (default: <bundle>.evidence)"
     )
     _anchor_options(check)
+    check.add_argument(
+        "--checker-key",
+        metavar="BASE64",
+        help=f"the checker's pinned public key (default: ${CHECKER_KEY_ENV}): verify what it "
+        "signed about safety checks and health",
+    )
     check.set_defaults(run=_audit_check)
     adopt = actions.add_parser(
         "adopt",

@@ -27,8 +27,8 @@ from clausewall.compiler.build import (
     stage_bundle,
 )
 from clausewall.compiler.clauses import Clause
-from clausewall.compiler.ir import AnyRule
 from clausewall.compiler.validate import Problem
+from clausewall.ir import AnyRule
 
 CASES_NAME = "cases.json"
 

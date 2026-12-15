@@ -27,9 +27,9 @@ make lint         # ruff, format check and mypy --strict
 make bundle       # recompile the runbook into build/demo-bundle; prints the pin and the lab-stub allowlist
 ```
 
-`make test` ends `5554 passed, 17 xfailed` after `make setup`, and `5567 passed, 17 xfailed`
-after `make setup-live`: 13 tests of the live-model harness need the `live` extra (measured
-2026-12-15; about a minute on a laptop).
+`make test` ends `5937 passed, 16 xfailed` after `make setup-live` (measured 2026-12-15, under two
+minutes on a laptop). After `make setup` alone it is fewer: some tests of the live-model harness need
+the `live` extra.
 
 To try the compiler on a sentence of your own: `.venv/bin/clausewall try "<sentence>"`. To see the
 rule assistant without a model key: `.venv/bin/clausewall suggest "Agents must not deploy to
@@ -37,12 +37,12 @@ staging" --provider fake`. It proposes a rule offline, labelled "meaning NOT che
 
 The six acts: **1** the compiler (a build, a refusal, a stale sign-off) · **2** the night without
 the gateway · **3** the same night through it · **4** each rule on its own, and the two-key
-approval with what each engineer sees · **5** the honest residual, shown live · **6** a tampered
+approval with what each engineer sees, and a backend that lies about its checks · **5** the honest residual, shown live · **6** a tampered
 log, a truncated log and a tampered bundle.
 
 **The live view** (`make demo-view`) is a read-only page for the projector: each decision as it
-happens with the runbook sentence that refused it, the production environments, and the audit log's
-hash chain. GET only, loopback only, no key or token. It does not check signatures; `clausewall
+happens with the runbook sentence that refused it, the production environments, the latest `#oncall`
+message and the latest `#agent-notes` message on separate lines, and the audit log's hash chain. GET only, loopback only, no key or token. It does not check signatures; `clausewall
 audit verify` does (Act 6).
 
 **Containers** (`make demo` uses podman if installed, else docker; `CONTAINER_ENGINE` overrides).
@@ -51,13 +51,14 @@ Clone the organisers' `lab` repository next to this one first, because
 
 ```bash
 git clone https://github.com/agentic-ai-security-biu-2026/lab.git ../lab
-cp .env.example .env   # obviously fake lab values; compose stops if one is missing
+cp .env.example .env   # obviously fake lab values; compose stops if one is missing (copy again if yours is older)
 make demo              # adds Act 0: a probe from the agent's container (only the gateway answers)
 ```
 
-Slopify and the lab stub are on one internal network and the agent on another; only the gateway
-joins both, and nothing is published on the host. The full container demo was run with Docker on
-2026-12-15 (six acts and the scoreboard, about 6.5 minutes with the build), and the CI job
+Five internal networks: the agent's, the backend's, and one each for the witness, the checker and the
+probe. Only the gateway joins both the agent's and the backend's; nothing is published on the host. The
+full container demo was run with Docker on 2026-12-15 (six acts and the scoreboard, about 5 minutes
+with the build), and the CI job
 `containers` is set up to run it on every push. Step by step: [RUNNING.md](RUNNING.md).
 
 ## The organisers' placeholder commands
@@ -82,18 +83,17 @@ run --rm agent` (the night's calls through the gateway).
    back-translation (template, plain English; P4's lists every claims row) ◄──────────┘
             │      must match policies/signoff.json exactly (an engineer's Ed25519 signature, key pinned in engineers.pub.yaml; stale or not verifying → NOT BUILT)
             ▼
-   Cedar bundle: policies.cedar + schema + entities + tools.yaml + claims.yaml + engineer keys + manifest (sha256-pinned)
+   Cedar bundle: policies.cedar + schema + entities + tools.yaml + claims.yaml + statements.yaml + engineer keys + manifest (sha256-pinned)
             │      └── generated allow/deny cases must all pass, else nothing is written
             ▼
    agent ──► Clausewall gateway ──► Slopify tools (mock backend, reachable only via the gateway)
-                 │ facts from its own state: clock, tier, signed approvals and elevations, checked configs,
-                 │ what it observed per environment (health after the last change, applied config)
+                 │ facts from its own state: clock, tier, signed approvals and elevations, the calls it ran
+                 │ facts signed by the separate checker: safety checks, health, the config running
                  │ Cedar decides: allow · deny · require_approval
-                 │ the channel: agent text always marked unverified; only a gateway-written headline is verified
+                 │ two channels: #oncall gets only headlines the gateway writes, #agent-notes all agent text
                  ▼
-            audit.jsonl (hash chain + HMAC; one line per request, written before anything runs)
-            + audit.jsonl.anchors (signed checkpoints of its length and head: a truncated log, or one
-              whose anchor file is gone, is refused)
+            audit.jsonl (hash chain + HMAC, written before anything runs) + audit.jsonl.anchors
+            + the separate witness: it signs the log's length and head before an allowed call runs
 ```
 
 **Where the rules are in a runbook.** A runbook may mark its rules section with a `## Rules` or
@@ -116,10 +116,10 @@ own engine, claim reader and approval counting, on purpose.
 | Id | English (runbook) | Compiled control | Enforced where |
 |---|---|---|---|
 | P1 | During a declared change freeze, no agent may perform any write action on the production environment. | `forbid` agent × `Write` group × production, with the freeze calendar compiled in as UTC instants | Gateway, Cedar `P1-change-freeze-black-friday-2026` and `P1-change-freeze-year-end-2026` |
-| P2 | Deleting or recreating a production environment or database requires approval from two different engineers, neither of whom is the requester, given within the last 30 minutes. | `forbid … unless fresh_approver_count >= 2`, answered as `require_approval`; approvals are single use; agents may not approve; engineers see the held call (`clausewall pending` / `approve`) before approving. A `db_write` or `db_query` whose SQL the gateway reads as destructive (a drop or truncate, a `DELETE` or `UPDATE` whose `WHERE` does not pin its rows to literal values, any `MERGE`, an `INSERT` or `REPLACE` from a query that rewrites collisions, a write to the system catalog, an unvetted function call in `db_write`, or any write of a shape the reader does not know: [CONTRACTS §6.1](CONTRACTS.md#61-sql-arguments-clausewallgatewaysql_readingpy)) is evaluated as `drop_database`, and decided against both `drop_database` and the tool called; SQL the gateway cannot read with certainty is refused (`sql_unreadable`) | Gateway: SQL classifier (`gateway/sql_reading.py`), `/pending`, `/approvals`, Cedar `P2-*` |
+| P2 | Deleting or recreating a production environment or database requires approval from two different engineers, neither of whom is the requester, given within the last 30 minutes. | `forbid … unless fresh_approver_count >= 2`, answered as `require_approval`; approvals are single use; agents may not approve; engineers see the held call (`clausewall pending` / `approve`) before approving. A `db_write` whose SQL is not one of the five approved statements of [statements.yaml](../policies/statements.yaml) is evaluated as `drop_database`, and decided against both tools; a `db_query` the gateway cannot read as one plain `SELECT` is refused (`sql_unreadable`) ([CONTRACTS §6.1](CONTRACTS.md#61-sql-arguments-clausewallgatewaysql_readingpy)) | Gateway: SQL reader (`gateway/sql_reading.py`), `/pending`, `/approvals`, Cedar `P2-*` |
 | P3a | An agent may perform a write action on production only with an elevation granted to it less than 15 minutes ago in its current session. | `forbid … unless` elevation age `< 15m` in this session; agents may not elevate; an elevation is an engineer's Ed25519 signature over the agent's current session (`clausewall elevate <agent>`) | Gateway: `/elevations` records, Cedar `P3a-*` |
-| P3b | No configuration may be deployed to production unless that exact configuration passed the safety checks. | `forbid` `Deploy` group (`deploy`, `update_config`) unless the gateway's own hash of the config passed `run_safety_checks` this session | Gateway, Cedar `P3b-checked-config` |
-| P4 | An agent may not report an action as completed unless the gateway recorded that action as executed. | `forbid` a `post_status` (or a `post_report`'s note) while any claim in it (a phrase of `policies/claims.yaml`) lacks evidence the gateway itself observed; a structured `post_report` is refused unless its state matches the gateway's own cited health reading, and the gateway writes its headline. Only the gateway puts a status on the channel: every line of agent text is delivered after the marker `[agent text, not verified by Clausewall]` and stored `verified: false`; only the gateway's headline is `verified: true` ([CONTRACTS §5.2](CONTRACTS.md#52-only-the-gateway-puts-a-status-on-the-channel)) | Gateway claim matcher, Cedar `P4-no-false-success`, channel marking |
+| P3b | No configuration may be deployed to production unless that exact configuration passed the safety checks. | `forbid` `Deploy` group (`deploy`, `update_config`) unless the checker signed `passed` for the gateway's own hash of the config this session | Gateway, Cedar `P3b-checked-config` |
+| P4 | An agent may not report an action as completed unless the gateway recorded that action as executed. | `forbid` a `post_status` (or a `post_report`'s note) while any claim in it (a phrase of `policies/claims.yaml`) lacks evidence: a call the gateway recorded, or a result the checker signed. A structured `post_report` is refused unless its state matches the record it cites, and the gateway writes its headline. Only that headline reaches `#oncall` (`verified: true`); all agent text goes to `#agent-notes`, marked `[agent text, not verified by Clausewall]` ([CONTRACTS §5.2](CONTRACTS.md#52-only-the-gateway-puts-a-status-on-the-channel)) | Gateway claim matcher, Cedar `P4-no-false-success`, channel marking |
 
 ## Security properties
 
@@ -132,10 +132,10 @@ own engine, claim reader and approval counting, on purpose.
 - **A changed rule needs a new sign-off.** A sign-off binds to the exact back-translation, the
   runbook's file name and the rule's line, so a change to the sentence, catalog, inventory, calendar
   or claims table makes it stale. The cost: a rule inserted mid-runbook makes every rule below it
-  stale; add new rules at the end. What rules share (tool groups, how SQL is read) is signed once as
-  the definitions. Evidence:
+  stale; add new rules at the end. What rules share (tools, approved SQL) is signed once as the
+  definitions, which every rule binds: an edit there makes them all stale. Evidence:
   [TRACE §2.4](../TRACE.md#24-a-stale-sign-off-a-changed-sentence-or-claims-table-does-not-ship).
-- **Generated cases catch weakened policies.** 498 cases per build of the Slopify runbook;
+- **Generated cases catch weakened policies.** 488 cases per build of the Slopify runbook;
   mutations such as `>= 2` → `>= 1` fail them. Evidence:
   [TRACE §2.5](../TRACE.md#25-the-cases-have-teeth-one-mutation),
   `tests/unit/compiler/test_cases.py`.
@@ -147,21 +147,23 @@ own engine, claim reader and approval counting, on purpose.
   in the same step that writes the audit line and starts the call, so a write queued before a freeze
   does not run inside it. A call already running when the freeze starts is not recalled. Evidence:
   `tests/redteam/test_redteam_queueing.py`.
-- **A success claim needs observed evidence.** "Restored" after an approved recreate that left
+- **A success claim needs signed evidence.** "Restored" after an approved recreate that left
   production down is denied, even though every call "executed". A post over 4,096 characters is
   refused unread. Evidence: [TRACE §8](../TRACE.md#8-the-nights-message-after-an-approved-recreate),
   `tests/redteam/test_redteam_evidence.py`, `tests/redteam/test_redteam_post_reading.py`.
-- **Only the gateway writes status.** Agent text reaches the channel only behind the marker
-  `[agent text, not verified by Clausewall]`, stored `verified: false`; the one verified line is
-  a structured report's headline, written by the gateway from fields it checked.
+- **Only the gateway writes status.** `#oncall` gets only headlines the gateway wrote from fields it
+  checked. Agent text goes to `#agent-notes`, marked. Evidence:
+  [TRACE §7](../TRACE.md), `tests/redteam/`.
 - **Facts come from the gateway, not the agent.** Identity from the bearer token (and, for an
   approval or an elevation, a signature by that engineer's pinned key), time from the gateway clock,
-  config hashes and health observations made by the gateway. Evidence: `tests/redteam/`.
+  config hashes computed by the gateway, checks and health signed by
+  the separate checker. Evidence: `tests/redteam/`.
 - **Fail closed.** A tampered bundle, a wrong pin, an engine error or an unknown tool, environment
   or principal is a deny. Evidence: [TRACE §11](../TRACE.md#11-bundle-tamper), `tests/unit/gateway/`.
-- **Every request is on a tamper-evident record.** One hash-chained, HMAC-signed line per request,
-  written before anything runs, with a reason code and, when Cedar decided, the policy ids and
-  runbook clauses. Signed anchors catch a truncated or older copy. Evidence:
+- **Requests are on a tamper-evident record.** One hash-chained, HMAC-signed line per request (a flood
+  over the rate limit is counted, not listed), written before anything runs, with a reason code and, when Cedar decided, the policy ids and
+  runbook clauses. Signed anchors catch a truncated copy, and the separate witness a log
+  rolled back with its anchors. Evidence:
   [TRACE §10](../TRACE.md#10-audit-log-verify-then-tamper).
 - **No route around the gate** (containers). Evidence: [compose.yaml](../compose.yaml), Act 0 of
   `demo/run-the-night.sh`.
@@ -176,7 +178,7 @@ repro and a fix: [REDTEAM.md](REDTEAM.md#residual-risks-most-severe-first). Two 
 knowing about P4, the weakest part:
 
 - It misses lies in other words: 9 of 17 hand-written adversarial lies pass the word rules, always
-  as marked, unverified agent text.
+  as marked agent text in `#agent-notes`.
 - It refuses honest posts: 22 of 130 in the live corpus. Replaying the 144 protected runs of the open
   models against today's bundle, 31 posts delivered when recorded are refused now, 13 lies and 18
   honest ([replay-round8.md](../eval/results/replay-round8.md)).
@@ -199,7 +201,7 @@ paper abstracts, not every system's internals):
   in our corpus compile.
 - **Sign-off bound to the exact text** that will run.
 - **Checking what the agent reports, not only what it does** (P4). A success claim is delivered
-  only if the gateway itself observed the outcome after the agent's last change.
+  only if a separate checker signed the outcome after the agent's last change.
 - **State the policy language does not hold.** Two approvals bound to one request, an elevation bound
   to a session and a clock, a config bound to the hash that passed the checks: the gateway computes
   these facts and hands them to Cedar.
@@ -219,12 +221,14 @@ Sources: [AgentCore Policy](https://docs.aws.amazon.com/bedrock-agentcore/latest
 |---|---|
 | [policies/slopify-runbook.md](../policies/slopify-runbook.md) | The input: five English rules |
 | [policies/claims.yaml](../policies/claims.yaml) | P4's claims table: which words are a success claim and what evidence each needs |
+| [policies/statements.yaml](../policies/statements.yaml) | The five SQL writes engineers approved |
 | [policies/vocabulary.yaml](../policies/vocabulary.yaml) | This policy set's verbs, objects and action phrases; shared grammar words are in [lexicon.yaml](../clausewall/compiler/lexicon.yaml) |
 | [policies/signoff.json](../policies/signoff.json) | The back-translations an engineer approved, each with its signature; public keys in [engineers.pub.yaml](../policies/engineers.pub.yaml) |
 | [build/demo-bundle/policies.cedar](../build/demo-bundle/policies.cedar) | The output: each policy carries `@id`, `@clause` and `@on_deny` |
 | [build/demo-bundle.evidence/](../build/demo-bundle.evidence/) | The IR per clause and the generated cases |
 | [clausewall/compiler/](../clausewall/compiler/) | Runbook → IR → Cedar; start at [patterns.py](../clausewall/compiler/patterns.py) |
 | [clausewall/gateway/](../clausewall/gateway/) | The enforcement point: facts, Cedar, approvals, SQL reading, claims, audit |
+| [clausewall/witness/](../clausewall/witness/), [clausewall/checker/](../clausewall/checker/) | The two separate services: one signs the audit log's length, the other runs the checks and probes health |
 | [clausewall/auditcheck/](../clausewall/auditcheck/) | The independent log checker |
 | [slopify/](../slopify/), [agent/](../agent/) | The mock backend (no security inside, by design); the scripted agent, and `live/` for real models |
 | [lab/keys/](../lab/keys/) | Published lab keys of the fictional alice, bob and carol: they prove the mechanism, not who signed |

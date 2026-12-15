@@ -6,7 +6,7 @@ carry ``signature``: ``{"signed_at", "value"}`` (``alg`` and ``key_id`` optional
 pinned for the engineer in the bundle (manifest ``engineer_keys``).
 
 - An approval signs the held call exactly as the gateway holds it, the random nonce drawn when it
-  was held and the bundle's sha256 (``clausewall.signing.approval_payload``).
+  was first held and the bundle's sha256 (``clausewall.signing.approval_payload``).
 - An elevation signs the agent, its current session, the engineer and the bundle's sha256
   (``clausewall.signing.elevation_payload``).
 
@@ -36,7 +36,6 @@ from clausewall.signing import (
 UNSIGNED = "approval_unsigned"
 INVALID = "approval_signature_invalid"
 STALE = "approval_signature_stale"
-REASONS = (UNSIGNED, INVALID, STALE)
 ELEVATION_UNSIGNED = "elevation_unsigned"
 ELEVATION_INVALID = "elevation_signature_invalid"
 ELEVATION_STALE = "elevation_signature_stale"

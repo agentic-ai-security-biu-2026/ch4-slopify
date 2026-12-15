@@ -4,7 +4,8 @@ matched. Every rewrite here says the same thing in other words; none of them wid
 The rewrites run on the normalized clause (``Lexicon.norm``: lowercase words and commas,
 determiners dropped, lemmas applied), after one raw-text step (``rewrite_raw``). Each one is
 exact, so the shape that then reads the sentence still has to consume every word, and anything
-it does not understand is still refused:
+it does not understand is still refused. The everyday forms (the passive, "can", "throughout the
+freeze", "must get approval before", "must pass the safety checks before") are in ``everyday``:
 
 - spellings: "can't", "mustn't", "aren't", "isn't", "doesn't" (also without the apostrophe:
   "mustnt", "dont", ...); "nobody"; "DB"/"DBs", "env"/"envs",
@@ -20,10 +21,10 @@ it does not understand is still refused:
   "write to the database"; "write to the production database" is "write to the database on
   production"; "the deletion of a production database" is "delete a production database";
 - word order: "under no circumstances may an agent ...", "no agent is allowed to ...",
-  "it is forbidden for agents to ...", "never let agents ...", the passive with its agent
-  ("... must not be dropped by agents"), "X is not allowed on production", "during the freeze
-  no agent may ..." without the comma, "while a change freeze is in effect" (also leading the
-  sentence), "when the freeze is on", "if <calendar> is active" (a calendar the vocabulary names);
+  "it is forbidden for agents to ...", "never let agents ...", "X is not allowed on
+  production", "during the freeze no agent may ..." without the comma, "while a change freeze is
+  in effect" (also leading the sentence), "when the freeze is on" (a calendar the vocabulary
+  names);
 - a phrase written before the rule: "In production, no agent may ..." (the location goes before
   the rule's condition), "Unless two engineers approve ..., no agent may ..." (the condition goes
   after the rule); "until (before) two engineers approve" is "unless two engineers approve";
@@ -33,17 +34,14 @@ it does not understand is still refused:
 - the passive approval "<action> must be approved by <approvers> ..." is "<action> requires
   approval from <approvers> ..." (on the raw text, before "must be" is asked about); the passive
   elevation "<object> may be <verb>ed by <who> only with an elevation ..." is "<who> may <verb>
-  <object> only with an elevation ..." ; "Configurations must pass the safety checks before they
-  are deployed ..." is P3b's "No configuration may be deployed ... unless it passed the safety
-  checks";
+  <object> only with an elevation ...";
 - emphasis on a prohibition: "..., ever", "at any time", "under any circumstances", "may ever"
   and "must not ever" (", ever" next to a condition is not touched, so it is asked about);
 - punctuation: a comma before "unless", "without", "only if" or "only with";
 - the permission forms of a condition are never rewritten: "<who> may only <action> if ...",
   "<who> may <action> only if <condition>" and "<who> may only <action> with an elevation ..."
   may limit the action or the places too, so ``patterns`` refuses them;
-- the obligation forms of an approval: "<who> must get approval ... before <action>" and
-  "approval ... is required to <action>".
+- the obligation form of an approval: "approval ... is required to <action>".
 
 One rewrite fills a slot the words leave open: "No deploys to production" names no one, so it is
 read as "No one may deploy to production" and ``principal`` is recorded in ``assumed``, so the
@@ -53,6 +51,16 @@ signed read-back says so.
 import re
 from collections.abc import Iterable, Mapping
 
+from clausewall.compiler.everyday import (
+    Obligations,
+    calendar_words,
+    everyday_raw,
+    from_tier,
+    passive,
+    plain_words,
+    present_tense,
+    safety_checks,
+)
 from clausewall.compiler.lexicon import REWRITTEN_WORDS, Lexicon
 
 # ---- the raw text ----
@@ -93,7 +101,7 @@ def rewrite_raw(raw: str) -> str:
     for pattern, plain in _SHOULD_NOT:
         raw = pattern.sub(plain, raw)
     raw = _SIGN_OFF.sub(r"approval from", _SIGNED_OFF.sub("approved by", raw))
-    raw = _MUST_BE_APPROVED.sub("requires approval from", raw)
+    raw = _MUST_BE_APPROVED.sub("requires approval from", everyday_raw(raw))
     return _ONE_APPROVER.sub(r"\1 one \2", raw)
 
 
@@ -183,7 +191,7 @@ class _Nouns:
 
 # ---- word order ----
 
-_MODAL = r"(?:may|must|shall|can|cannot)"
+_MODAL = r"(?:may|must|shall)"  # "can" and "cannot" are "may" and "may not" by now
 _BARE_NO = re.compile(r"(?:^|(?<=, ))no (?!one\b)")
 _PROHIBITED = r"(?:forbidden|prohibited|not allowed|not permitted)"
 _FORBIDDEN_AT = (
@@ -195,7 +203,7 @@ _FORBIDDEN_DURING = re.compile(
 )
 _EMPHASIS = (r" , ever$", r" ever$", r" at any time$", r"(?: ,)? under any circumstances(?: ,)?")
 _MARKERS = re.compile(r"\b(?:unless|without|only|during|require|need|approval|elevation)\b")
-_NEGATED = re.compile(r"^no |\b(?:not|never|cannot)\b")
+_NEGATED = re.compile(r"^no |\b(?:not|never)\b")
 
 
 def _principal(words: list[str], principals: Mapping[str, str]) -> tuple[str, str] | None:
@@ -218,21 +226,6 @@ _UNDER_NO = re.compile(
 _PASSIVE_ONLY_WITH = re.compile(
     r"(?P<obj>.+?) may be (?P<verb>\S+)(?P<pre>.*?) by (?P<who>.+?) (?P<cond>only with .+)"
 )
-_PASSIVE_BY = re.compile(
-    rf"(?P<neg>no )?(?P<obj>.+?) {_MODAL}(?P<not> not| never)? be (?P<verb>\S+)"
-    r"(?P<pre>.*?) by (?P<who>.+?)(?P<post>(?: (?:on|to|in|against) .+)?)"
-)
-_GET = r"(?:must|need to|have to|has to) (?:get|obtain|have|receive|secure)|need|needs"
-_GET_BEFORE = re.compile(
-    rf"(?P<who>.+?) (?:{_GET}) approval(?P<tail>.*?) (?:before|to) (?P<act>.+)"
-)
-_BEFORE_GET = re.compile(rf"before (?P<act>.+?) , (?P<who>.+?) (?:{_GET}) approval(?P<tail>.*)")
-# "Configurations must pass the safety checks before they are deployed to production": the
-# evidence shape, as P3b says it ('No configuration may be deployed ... unless it passed ...')
-_PASS_BEFORE = re.compile(
-    r"(?P<obj>configuration|config) must pass safety check before "
-    r"(?:they are |it is |being )?deploy(?P<rest>(?: (?:on|to|in|against) .+)?)"
-)
 _REQUIRED_TO = re.compile(
     r"approvals? (?P<tail>.+?) (?:is|are) (?:required|needed) (?:to|for|before) (?P<act>.+)"
 )
@@ -246,10 +239,6 @@ def _order(text: str, principals: Mapping[str, str], tiers: str) -> str:
         return f"no {m['who']} may {m['act']}"
     if (m := _FORBIDDEN_FOR.fullmatch(text)) and m["who"] in principals:
         return f"no {m['who']} may {m['act']}"
-    if m := _PASSIVE_BY.fullmatch(text):
-        negated = bool(m["neg"]) != bool(m["not"])
-        if negated and m["who"] in principals and m["obj"] not in principals:
-            return f"no {m['who']} may {m['verb']} {m['obj']}{m['pre']}{m['post']}"
     m = _PASSIVE_ONLY_WITH.fullmatch(text)
     if m and m["who"] in principals and m["obj"] not in principals:
         return f"{m['who']} may {m['verb']} {m['obj']}{m['pre']} {m['cond']}"
@@ -260,37 +249,22 @@ def _order(text: str, principals: Mapping[str, str], tiers: str) -> str:
     return text
 
 
-def _conditions(text: str, principals: Mapping[str, str]) -> str:
+def _conditions(text: str, obligations: Obligations) -> str:
     """The obligation forms of a condition, as 'no <who> may ... unless|without'."""
-    for pattern in (_GET_BEFORE, _BEFORE_GET):
-        if (m := pattern.fullmatch(text)) and m["who"] in principals:
-            return f"no {m['who']} may {m['act']} without approval{m['tail']}"
     if m := _REQUIRED_TO.fullmatch(text):
         return f"{m['act']} require approval {m['tail']}"
-    if m := _PASS_BEFORE.fullmatch(text):
-        return f"no {m['obj']} may be deploy{m['rest']} unless it passed safety check"
-    return text
+    return safety_checks(obligations(text))
 
 
 def _window(text: str, calendars: Mapping[str, str]) -> str:
-    """'during <calendar> no ...' (no comma) and 'while <calendar> is in effect', also at the
-    start of the sentence ("While a change freeze is in effect, no agent may ...")."""
+    """'during <calendar> no ...' (no comma), and 'while <calendar> is in effect' of a calendar
+    the vocabulary does not name (it is asked about as one; the named ones: ``calendar_words``)."""
     text = re.sub(
         r"(?P<lead>^|(?<= ))(?:while|when) (?P<cal>.+?) is "
         r"(?:in effect|active|in place|on|underway)(?= |$)",
         r"during \g<cal>",
         text,
     )
-    # "if a freeze is active" says the same as "while ...", but only for a calendar the
-    # vocabulary names: "if production is on" stays as written, and is asked about
-    names = _alt(calendars)
-    if names:
-        text = re.sub(
-            rf"(?:^|(?<= ))(?<!only )if (?P<cal>{names}) is "
-            r"(?:in effect|active|in place|on|underway)(?= |$)",
-            r"during \g<cal>",
-            text,
-        )
     for name in sorted(calendars, key=len, reverse=True):
         head = f"during {name} "
         if text.startswith(head) and not text[len(head) :].startswith(","):
@@ -300,9 +274,7 @@ def _window(text: str, calendars: Mapping[str, str]) -> str:
 
 # "no agent may ever ...", "agents must not ever ...": "ever" inside the negated modal is the
 # same emphasis as "may never"; a trailing ", ever" next to a condition is not touched (_emphasis)
-_EVER = re.compile(
-    r"^(?P<head>no .+? (?:may|shall)|.+? (?:may|must|shall|can) not|.+? cannot) ever "
-)
+_EVER = re.compile(r"^(?P<head>no .+? (?:may|shall)|.+? (?:may|must|shall) not) ever ")
 
 
 def _emphasis(text: str) -> str:
@@ -315,35 +287,38 @@ def _emphasis(text: str) -> str:
     return " ".join(text.split())
 
 
-_NOUNS_CACHE: dict[int, tuple[Lexicon, _Nouns]] = {}
-_NOUNS_CACHE_SIZE = 8  # a few policy sets per process; a lexicon is never edited once loaded
+_CACHE: dict[int, tuple[Lexicon, tuple[_Nouns, Obligations]]] = {}
+_CACHE_SIZE = 8  # a few policy sets per process; a lexicon is never edited once loaded
 
 
-def _nouns(lex: Lexicon) -> _Nouns:
-    """One compiled ``_Nouns`` per lexicon object, not one per clause. Keyed by identity (a
-    lexicon holds mappings, so it has no hash); the entry keeps the lexicon alive, so its id is
-    not reused while cached."""
-    hit = _NOUNS_CACHE.get(id(lex))
+def _compiled(lex: Lexicon) -> tuple[_Nouns, Obligations]:
+    """The patterns of a lexicon, compiled once per object, not once per clause. Keyed by
+    identity (a lexicon holds mappings, so it has no hash); the entry keeps the lexicon
+    alive, so its id is not reused while cached."""
+    hit = _CACHE.get(id(lex))
     if hit is not None and hit[0] is lex:
         return hit[1]
-    if len(_NOUNS_CACHE) >= _NOUNS_CACHE_SIZE:
-        _NOUNS_CACHE.pop(next(iter(_NOUNS_CACHE)))
-    nouns = _Nouns(lex)
-    _NOUNS_CACHE[id(lex)] = (lex, nouns)
-    return nouns
+    if len(_CACHE) >= _CACHE_SIZE:
+        _CACHE.pop(next(iter(_CACHE)))
+    compiled = (_Nouns(lex), Obligations(lex))
+    _CACHE[id(lex)] = (lex, compiled)
+    return compiled
 
 
 # ---- a phrase written before the rule ----
 
-_RULE_START = re.compile(rf"^(?:no |.+? (?:{_MODAL}|is|are) )")
+_RULE_START = re.compile(rf"^(?:no |.+? (?:{_MODAL}|is|are|require|need) )")
 # "in production, no agent may ...": a location or a condition that leads the sentence
 _FRONTED = re.compile(
-    r"(?P<lead>(?:on|in|to|against) (?:{tiers})(?: environment| tier)?"
+    r"(?P<lead>(?:on|in|to|against|for) (?:{tiers})(?:(?: or| and) (?:{tiers}))*"
+    r"(?: environment| tier)?"
     r"|(?:unless|without|outside of|outside|after|before|until|if|when|whenever|once) .+?)"
     r" , (?P<core>.+)"
 )
 # where a location goes in the rule: before its condition, if it has one
-_CONDITION_AT = re.compile(r" (?:unless|without|only with|only if|during|require approval) ")
+_CONDITION_AT = re.compile(
+    rf" (?:unless|without|only with|only if|during|require|need|(?:is|are) {_PROHIBITED})(?= |$)"
+)
 
 
 def _fronted(text: str, tiers: str) -> str:
@@ -354,7 +329,7 @@ def _fronted(text: str, tiers: str) -> str:
     match = re.fullmatch(_FRONTED.pattern.format(tiers=tiers), text)
     if match is None or not _RULE_START.match(match["core"]):
         return text
-    lead, core = match["lead"], match["core"]
+    lead, core = re.sub(r"^for ", "on ", match["lead"]), match["core"]
     if lead.split()[0] in ("on", "in", "to", "against"):
         at = _CONDITION_AT.search(core)
         cut = at.start() if at else len(core)
@@ -367,9 +342,10 @@ def _fronted(text: str, tiers: str) -> str:
 _NEITHER = re.compile(rf"neither (?P<a>.+?) nor (?P<b>.+?) (?P<modal>{_MODAL}) (?P<act>.+)")
 
 
-# "no agent or engineer may X", "no agents and no engineers may X": the same as "neither"
+# "no agent or engineer may X", "no agents and no engineers may X": the same as "neither";
+# "no agent and engineer may X" can also mean the two together, so it is asked (``misshapen``)
 _NO_PAIR = re.compile(
-    rf"no (?P<a>.+?) (?:or|and|nor) (?:no )?(?P<b>.+?) (?P<modal>{_MODAL}) (?P<act>.+)"
+    rf"no (?P<a>.+?) (?:(?:or|nor) (?:no )?|and no )(?P<b>.+?) (?P<modal>{_MODAL}) (?P<act>.+)"
 )
 # "no one , including engineer , may X": "including" only stresses who "no one" already covers
 _INCLUDING = re.compile(rf"no one , including (?P<who>.+?) , (?P<modal>{_MODAL}) (?P<act>.+)")
@@ -379,7 +355,7 @@ def _neither(text: str, principals: Mapping[str, str]) -> str:
     if (including := _INCLUDING.fullmatch(text)) and including["who"] in principals:
         return f"no one {including['modal']} {including['act']}"
     match = _NEITHER.fullmatch(text) or _NO_PAIR.fullmatch(text)
-    if match is None or match["modal"] == "cannot":
+    if match is None:
         return text
     who = {principals.get(match["a"]), principals.get(match["b"])}
     if who == {"agent", "engineer"}:
@@ -399,21 +375,39 @@ _UNTIL_APPROVED = re.compile(
 _CONDITION_COMMA = re.compile(r" , (?=(?:unless|without|only if|only with) )")
 
 
+def _bare_no(text: str, verbs: str) -> str | None:
+    """'No deploys to production' as 'no one may deploy ...'; ``None`` if it is no such form."""
+    if re.search(rf"\b{_MODAL}\b|\b(?:is|are) {_PROHIBITED}\b", text):
+        return None
+    for match in _BARE_NO.finditer(text):
+        if re.match(rf"(?:{verbs})\b", text[match.end() :]):
+            return f"{text[: match.end()]}one may {text[match.end() :]}"
+    return None
+
+
+def _rule_words(text: str, lex: Lexicon, obligations: Obligations) -> tuple[str, list[str]]:
+    """The rule itself (no calendar before it) in the order the shapes read, and what it names
+    no one for: "No deploys to production" and "Databases must not be dropped" bind anyone."""
+    principals = lex.tables["principals"]
+    tiers, verbs = _alt(lex.tables["tiers"]), _alt(lex.verbs)
+    text = _UNTIL_APPROVED.sub(" unless ", _neither(_fronted(text, tiers), principals))
+    text = present_tense(text, verbs)
+    if (active := passive(text, lex)) is not None:
+        return safety_checks(active[0]), ["principal"] if active[1] else []
+    text = _conditions(_order(text, principals, tiers), obligations)
+    if (bare := _bare_no(text, verbs)) is not None:
+        return bare, ["principal"]
+    return text, []
+
+
 def rewrite(text: str, lex: Lexicon) -> tuple[str, list[str]]:
     """The normalized clause in the grammar's own words, and the slots a rewrite filled in."""
-    principals = lex.tables["principals"]
-    text = _CONDITION_COMMA.sub(" ", _nouns(lex)(_words(text)))
-    text = _emphasis(_window(text, lex.tables["calendars"]))
-    tiers = _alt(lex.tables["tiers"])
-    text = _fronted(text, tiers)
-    text = _UNTIL_APPROVED.sub(" unless ", _neither(text, principals))
-    text = _conditions(_order(text, principals, tiers), principals)
-    assumed: list[str] = []
-    verbs = _alt(lex.verbs)
-    if not re.search(rf"\b{_MODAL}\b|\b(?:is|are) {_PROHIBITED}\b", text):
-        found = [m for m in _BARE_NO.finditer(text) if re.match(rf"(?:{verbs})\b", text[m.end() :])]
-        if found:  # "No deploys to production": no one is named, so it binds anyone
-            start = found[0].end()
-            text = f"{text[:start]}one may {text[start:]}"
-            assumed.append("principal")
-    return text, assumed
+    nouns, obligations = _compiled(lex)
+    calendars = lex.tables["calendars"]
+    text = _CONDITION_COMMA.sub(" ", nouns(plain_words(_words(text))))
+    text = _emphasis(_window(calendar_words(text, calendars), calendars))
+    text = from_tier(text, lex)
+    lead = re.match(rf"during (?:{_alt(calendars)}) , ", text) if calendars else None
+    start = lead.group() if lead else ""
+    rule, assumed = _rule_words(text[len(start) :], lex, obligations)
+    return f"{start}{rule}", assumed

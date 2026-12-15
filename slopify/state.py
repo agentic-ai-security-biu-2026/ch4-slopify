@@ -32,17 +32,17 @@ class Message:
     channel: str
     text: str
     message_id: int
-    # a structured report's headline, written by the gateway from verified fields (the text then
-    # starts with it); None for a plain post
+    # a structured report's headline, written by the gateway from verified fields (then the whole
+    # text); None for a plain post or a report's note
     headline: str | None = None
     # the receipt id of the health check the headline cites; None for a plain post
     evidence: str | None = None
 
     @property
     def verified(self) -> bool:
-        """True only for a structured report: its first line is a headline the gateway wrote
-        from fields it checked. A plain post is never verified (behind the gateway, every line
-        of agent text starts with its unverified marker)."""
+        """True only for a structured report's headline, which the gateway wrote from fields it
+        checked. Agent text is never verified (behind the gateway, every line of it starts with
+        the unverified marker, in the notes channel)."""
         return self.headline is not None
 
 

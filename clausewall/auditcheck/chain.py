@@ -12,6 +12,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 
 from clausewall.canonical import CanonicalJsonError, canonical_json, sha256_json
+from clausewall.claim_types import DELIVERED_TO
 
 from .model import LOG_RULE, Entry, Line, Violation, parse_time
 
@@ -48,11 +49,24 @@ _EXTRA: Mapping[str, frozenset[str]] = {
 
 # Present only when there is something to say: a P4 decision line names its unbacked claims.
 # A decision line of a SQL call Cedar evaluated as another tool names it (CONTRACTS.md 6.1).
+# That of an allowed post says where each part of it went (section 5.2).
+# That of a call with a config has the config's hash, that of an allowed report its fields; a
+# result line has the checker's signed answer (``attestations``).
 # A decision line for a tool name outside the catalog logs only its hash and length.
 _OPTIONAL: Mapping[str, frozenset[str]] = {
     "decision": frozenset(
-        {"unbacked_claims", "evaluated_as", "evaluated_because", "tool_sha256", "tool_length"}
-    )
+        {
+            "unbacked_claims",
+            "evaluated_as",
+            "evaluated_because",
+            "tool_sha256",
+            "tool_length",
+            DELIVERED_TO,
+            "config_sha256",
+            "report",
+        }
+    ),
+    "result": frozenset({"checker"}),
 }
 
 

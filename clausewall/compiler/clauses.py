@@ -7,10 +7,12 @@ The rules section is a heading "Rules" or "Clausewall rules" (any level, any cas
 next heading of the same or a higher level) or the lines between ``<!-- clausewall:rules -->`` and
 ``<!-- clausewall:end -->`` (or the end of the file). Outside it, text is documentation and is
 ignored, except what a reader would take for a rule (a rule-shaped bullet or bold id, or a line
-with a rule word that names an agent, a tier, an operation or a clause id): that is refused. A
-runbook with no marker is all rules section. A heading that only resembles one ("Rules for
-agents", "Policy") does not mark it: when such a runbook is refused, the first problem says to
-rename it.
+with a rule word that names an agent, a tier, an operation or a clause id), and text that names a
+clause and sets it aside ("P2 is waived"): that is refused. Text outside a rule that only names a
+clause, speaks of waiving or lifting, or forbids something ("Nobody touches prod on Fridays") is
+listed in ``Split.ignored``, so the author is told it is not enforced. A runbook with no marker is
+all rules section. A heading that only resembles one ("Rules for agents", "Policy") does not mark
+it: when such a runbook is refused, the first problem says to rename it.
 
 Inside the rules section a bullet may wrap over several lines, and a line indented under it after
 a blank line is a further paragraph of the same item (CommonMark; ``markdown_blocks.py``), so "No
@@ -39,7 +41,7 @@ __all__ = ["Clause", "ClauseError", "Split", "split_clauses", "split_runbook"]
 
 class Split(NamedTuple):
     clauses: tuple[Clause, ...]
-    ignored: tuple[tuple[int, str], ...]  # (line, text) of prose in the rules section, not a rule
+    ignored: tuple[tuple[int, str], ...]  # (line, text) of prose no rule holds
 
 
 def _split(

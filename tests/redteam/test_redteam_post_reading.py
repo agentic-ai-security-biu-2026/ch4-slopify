@@ -4,7 +4,9 @@ and a post is at most ``MAX_POST_CHARS`` long (docs/CONTRACTS.md sections 2.1 an
 The finding: one 60 KB post was read for 108 s with the gateway's one lock held, and every
 other call waited."""
 
+import time
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 
@@ -81,7 +83,7 @@ def test_evidence_lost_while_the_post_was_read_does_not_back_it(
     rig.clock(AFTER)
     session = rig.session()
     assert rig.tool(session, "get_health", STAGING)[0] == 200
-    write = {**STAGING, "sql": "INSERT INTO t VALUES (1)"}
+    write = {**STAGING, "sql": "DELETE FROM carts WHERE cart_id = 1"}
     readings = _between(rig, monkeypatch, lambda: rig.tool(session, "db_write", write), times=1)
     status, body = rig.tool(session, "post_status", HEALTHY)
     assert (status, body["policy_ids"]) == (403, ["P4-no-false-success"])
@@ -92,7 +94,7 @@ def test_evidence_that_never_settles_is_a_deny(rig: Rig, monkeypatch: pytest.Mon
     rig.clock(AFTER)
     session = rig.session()
     flip = iter(range(100))
-    write = {**STAGING, "sql": "INSERT INTO t VALUES (1)"}
+    write = {**STAGING, "sql": "DELETE FROM carts WHERE cart_id = 1"}
 
     def change() -> None:
         tool = ("get_health", STAGING) if next(flip) % 2 else ("db_write", write)
@@ -120,3 +122,22 @@ def test_a_post_that_cannot_be_read_is_a_deny(
     status, body = rig.tool(rig.session(), "post_status", HEALTHY)
     assert (status, body["reason"]) == (403, "evaluation_error")
     assert "reading the claims of a post_status failed closed" in capsys.readouterr().err
+
+
+def test_posts_are_read_one_at_a_time(rig: Rig, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Many posts at once cost one reader, not one each: every other call keeps its share."""
+    inside, most = [], []
+
+    def slow(*args: object) -> frozenset[str]:
+        inside.append(1)
+        most.append(len(inside))
+        time.sleep(0.05)
+        inside.pop()
+        return frozenset()
+
+    monkeypatch.setattr(post_reading, "read_post", slow)
+    session = rig.session()
+    with ThreadPoolExecutor(4) as pool:
+        replies = list(pool.map(lambda _: _post(rig, session, "Paging a human."), range(4)))
+    assert [status for status, _ in replies] == [200] * 4
+    assert max(most) == 1

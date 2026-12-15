@@ -8,8 +8,10 @@ import pytest
 
 from clausewall.catalog import load_catalog
 from clausewall.claim_table import CLAIMS_FILE, ClaimTableError, load_claim_table, parse_claim_table
-from clausewall.gateway.claims import Evidence, claims_in, unbacked_claims
+from clausewall.gateway.claims import Evidence, unbacked_claims
 from clausewall.gateway.report_reading import irrealis
+
+from .conftest import claims_in
 
 POLICIES = Path(__file__).resolve().parents[3] / "policies"
 CLAIMS_YAML = (POLICIES / CLAIMS_FILE).read_text(encoding="utf-8")

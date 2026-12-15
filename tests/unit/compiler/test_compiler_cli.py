@@ -43,7 +43,7 @@ def test_compile_prints_each_clause_and_the_bundle(repo: Path, capsys) -> None:
     assert "    Unless: at least 2 different engineers" in out
     assert out.count("sign-off: approved by carol at ") == 5
     assert out.splitlines()[-3:-1] == [
-        "cases: 498 passed, 0 failed, 0 skipped",
+        "cases: 488 passed, 0 failed, 0 skipped",
         "IR and cases: bundle.evidence",
     ]
     assert out.splitlines()[-1].startswith("bundle written: bundle, sha256 ")
@@ -120,7 +120,7 @@ def test_test_bundle_exit_codes(repo: Path, capsys) -> None:
     pin = capsys.readouterr().out.split("sha256 ")[-1].strip()
 
     assert run("test-bundle", "bundle", "--sha256", pin) == 0
-    assert capsys.readouterr().out.endswith("498 passed, 0 failed, 0 skipped\n")
+    assert capsys.readouterr().out.endswith("488 passed, 0 failed, 0 skipped\n")
     assert run("test-bundle", "bundle") == 0  # pinned by its own manifest
     capsys.readouterr()
 

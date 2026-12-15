@@ -18,6 +18,7 @@ from clausewall.signing import (
     load_keys_file,
     verify,
 )
+from clausewall.sql_statements import UNAPPROVED_WRITE
 
 ROOT = Path(__file__).resolve().parents[3]
 
@@ -39,7 +40,7 @@ def _record(full: bool) -> dict[str, object]:
         "requester": "Agent::agent",
         "tool": "db_write",
         "evaluated_as": "drop_database",
-        "evaluated_because": "DELETE with no WHERE",
+        "evaluated_because": UNAPPROVED_WRITE,
         "resource": "Environment::prod-checkout",
         "environment": "prod-checkout",
         "tier": "production",
@@ -112,7 +113,7 @@ def test_what_the_call_is_evaluated_as_comes_first_and_in_capitals() -> None:
     shown = render_request(_record(full=False)).splitlines()
 
     assert shown[1] == (
-        "  EVALUATED AS drop_database: DELETE with no WHERE "
+        f"  EVALUATED AS drop_database: {UNAPPROVED_WRITE} "
         "(called as db_write; the rules for drop_database apply)"
     )
     assert any("ARGS CUT     1337 chars not shown" in line for line in shown)
@@ -125,12 +126,19 @@ def test_a_call_evaluated_as_itself_has_no_evaluated_line() -> None:
     assert "EVALUATED AS" not in shown and "ARGS CUT" not in shown
 
 
-def test_yes_never_approves_args_that_were_cut(
-    gateway: _Recorder, capsys: pytest.CaptureFixture[str]
+@pytest.mark.parametrize("options", [[], ["--yes"]])
+def test_cut_args_are_refused_at_once_and_never_asked_about(
+    gateway: _Recorder,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    options: list[str],
 ) -> None:
-    assert cli_main(["approve", REQUEST, "--yes"]) == 1
+    """It used to ask "Approve anyway?" on a terminal, and then refuse whatever the answer."""
+    monkeypatch.setattr("sys.stdin.isatty", lambda: True)
+    monkeypatch.setattr("builtins.input", lambda _: pytest.fail("asked a question it must not"))
+    assert cli_main(["approve", REQUEST, *options]) == 1
     err = capsys.readouterr().err
-    assert "--yes approves only a call shown whole (add --full)" in err
+    assert f"clausewall approve {REQUEST} --full" in err and "not approved" in err
     assert [path for path, _ in gateway.sent] == ["/pending"]  # looked up, never approved
 
 
@@ -182,9 +190,35 @@ def test_unreadable_sql_shown_is_not_signed(
     gateway: _Recorder, capsys: pytest.CaptureFixture[str]
 ) -> None:
     args = {"env": "prod-checkout", "sql": "SELECT 1; DROP TABLE x"}
-    gateway.forged = {"args": json.dumps(args), "args_sha256": sha256_json(args)}
+    gateway.forged = {
+        "tool": "db_query",
+        "args": json.dumps(args),
+        "args_sha256": sha256_json(args),
+    }
     assert cli_main(["approve", REQUEST, "--yes", "--full"]) == 1
     assert "cannot be read here" in capsys.readouterr().err
+
+
+def test_an_approved_write_is_signed_only_if_the_engineers_own_copy_approves_it(
+    gateway: _Recorder,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    args = {"env": "prod-checkout", "sql": "DELETE FROM carts WHERE cart_id = 7"}
+    gateway.forged = {
+        "args": json.dumps(args),
+        "args_sha256": sha256_json(args),
+        "evaluated_as": None,
+        "evaluated_because": None,
+    }
+    assert cli_main(["approve", REQUEST, "--yes", "--full"]) == 0
+    monkeypatch.setenv("CLAUSEWALL_POLICIES", str(tmp_path))  # no statements.yaml there
+    assert cli_main(["approve", REQUEST, "--yes", "--full"]) == 1
+    assert "read here it is drop_database" in capsys.readouterr().err
+    (tmp_path / "statements.yaml").write_text("{", encoding="utf-8")
+    assert cli_main(["approve", REQUEST, "--yes", "--full"]) == 1
+    assert "cannot read statements.yaml" in capsys.readouterr().err
 
 
 def test_elevate_signs_the_agents_session_as_the_gateway_names_it(
@@ -248,15 +282,15 @@ def test_a_plain_http_remote_gateway_gets_nothing(
     assert gateway.sent == [] and "--insecure-http" in capsys.readouterr().err
 
 
-def test_on_a_terminal_a_cut_call_is_approved_only_after_a_warning(
-    gateway: _Recorder, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+@pytest.mark.parametrize(("answer", "approved"), [("y", True), ("n", False), ("", False)])
+def test_on_a_terminal_a_call_shown_whole_is_asked_about(
+    gateway: _Recorder, monkeypatch: pytest.MonkeyPatch, answer: str, approved: bool
 ) -> None:
-    asked: list[str] = []
     monkeypatch.setattr("sys.stdin.isatty", lambda: True)
-    monkeypatch.setattr("builtins.input", lambda prompt: asked.append(prompt) or "n")
-    assert cli_main(["approve", REQUEST]) == 1
-    assert asked and "Part of the args was NOT shown" in asked[0]
-    assert [path for path, _ in gateway.sent] == ["/pending"]
+    monkeypatch.setattr("builtins.input", lambda _: answer)
+    assert cli_main(["approve", REQUEST, "--full"]) == (0 if approved else 1)
+    paths = [path for path, _ in gateway.sent]
+    assert paths == (["/pending", "/approvals"] if approved else ["/pending"])
 
 
 def test_pending_shows_one_request_whole(

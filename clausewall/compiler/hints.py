@@ -29,7 +29,7 @@ def answer_hints(
         "resource.tiers": tiers,
         "calendar": tuple(p for ps in raw.get("calendars", {}).values() for p in ps),
         "approvers": ("from <N> different engineers, neither of whom is the requester",),
-        "approvers.role": tuple(raw["roles"]),
+        "approvers.role": tuple(role for role in raw["roles"] if role != "agent"),  # never approves
         "approvers.distinct": ("different engineers",),
         "approvers.exclude_requester": tuple(raw["requester_exclusion"]),
         "max_age": ("seconds", "minutes", "hours"),

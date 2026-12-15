@@ -31,9 +31,9 @@ from clausewall.compiler.ambiguity import QuestionList, Refusal, vague_hits
 from clausewall.compiler.approval_shape import UNLESS_APPROVED
 from clausewall.compiler.clauses import Clause
 from clausewall.compiler.elevation_shape import ElevationShape
+from clausewall.compiler.everyday import repeated_word_question
 from clausewall.compiler.evidence_shape import EvidenceShape, condition_question
 from clausewall.compiler.hints import SUGGEST_LINE, answer_hints
-from clausewall.compiler.ir import RULE, AnyRule, Calendar, Source
 from clausewall.compiler.lexicon import (
     LEXICON,
     LEXICON_PATH,
@@ -60,6 +60,7 @@ from clausewall.compiler.symbols import symbol_question
 from clausewall.compiler.togetherness import all_agents_question, pointer_question
 from clausewall.compiler.validate import validate_rule
 from clausewall.compiler.window_shape import WindowShape, named_window
+from clausewall.ir import RULE, AnyRule, Calendar, Source
 
 __all__ = [
     "EFFECTS",
@@ -108,14 +109,18 @@ _HAS_ELEVATION = re.compile(
 )
 
 
+# "two engineers must approve X" with no age: not rewritten to "X requires approval from ..."
+_APPROVE = re.compile(r" (?:must|shall|have to|has to|need to|should) (?:first )?approve\b")
+
+
 class _Parser(WindowShape, EvidenceShape, ElevationShape):
     def parse(self, text: str, raw: str) -> tuple[str | None, Slots]:
         text = self._approval_noun(text)
         if (all_of := all_agents_question(text)) is not None:
             self.q.ask("sentence", all_of, hint=())
             return None, {}
-        wrong = self._kept_words(raw) or misshapen(
-            text, raw, self.lex.tables["principals"], self.suggestion
+        wrong = self._kept_words(text, raw) or misshapen(
+            text, raw, self.lex.tables["principals"], self.suggestion, self._compiles
         )
         wrong = wrong or self._condition_form(text, raw)
         if wrong is not None:
@@ -133,13 +138,13 @@ class _Parser(WindowShape, EvidenceShape, ElevationShape):
         slots = getattr(self, f"_{kind}")(text)
         return ("elevation" if kind == "expiry" else kind), slots
 
-    def _kept_words(self, raw: str) -> str | None:
+    def _kept_words(self, text: str, raw: str) -> str | None:
         """The refusals that print the rule to write in the author's own words (``advice``)."""
         return (
             two_conditions(raw, self._compiles)
             or forbidden_half(raw, self._compiles)
             or conditional_permission(raw, self._compiles)
-            or must_approve(raw)
+            or (must_approve(raw) if _APPROVE.search(text) else None)
         )
 
     def _condition_form(self, text: str, raw: str) -> str | None:
@@ -174,13 +179,17 @@ class _Parser(WindowShape, EvidenceShape, ElevationShape):
 
     def _compiles(self, sentence: str) -> bool:
         """Does ``sentence`` fill every slot of a shape, with nothing to ask?"""
-        if symbol_question(sentence) or pointer_question(sentence, self.lex):
+        if repeated_word_question(sentence) or symbol_question(sentence):
+            return False
+        if pointer_question(sentence, self.lex):
             return False
         quiet = QuestionList({})
         text, _ = rewrite(self.lex.norm(rewrite_raw(sentence)), self.lex)
         kind, slots = type(self)(self.lex, self.catalog, self.inventory, quiet).parse(
             text, sentence
         )
+        if kind == "elevation" and slots.get("principal") != "agent":
+            return False  # elevations are granted to agents only
         return kind in REQUIRED and not quiet.questions and slots.keys() >= set(REQUIRED[kind])
 
     def _mixed(self, text: str, raw: str, found: list[str]) -> str:
@@ -323,6 +332,8 @@ def _prepared(
         questions.ask("symbol", unread, hint=())
     if (pointer := pointer_question(clause.text, lexicon)) is not None:
         questions.ask("actions", pointer, hint=())
+    if (twice := repeated_word_question(clause.text)) is not None:
+        questions.ask("repeated", twice, hint=())
     raw = rewrite_raw(clause.text)
     text, filled = rewrite(lexicon.norm(raw), lexicon)
     named_window(text, lexicon, calendars, questions)  # before 'friday' is read as a weekday

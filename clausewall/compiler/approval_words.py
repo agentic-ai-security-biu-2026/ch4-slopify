@@ -25,6 +25,13 @@ _NUMBER_WORDS = {
 }  # fmt: skip
 
 
+# "at least two engineers" is what a count of approvals means already, and so are "a minimum of
+# two", "no fewer than two" and "any two": no wider reading
+_AT_LEAST = re.compile(
+    r"(?:^| )(?:at least|minimum of|no fewer than|any)(?= (?:\S+ ){1,2}?engineer\b)"
+)
+
+
 class ApprovalReader(SlotTables):
     def approval_tail(self, tail: str) -> Slots:
         """Everything after the word 'approval': approvers, requester exclusion, age."""
@@ -46,8 +53,7 @@ class ApprovalReader(SlotTables):
         distinct, unknown = False, []
         counts: list[int] = []
         roles: list[str] = []
-        # "at least two engineers" is what a count of approvals means already: no wider reading
-        for word in re.sub(r"(?:^| )at least(?= )", " ", phrase).split():
+        for word in _AT_LEAST.sub(" ", phrase).split():
             if word.isdigit() or word in self.lex.numbers or word == "zero":
                 # "zero" is 0, as "0" is: both are then refused as not positive, alike
                 counts.append(int(word) if word.isdigit() else self.lex.numbers.get(word, 0))
@@ -69,14 +75,21 @@ class ApprovalReader(SlotTables):
         if count is None and not spelled:  # a spelt-out count is asked about by its word
             self.q.ask("approvers.count")
         if role is None:
-            self.q.ask(
-                "approvers.role", f"'{phrase}' names no role I know. Which role must approve?"
-            )
+            self.q.ask("approvers.role", self._no_role(phrase.strip(), counts, unknown))
         if count is None or role is None or unknown or spelled:
             return {}
         defaulted = (count > 1 and not distinct) or not excludes_requester
         approvers = {"count": count, "role": role, "distinct": True, "exclude_requester": True}
         return {"approvers": approvers, ASSUMED: ["approvers"] if defaulted else []}
+
+    def _no_role(self, phrase: str, counts: list[int], unknown: list[str]) -> str:
+        """A count with no role ("needs one approval") lacks who approves; it is no unknown role."""
+        if counts and not unknown:
+            return (
+                f"'{phrase}' says how many approvals are needed, but not whose. Only engineers "
+                f"can approve: write 'approval from {phrase} engineer{'s' * (counts[-1] != 1)}'."
+            )
+        return f"'{phrase}' names no role I know. Which role must approve?"
 
     def _said_twice(self, phrase: str, counts: list[int], roles: list[str]) -> None:
         """Two different numbers or roles of approvers are asked about: neither is picked."""

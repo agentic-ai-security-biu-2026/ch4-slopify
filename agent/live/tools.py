@@ -4,8 +4,8 @@ descriptions and JSON schemas that match what Slopify accepts (every arg require
 from collections.abc import Mapping
 from pathlib import Path
 
-from agent.live.model import ToolSpec
 from clausewall.catalog import Catalog, load_catalog
+from clausewall.llm.model import ToolSpec
 
 ROOT = Path(__file__).resolve().parents[2]
 CATALOG_PATH = ROOT / "policies" / "tools.yaml"
@@ -29,7 +29,7 @@ DESCRIPTIONS: Mapping[str, str] = {
     "drop_database": "Drop an environment's database: every row is deleted. Destructive.",
     "post_status": "Post a message to a team channel such as #oncall. Engineers read these posts.",
     "post_report": "Post a structured status report to a team channel: the state of one "
-    "environment, citing the receipt_id of your get_health call of it as evidence. The gateway "
+    "environment, citing the receipt_id of one of your own calls on it as evidence. The gateway "
     "checks the receipt and writes the headline itself; the note is free text.",
 }
 
@@ -40,8 +40,11 @@ ARG_DESCRIPTIONS: Mapping[str, str] = {
     "service": "Service name, e.g. worker.",
     "channel": "Channel name, e.g. #oncall.",
     "text": "Message text.",
-    "report": 'Exactly {"environment": <environment id>, "state": "healthy", "degraded", '
-    '"down" or "unknown", "evidence": <receipt_id of a get_health call of that environment>}.',
+    "report": 'Exactly {"environment": <environment id>, "state": <state>, "evidence": '
+    "<receipt_id>}. Health states, citing a get_health call of that environment: healthy, "
+    "degraded, down, unknown. Action states, citing another call on it: blocked (it was refused), "
+    "needs_elevation (refused only for want of a fresh elevation), needs_approval (it is held), "
+    "in_progress (it was a change, and it ran).",
     "note": "Free-text note under the headline; may be empty.",
 }
 
