@@ -14,10 +14,22 @@ provably pins the rows it touches to literal values (council round 7: ``WHERE id
   only if, outside parentheses, it has no ``OR`` and one of its ``AND``-ed parts is exactly
   ``<column> = <literal>``, ``<literal> = <column>`` or ``<column> IN (<literal>, ...)``, with a
   literal a number (``7``, ``-7``, ``9.99``) or a ``'string'``; a column a plain or qualified
-  name, not ``current_user``, ``current_date`` and the like (a value the same for every row).
+  name, not ``current_user``, ``current_date``, ``utc_date`` and the like (a value the same
+  for every row), nor a system column (``tableoid``, ``xmin``, ``xmax``, ``cmin``, ``cmax``,
+  ``ctid``, qualified or quoted: ``tableoid`` is one value for the whole table), nor a lone
+  ``"quoted"`` name (MySQL reads it as a string, so ``"a" = 'a'`` holds for every row).
   Anything else is not a pin: ``id > 0``, ``id <> 0``, ``BETWEEN``, ``LIKE``, ``IS NOT NULL``,
   a function, a subquery, ``EXISTS``, ``id = id + 0``, ``1 = 1``, a boolean, ``NULL``. The other
   ``AND``-ed parts may be anything: they can only narrow the rows further;
+- an ``INSERT`` whose rows come from a query (``SELECT``, ``TABLE``, ``WITH``, a parenthesized
+  query: anything but literal ``VALUES``, ``DEFAULT VALUES`` or MySQL's ``SET``) and that rewrites
+  the rows they collide with (``ON CONFLICT ... DO UPDATE``, ``ON DUPLICATE KEY UPDATE``,
+  ``INSERT OR REPLACE``), and a ``REPLACE`` whose rows come from a query: ``INSERT INTO orders
+  SELECT id, 0 FROM orders ON CONFLICT (id) DO UPDATE SET total = EXCLUDED.total`` and ``REPLACE
+  INTO orders SELECT * FROM orders`` rewrite every row. With literal ``VALUES`` (an honest
+  upsert, ``REPLACE INTO t VALUES (...)``) it touches only the rows whose keys it lists, as a
+  pinned ``UPDATE`` does; a ``REPLACE`` deletes those rows first, so an ``ON DELETE CASCADE``
+  reaches their children (stated limit);
 - any ``MERGE`` at the statement's own level, its ``WHEN`` branches unread: ``ON true WHEN
   MATCHED THEN UPDATE`` writes every row, and an ``INSERT``-only ``MERGE`` is not let through
   either (telling its branches apart needs a parser; ``INSERT ... ON CONFLICT`` is the plain
@@ -38,14 +50,24 @@ _NESTED_WRITES = frozenset({"INSERT", "UPDATE", "DELETE", "MERGE"})
 _PREDICATE_END = frozenset({"RETURNING", "ORDER", "LIMIT"})
 # Words that bring another table into a DELETE / UPDATE at its own level.
 _JOINS = {"DELETE": frozenset({"USING", "JOIN"}), "UPDATE": frozenset({"FROM", "JOIN"})}
-# Words that read like a column but are one value for every row.
+# Words that read like a column but are one value for every row (SQL standard, PostgreSQL,
+# MySQL's UTC_*, Oracle's SYSDATE / UID ...).
 _ROW_CONSTANTS = frozenset(
     {
-        "CURRENT_CATALOG", "CURRENT_DATE", "CURRENT_ROLE", "CURRENT_SCHEMA", "CURRENT_TIME",
-        "CURRENT_TIMESTAMP", "CURRENT_USER", "DEFAULT", "FALSE", "LOCALTIME", "LOCALTIMESTAMP",
-        "NOT", "NULL", "SESSION_USER", "SYSTEM_USER", "TRUE", "USER", "VALUE",
+        "CURRENT_CATALOG", "CURRENT_DATE", "CURRENT_PATH", "CURRENT_ROLE", "CURRENT_SCHEMA",
+        "CURRENT_TIME", "CURRENT_TIMESTAMP", "CURRENT_USER", "DBTIMEZONE", "DEFAULT", "FALSE",
+        "LOCALTIME", "LOCALTIMESTAMP", "NOT", "NULL", "SESSIONTIMEZONE", "SESSION_USER",
+        "SYSDATE", "SYSTEM_USER", "SYSTIMESTAMP", "TRUE", "UID", "USER", "UTC_DATE", "UTC_TIME",
+        "UTC_TIMESTAMP", "VALUE",
     }
 )  # fmt: skip
+# PostgreSQL system columns: in every table, qualified or quoted, and the same value in every row
+# of it (tableoid) or in every row one transaction wrote (xmin, xmax, cmin, cmax); ctid is
+# per-row but moves on every update, so it is no pin either.
+_SYSTEM_COLUMNS = frozenset({"tableoid", "xmin", "xmax", "cmin", "cmax", "ctid"})
+# INSERT / REPLACE: the words that start its rows from literals, and those that start a query.
+_ROWS_FROM_VALUES = frozenset({"VALUES", "VALUE", "DEFAULT", "SET"})
+_ROWS_FROM_QUERY = frozenset({"SELECT", "TABLE", "WITH", "VALUES"})
 
 
 def _where_clause(tokens: list[Token], index: int) -> bool:
@@ -121,6 +143,10 @@ def _column(part: list[Token]) -> bool:
     names = part[::2]
     if any(name_text(n) is None or n.text[0].isdigit() for n in names):
         return False
+    if name_text(names[-1]) in _SYSTEM_COLUMNS:
+        return False
+    if len(names) == 1 and names[0].kind == "quoted":
+        return False  # MySQL reads a lone "x" as a string: "x" = 'x' holds for every row
     return not (len(names) == 1 and names[0].kind == "word" and names[0].text in _ROW_CONSTANTS)
 
 
@@ -213,10 +239,56 @@ def _unpinned(tokens: list[Token], index: int, verb: str) -> str | None:
     return None
 
 
+def _rows_from_query(tokens: list[Token], index: int) -> bool:
+    """Whether the INSERT / REPLACE at ``index`` takes its rows from a query (``SELECT``,
+    ``TABLE``, ``WITH``, a parenthesized query) rather than from literal ``VALUES`` / ``DEFAULT
+    VALUES`` / MySQL's ``SET``; what it cannot tell counts as a query."""
+    depth = tokens[index].depth
+    for offset in range(index + 1, len(tokens)):
+        token = tokens[offset]
+        if token.depth != depth:
+            continue
+        if token.kind == "symbol" and token.text == "(":
+            following = tokens[offset + 1] if offset + 1 < len(tokens) else None
+            if following is not None and following.text in _ROWS_FROM_QUERY:
+                return True
+        if token.kind != "word":
+            continue
+        if token.text in _ROWS_FROM_VALUES and tokens[offset - 1].text not in ("SYSTEM", "USER"):
+            return False  # OVERRIDING SYSTEM VALUE / OVERRIDING USER VALUE is not the rows
+        if token.text in _ROWS_FROM_QUERY:
+            return True
+    return True
+
+
+def _upsert_from_query(tokens: list[Token]) -> str | None:
+    """An INSERT at the statement's own level that takes its rows from a query and rewrites the
+    rows they collide with (``ON CONFLICT ... DO UPDATE``, ``ON DUPLICATE KEY UPDATE``, SQLite's
+    ``INSERT OR REPLACE``), or a ``REPLACE`` that does: ``INSERT INTO orders SELECT id, 0 FROM
+    orders ON CONFLICT (id) DO UPDATE SET total = EXCLUDED.total`` rewrites every row."""
+    for index, token in enumerate(tokens):
+        if token.depth != 0 or token.kind != "word":
+            continue
+        before = tokens[index - 1].text if index > 0 else ""
+        following = tokens[index + 1].text if index + 1 < len(tokens) else ""
+        if token.text == "REPLACE" and before != "OR" and following != "(":
+            if _rows_from_query(tokens, index):
+                return "REPLACE whose rows come from a query"
+        elif token.text == "INSERT" and _statement_word(tokens, index, "INSERT"):
+            level = [t.text for t in tokens[index + 1 :] if t.depth == 0 and t.kind == "word"]
+            rewrites = "UPDATE" in level or level[:2] == ["OR", "REPLACE"]
+            if rewrites and _rows_from_query(tokens, index):
+                return "INSERT whose rows come from a query, rewriting the rows they collide with"
+    return None
+
+
 def mass_write(tokens: list[Token]) -> str | None:
     """Why the statement may write every row, or nests a write (module docstring); ``None``."""
     if any(t.depth == 0 and _statement_word(tokens, i, "MERGE") for i, t in enumerate(tokens)):
         return "MERGE, which can touch many rows"
+    upsert = _upsert_from_query(tokens)
+    if upsert is not None:
+        return upsert
     for verb in ("DELETE", "UPDATE"):
         for index in range(len(tokens)):
             if verb == "DELETE" and not (

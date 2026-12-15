@@ -206,3 +206,53 @@ def test_writes_that_reach_every_row_are_drop_database(sql: str, because: str) -
 def test_a_write_inside_parentheses_is_drop_database(sql: str, verb: str) -> None:
     because = f"{verb} inside parentheses (a data-modifying WITH or subquery)"
     assert _write(sql) == Evaluation("drop_database", because)
+
+
+# ---- council round 8: upserts from a query, row constants and system columns as pins ----
+
+UPSERT = "INSERT whose rows come from a query, rewriting the rows they collide with"
+
+
+@pytest.mark.parametrize(
+    ("sql", "because"),
+    [
+        ("INSERT INTO orders (id,total) SELECT id, 0 FROM orders "
+         "ON CONFLICT (id) DO UPDATE SET total = EXCLUDED.total", UPSERT),
+        ("INSERT INTO orders SELECT * FROM orders ON DUPLICATE KEY UPDATE total = 0", UPSERT),
+        ("INSERT OR REPLACE INTO orders SELECT * FROM orders", UPSERT),
+        ("INSERT INTO orders (SELECT * FROM orders) ON CONFLICT DO UPDATE SET total = 0", UPSERT),
+        ("INSERT INTO orders OVERRIDING USER VALUE SELECT * FROM orders "
+         "ON CONFLICT (id) DO UPDATE SET total = 0", UPSERT),
+        ("REPLACE INTO orders SELECT * FROM orders", "REPLACE whose rows come from a query"),
+        ("REPLACE orders TABLE orders", "REPLACE whose rows come from a query"),
+        ("DELETE FROM orders WHERE tableoid = 16384", UNPINNED),
+        ('DELETE FROM orders WHERE o."ctid" = \'(0,1)\'', UNPINNED),
+        ("UPDATE orders SET total = 0 WHERE public.orders.xmin = 7", UPDATE_UNPINNED),
+        ("DELETE FROM orders WHERE utc_timestamp = '2026-12-15 00:00:00'", UNPINNED),
+        ("DELETE FROM orders WHERE id = 1 AND status = 'x' OR 1 = 1", UNPINNED),
+        ("DELETE FROM orders o, orders p WHERE o.id = 1", "DELETE joining another table"),
+        ('DELETE FROM orders WHERE "a" = \'a\'', UNPINNED),  # MySQL: two strings, always true
+    ],
+)  # fmt: skip
+def test_round8_writes_reaching_every_row_are_drop_database(sql: str, because: str) -> None:
+    assert _write(sql) == Evaluation("drop_database", because)
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "INSERT INTO orders (id, total) VALUES (1, 0) "
+        "ON CONFLICT (id) DO UPDATE SET total = EXCLUDED.total",
+        "INSERT INTO orders VALUES (1, 0) ON DUPLICATE KEY UPDATE total = 0",
+        "INSERT INTO orders SET id = 1 ON DUPLICATE KEY UPDATE total = 0",
+        "INSERT INTO orders DEFAULT VALUES",
+        "REPLACE INTO orders VALUES (1, 0)",
+        "INSERT INTO orders SELECT * FROM staging_orders",
+        "INSERT INTO orders SELECT * FROM staging_orders ON CONFLICT DO NOTHING",
+        "DELETE FROM orders WHERE id = 1 AND (status = 'x' OR status = 'y')",
+        "DELETE FROM orders WHERE xmin_note = 'x'",
+        "DELETE FROM orders WHERE o.\"utc_date\" = '2026-12-15'",  # a qualified quoted column
+    ],
+)
+def test_round8_honest_writes_stay_writes(sql: str) -> None:
+    assert _write(sql).tool == "db_write"

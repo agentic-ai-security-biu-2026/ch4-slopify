@@ -132,3 +132,27 @@ def test_they_agree_on_recorded_approval_and_elevation_grant_lines(history: Hist
             assert _both(engineer, changed, {**ours, field: "x"}, sig) == (False, False)
         assert _both(engineer, theirs, ours, {**sig, "key_id": "ed25519:0"}) == (False, False)
         assert _both(engineer, theirs, ours, {**sig, "alg": "rsa"}) == (False, False)
+
+
+def _entry(**extra: object) -> dict[str, object]:
+    assert OURS is not None
+    return {"lab": True, "ed25519": dict(MANIFEST["engineer_keys"]["ed25519"]), **extra}
+
+
+def test_an_extra_key_in_the_manifest_entry_is_refused() -> None:
+    """Mutation E5 (council round 8): ``set(entry) != {"lab", ALG}`` let extra keys through
+    unnoticed by the suite. Exactly those two, nothing added."""
+    assert mine.pinned_keys({"engineer_keys": _entry()}) is not None
+    with pytest.raises(mine.PinnedKeyError, match="must hold exactly"):
+        mine.pinned_keys({"engineer_keys": _entry(rsa={})})
+
+
+def test_two_engineers_sharing_one_key_is_refused() -> None:
+    """Mutation E1 (council round 8): one key for two names would let either sign as the other
+    (an approval by "two engineers" made by one)."""
+    entry = _entry()
+    table = entry["ed25519"]
+    assert isinstance(table, dict)
+    table["bob"] = table["alice"]
+    with pytest.raises(mine.PinnedKeyError, match="two engineers share one key"):
+        mine.pinned_keys({"engineer_keys": entry})

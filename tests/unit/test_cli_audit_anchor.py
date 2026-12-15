@@ -81,9 +81,11 @@ def test_without_an_anchor_file_verify_refuses_a_non_empty_log(
     copy.write_bytes(log.read_bytes())
     assert main(["audit", "verify", str(copy)]) == 1
     out = capsys.readouterr().out.splitlines()
-    assert out[0].startswith(f"no anchor file for this non-empty log ({_anchor(copy)} is missing)")
-    assert out[1] == f"FAILED: {copy} is behind its anchors (1 problem)"
-    assert out[2].startswith(f"anchors: none at {_anchor(copy)}; a cut log cannot be detected")
+    # one plain sentence (council round 8): not "behind its anchors", then "anchors: none at"
+    assert len(out) == 1
+    assert out[0].startswith(
+        f"FAILED: no anchor file for this non-empty log ({_anchor(copy)} is missing)"
+    )
     assert main(["audit", "verify", str(copy), "--no-anchor"]) == 0
     assert capsys.readouterr().out.startswith("OK: 4 lines, head ")
 
@@ -106,14 +108,36 @@ def test_an_adopted_log_verifies_again(log: Path, capsys: pytest.CaptureFixture[
     assert "; anchored up to line 4 (" in capsys.readouterr().out
 
 
-def test_an_empty_log_without_anchors_verifies(
+def test_an_empty_log_without_anchors_fails_like_audit_check(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Council round 8 (N4): it printed "OK: 0 lines" (exit 0) while `audit check` failed.
+    Deleting or emptying both files leaves exactly this, so both commands now refuse it."""
+    monkeypatch.setenv("CLAUSEWALL_RECEIPT_KEY", KEY)
+    empty = tmp_path / "empty.jsonl"
+    empty.write_bytes(b"")
+    assert main(["audit", "verify", str(empty)]) == 1
+    out = capsys.readouterr().out.splitlines()
+    assert out == [
+        f"FAILED: no anchor file for this empty log ({_anchor(empty)} is missing): deleting or "
+        "emptying the log together with its anchor file leaves exactly this, so an empty log "
+        "proves nothing. Pass --anchor FILE (a copy kept elsewhere) or --no-anchor to check "
+        "the chain alone"
+    ]
+    assert main(["audit", "check", str(empty)]) == 1
+    assert "FAILED: no anchor file for this empty log" in capsys.readouterr().out
+    assert main(["audit", "verify", str(empty), "--no-anchor"]) == 0  # opted out, and says so
+    assert capsys.readouterr().out.startswith("OK: 0 lines")
+
+
+def test_an_empty_log_with_its_genesis_anchor_verifies(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     monkeypatch.setenv("CLAUSEWALL_RECEIPT_KEY", KEY)
     empty = tmp_path / "empty.jsonl"
-    empty.write_bytes(b"")
+    AuditLog(empty, KEY)  # writes the genesis anchor (0 lines)
     assert main(["audit", "verify", str(empty)]) == 0
-    assert capsys.readouterr().out.startswith("OK: 0 lines")
+    assert capsys.readouterr().out.startswith("OK: 0 lines, head " + "0" * 64)
 
 
 def test_anchor_and_no_anchor_together_are_refused(log: Path) -> None:

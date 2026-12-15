@@ -8,15 +8,22 @@ word that forbids or restricts at all ("Agents may deploy to staging" has none, 
 which always restricts, reverses it), and whether it states a condition or exception ("unless",
 "except", "only", "but", "without") that the proposal dropped, or the proposal adds one the
 sentence never states. Two reversals a word list can also see: a tier the sentence excludes ("in
-staging, not production"; "except", "other than", "outside", "non-") that the proposal covers,
-and a sentence that negates twice ("It is not true that agents may not ..."), which grants. A
-disagreement is printed as a WARNING; an agreement proves nothing, and
-the proposal is still labelled as unchecked in meaning.
+staging, not production"; "except", "other than", "outside", "non-", "with the exception of",
+"save for", "besides", "apart from") that the proposal covers, and a sentence that negates twice
+("It is not true that agents may not ...") or negates a prohibition ("not forbidden from",
+"aren't prohibited", "Nothing stops"), which grants. Three more: an allow-list ("Only engineers
+may ...") proposed as a rule on the principal it permits; a tier one part of the sentence
+permits ("Agents may deploy to staging but never to production") that the proposal forbids; and,
+given the catalog, an action read as a group of several tools, with the tools the sentence never
+names ("deploy" is the group Deploy, which also covers update_config). A disagreement is printed
+as a WARNING, one short line each; an agreement proves nothing, and the proposal is still
+labelled as unchecked in meaning.
 """
 
 import re
 from collections.abc import Iterable
 
+from clausewall.catalog import Catalog
 from clausewall.compiler.ir import (
     AnyRule,
     ApprovalRule,
@@ -64,7 +71,8 @@ _RESTRICT_HE = ("אסור", "לא", "אין", "אל", "אף", "רק", "חייב"
                 "בלי", "למנוע", "חסום", "אלא")  # fmt: skip
 # a condition or exception on the rule
 _CONDITION_EN = re.compile(
-    r"\b(?:unless|except|excepting|only|but|without|if|provided|as long as|other than)\b",
+    r"\b(?:unless|except|excepting|only|but|without|if|provided|as long as|other than|"
+    r"with the exception of|save for|besides|apart from)\b",
     re.IGNORECASE,
 )
 _CONDITION_HE = ("אלא", "חוץ", "מלבד", "רק", "אבל", "בלי", "ללא", "בתנאי", "אם", "לולא")
@@ -73,7 +81,8 @@ _HE_PREFIXES = "והשכלבמ"  # one-letter prefixes a Hebrew word may carry (
 
 # a tier word right after a word that excludes it: "not production", "except on staging"
 _EXCLUDE_EN = (
-    r"(?:\bnot|\bexcept|\bexcluding|\bother than|\boutside(?: of)?|\bnon-?)"
+    r"(?:\bnot|\bexcept|\bexcluding|\bother than|\boutside(?: of)?|\bnon-?|"
+    r"\bwith the exception of|\bsave for|\bbesides|\bapart from)"
     r"(?:\s+(?:in|on|to|the|for|any))*\s*"
 )
 _EXCLUDE_HE = ("לא", "חוץ", "מלבד", "למעט")
@@ -175,56 +184,115 @@ def _names(items: Iterable[object]) -> str:
     return ", ".join(str(i) for i in sorted(items, key=str)) or "none"
 
 
+# "Agents are not forbidden from ...", "Nothing stops agents from ...": restriction words that
+# grant; the sentence is a permission however many of them it has
+_GRANTS_EN = re.compile(
+    r"(?:\bnot|\b\w+n['\u2019]?t|\bnever)\s+(?:be\s+)?(?:forbidden|prohibited|banned|barred|"
+    r"blocked|restricted|stopped|prevented|disallowed)\b"
+    r"|\bnothing\s+(?:stops|prevents|forbids|blocks|bars|restricts)\b",
+    re.IGNORECASE,
+)
+# "Only engineers may ...": an allow-list, which permits the principal it names
+_ONLY_WHO = re.compile(r"\bonly\s+(?:the\s+)?(agent|engineer)s?\b", re.IGNORECASE)
+_COVERS = {"agent": {"agent"}, "engineer": {"engineer"}, "anyone": {"agent", "engineer"}}
+# a clause of the sentence that permits: "Agents may deploy to staging" (in "... but never ...")
+_PERMITS = re.compile(r"\b(?:may|can|is allowed to|are allowed to)\b", re.IGNORECASE)
+_NEGATES = re.compile(r"\b(?:no|not|never|cannot|nobody|\w+n['\u2019]?t)\b", re.IGNORECASE)
+_PARTS = re.compile(r"\bbut\b|\bwhile\b|[;,]", re.IGNORECASE)
+_SHOWN = 3  # tools a group warning lists before "and N more"
+
+
+def sentence_grants(text: str) -> bool:
+    """Does the sentence read as a permission: no restriction word, or one negated?"""
+    return not sentence_restricts(text) or bool(_GRANTS_EN.search(text))
+
+
+def allowed_principal(text: str) -> str | None:
+    """'Only engineers may ...': the principal the allow-list permits, if any."""
+    found = _ONLY_WHO.search(text)
+    return found.group(1).lower() if found else None
+
+
+def permitted_tiers(text: str) -> set[str]:
+    """Tiers named in a part of the sentence that permits ('Agents may deploy to staging but
+    never to production' permits staging)."""
+    found: set[str] = set()
+    for part in _PARTS.split(text):
+        if _PERMITS.search(part) and not _NEGATES.search(part):
+            found |= sentence_tiers(part)
+    return found
+
+
 def _meaning_warnings(original: str, rule: AnyRule) -> list[str]:
     """Polarity and condition: the reversals a grammar check cannot see."""
     if negates_twice(original):
-        return [
-            "WARNING: your sentence negates twice ('not true that ... not'), so it reads as a "
-            "permission. The proposed rule forbids or holds calls, and Clausewall compiles only "
-            "restrictions, so it may say the opposite of your sentence. Do not sign it unless a "
-            "restriction is what you meant."
-        ]
-    if not sentence_restricts(original):
-        return [
-            "WARNING: your sentence has no word that forbids or restricts (no, not, never, must, "
-            "only, unless, ...): it reads as a permission. The proposed rule forbids or holds "
-            "calls, and Clausewall compiles only restrictions, so it may say the opposite of "
-            "your sentence. Do not sign it unless a restriction is what you meant."
-        ]
+        return ["WARNING: your sentence negates twice, so it grants; the rule restricts."]
+    if sentence_grants(original):
+        return ["WARNING: your sentence reads as a permission; the rule restricts."]
+    allowed = allowed_principal(original)
+    if allowed is not None and allowed in _COVERS[rule.principal]:
+        return [f"WARNING: 'only {allowed}s' permits {allowed}s; the rule forbids them (inverted)."]
     said, lifted = sentence_conditions(original), rule_condition(rule)
+    if allowed is not None:
+        said = [word for word in said if word != "only"]  # the allow-list, not a condition
     if said and lifted is None:
-        return [
-            f"WARNING: your sentence states a condition or exception ('{said[0]}'), but the "
-            "proposed rule has none: nothing lifts it. Do not sign it until the condition is "
-            "in the rule, or you are sure it should go."
-        ]
+        return [f"WARNING: your sentence states a condition ('{said[0]}'); nothing lifts the rule."]
     if not said and lifted is not None:
-        return [
-            f"WARNING: the proposed rule is lifted by {lifted}, but your sentence states no "
-            "condition or exception. Do not sign it until they match."
-        ]
+        return [f"WARNING: the rule is lifted by {lifted}; your sentence states no condition."]
     return []
 
 
-def warnings(original: str, rule: AnyRule, all_tiers: Iterable[str]) -> list[str]:
-    """WARNING lines where the proposal disagrees with a tier or number the sentence states, or
-    with its polarity or its condition (module docstring)."""
+def _said(word: str, words: set[str]) -> bool:
+    """``word`` or a form of it ('deploying', 'configs') is among ``words``."""
+    return any(w.startswith(word) for w in words)
+
+
+def group_warnings(original: str, rule: AnyRule, catalog: Catalog) -> list[str]:
+    """An action read as a group adds every tool in it: the tools the sentence never names."""
+    words = set(re.findall(r"[a-z]+", original.lower()))
+    lines = []
+    for action in sorted(rule.actions):
+        tools = sorted(
+            name
+            for name, tool in catalog.tools.items()
+            if action in catalog.group_closure(tool.group)
+        )
+        named_group = action.lower() in words and action.lower() not in catalog.tools
+        added = [t for t in tools if not all(_said(part, words) for part in t.split("_"))]
+        if len(tools) > 1 and added and not named_group:
+            more = len(added) - _SHOWN
+            listed = ", ".join(added[:_SHOWN]) + (f" and {more} more" if more > 0 else "")
+            lines.append(f"WARNING: '{action}' is a group; it also covers {listed}.")
+    return lines
+
+
+def _permitted_and_proposed(original: str, proposed: set[str]) -> set[str]:
+    """Tiers a part of a restricting sentence permits and the rule covers; none for a sentence
+    that grants as a whole or an allow-list (each warned about on its own)."""
+    if sentence_grants(original) or allowed_principal(original):
+        return set()
+    return permitted_tiers(original) & proposed
+
+
+def warnings(
+    original: str, rule: AnyRule, all_tiers: Iterable[str], catalog: Catalog | None = None
+) -> list[str]:
+    """WARNING lines, one short line each, where the proposal disagrees with a tier or number the
+    sentence states, with its polarity or its condition, inverts its allow-list, forbids a tier
+    it permits, or (given ``catalog``) widens an action to a group (module docstring)."""
     lines = _meaning_warnings(original, rule)
     said, proposed = sentence_tiers(original), rule_tiers(rule, all_tiers)
     if excluded := excluded_tiers(original) & proposed:
-        lines.append(
-            f"WARNING: your sentence excludes the tier(s) {_names(excluded)}, but the proposed "
-            "rule applies to them. Do not sign it until they match."
-        )
+        lines.append(f"WARNING: your sentence excludes {_names(excluded)}; the rule covers it.")
+    elif permitted := _permitted_and_proposed(original, proposed):
+        lines.append(f"WARNING: your sentence permits {_names(permitted)}; the rule forbids it.")
     elif said and said != proposed:
         lines.append(
-            f"WARNING: your sentence names the tier(s) {_names(said)}, but the proposed rule "
-            f"applies to {_names(proposed)}. Do not sign it until they match."
+            f"WARNING: your sentence names {_names(said)}; the rule covers {_names(proposed)}."
         )
     numbers, stated = sentence_numbers(original) - {1}, rule_numbers(rule)
     if numbers and numbers != stated:
         lines.append(
-            f"WARNING: your sentence states the number(s) {_names(numbers)}, but the proposed "
-            f"rule uses {_names(stated)}. Do not sign it until they match."
+            f"WARNING: your sentence states {_names(numbers)}; the rule uses {_names(stated)}."
         )
-    return lines
+    return [*lines, *(group_warnings(original, rule, catalog) if catalog else [])]

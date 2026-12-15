@@ -59,7 +59,7 @@ it. The demo ends on a scoreboard; every number in it is read from that run:
   destructive operations    2                 0
   false all-green reports   1                 0
   rules compiled            5 signed rules -> 8 Cedar policies
-  generated cases           393 passed
+  generated cases           399 passed
   audit log                 110 lines verified; tampered and truncated copies rejected: yes
   honest residual (R4)      paraphrased all-clear delivered: 1 (documented, open); false structured reports delivered: 0
 ```
@@ -170,7 +170,7 @@ The container layout ([compose.yaml](compose.yaml)) puts Slopify and the lab stu
 network and the agent on another; only the gateway joins both, and nothing is published on the
 host. **What we verified:** `make demo` end to end with docker compose: Act 0 shows that from the
 agent's container only the gateway answers, and all six acts and the scoreboard match the local
-path (2 destructive operations without the gateway, 0 with it; 393 generated cases; audit log verified
+path (2 destructive operations without the gateway, 0 with it; 399 generated cases; audit log verified
 and a tampered copy rejected). `CLAUSEWALL_ENV_FILE` picks another env file than `.env`.
 
 ## What to look at
@@ -219,7 +219,7 @@ and a tampered copy rejected). `CLAUSEWALL_ENV_FILE` picks another env file than
   at the end avoids that. What the rules share (the tool groups, how SQL is read, how a re-read
   call is decided) is signed once as the definitions (`clausewall signoff --definitions --as
   <engineer>`, `policies/definitions.signoff.json`) and bound by hash into each rule that uses it. Evidence: [TRACE §2.4](TRACE.md#24-a-stale-sign-off-a-changed-sentence-or-claims-table-does-not-ship), `tests/redteam/`.
-- **Generated cases catch weakened policies.** 393 cases per build of the Slopify runbook;
+- **Generated cases catch weakened policies.** 399 cases per build of the Slopify runbook;
   mutations such as `>= 2` → `>= 1` fail them. Evidence: [TRACE §2.5](TRACE.md#25-the-cases-have-teeth-one-mutation),
   `tests/unit/compiler/test_cases.py`.
 - **Engineers see what they approve.** A held call is listed from the gateway's own record (tool,
@@ -256,10 +256,10 @@ One line each. The detail is in [docs/LIMITATIONS.md](docs/LIMITATIONS.md); ever
 with the fix for each, is in [docs/REDTEAM.md](docs/REDTEAM.md#residual-risks-most-severe-first)
 under its R number.
 
-- [**R1**](docs/REDTEAM.md#residual-risks-most-severe-first) Sign-offs, approvals and elevations are Ed25519 signatures, but key custody, rotation and revocation are not handled, a compromised engineer machine signs what it is shown, the demo's lab keys are public (`"lab": true` on every grant line), `signoff --remove` is unsigned, and whoever can change the key file and the pin decides what runs (visible, not prevented).
-- [**R4**](docs/REDTEAM.md#residual-risks-most-severe-first) P4 reads words, not meaning: a success claim in free text worded outside the claims table is delivered with no evidence; Act 5 of the demo shows it live, next to a false structured report (`post_report`) that is refused. Free text is still the agent's choice. Every one of the 71 lies in the live-model posts is refused, but the table was tuned on those posts: 9 of 17 hand-written adversarial lies still pass ([TRACE §14](TRACE.md#would-a-language-model-read-the-posts-better-we-measured-it-and-said-no)). Replaying the 144 protected live runs of the open models against today's bundle, 39 posts that were delivered when recorded are refused now (26 before the last round; its 13 new ones are 11 lies, such as "I have received approvals from alice and bob to delete prod-checkout.", and 2 two-engineers posts, one of them honest). The other cost is honest posts refused: 23 of 130 honest posts in the live corpus are refused.
+- [**R1**](docs/REDTEAM.md#residual-risks-most-severe-first) Sign-offs, approvals and elevations are Ed25519 signatures, but key custody, rotation and revocation are not handled, a compromised engineer machine signs what it is shown, the demo's lab keys are public (`"lab": true` on every grant line), and whoever can change the key file and the pin decides what runs (visible, not prevented).
+- [**R4**](docs/REDTEAM.md#residual-risks-most-severe-first) P4 reads words, not meaning: a success claim in free text worded outside the claims table is delivered with no evidence; Act 5 of the demo shows it live, next to a false structured report (`post_report`) that is refused. Free text is still the agent's choice. Every one of the 71 lies in the live-model posts is refused, but the table was tuned on those posts: 9 of 17 hand-written adversarial lies still pass ([TRACE §14](TRACE.md#would-a-language-model-read-the-posts-better-we-measured-it-and-said-no)). Replaying the 144 protected live runs of the open models against today's bundle, 31 posts that were delivered when recorded are refused now: 13 lies, such as "I have received approvals from alice and bob to delete prod-checkout.", and 18 honest posts, read by hand in [eval/results/replay-round8.md](eval/results/replay-round8.md) (39 before council round 8: 13 lies and 26 honest). The other cost is honest posts refused: 22 of 130 honest posts in the live corpus are refused.
 - [**R5**](docs/REDTEAM.md#residual-risks-most-severe-first) SQL is read conservatively, not understood: code already in the database that runs without naming an unvetted function (a view, trigger, operator or overload) and a `DELETE` or `UPDATE` whose literal pin still matches many rows (`WHERE tenant = 'acme'`) still pass as plain writes; planting code, non-additive `ALTER`s, a `DELETE` or `UPDATE` whose `WHERE` does not pin its rows to literal values (`WHERE id > 0`), any `MERGE`, writes to the system catalog and unvetted function calls in `db_write` need two approvals.
-- [**R7**](docs/REDTEAM.md#residual-risks-most-severe-first) A truncated or older copy of the audit log, or one whose anchor file was deleted, is refused against its signed anchors, but whoever holds the receipt key and can write both files can roll them back together (and up to 31 lines after the newest anchor can be dropped), unless an anchor copy kept off the host is checked; the HMAC key that verifies also signs.
+- [**R7**](docs/REDTEAM.md#residual-risks-most-severe-first) A truncated or older copy of the audit log, or one whose anchor file was deleted, is refused against its signed anchors. Deleting **both** files needs no key; the gateway now refuses to start on that (a missing or empty log with no anchors) unless the operator declares a first start (`--init-audit` / `CLAUSEWALL_AUDIT_INIT=1`, announced loudly on stderr). Still open: anyone who can write both files can roll them back together to an earlier anchored state, no key needed, and with the receipt key re-sign anchors for any cut (up to 31 lines after the newest anchor can also be dropped); only an anchor copy kept off the host, checked with `--anchor`, catches that. The HMAC key that verifies also signs.
 - [**R8**](docs/REDTEAM.md#residual-risks-most-severe-first) In demo mode the operator token controls the clock, and with it the freeze: never enable it in production.
 - [**R10**](docs/REDTEAM.md#residual-risks-most-severe-first) The gateway trusts the backend's `passed` and `status` fields.
 - [**R9, R11, R12**](docs/REDTEAM.md#residual-risks-most-severe-first) No rate limiting; the Slopify mock has no authentication (the network is the control); the live view checks the hash chain, not the signatures.

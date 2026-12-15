@@ -23,6 +23,7 @@ from secrets import token_hex
 from clausewall.bundle import ENTITIES, MANIFEST, Bundle
 from clausewall.canonical import sha256_hex, sha256_json, utc_text
 from clausewall.catalog import NAMESPACE, PLATFORM, EntityUid, entity_string
+from clausewall.gateway import failure
 from clausewall.gateway.audit import AuditError
 from clausewall.gateway.engine import Decision
 from clausewall.gateway.pipeline import (
@@ -169,7 +170,8 @@ def read_tiers(bundle_dir: Path, bundle: Bundle | None) -> Mapping[str, str]:
             for entity in json.loads(raw)
             if entity["uid"]["type"] == ENVIRONMENT_TYPE
         }
-    except Exception:  # unreadable or unexpected shape: no tiers, never a crash
+    except Exception as exc:  # unreadable or unexpected shape: no tiers, never a crash
+        failure.report(f"reading tiers from {bundle_dir / ENTITIES}", exc)
         return {}
 
 
@@ -198,6 +200,35 @@ def _agent_session(
     return ALLOW, {"agent": agent_id, "session_id": session_id}
 
 
+def _admit(bundle: Bundle, principal: EntityUid, body: dict[str, object] | None) -> None:
+    """Who may read the queue, and in what shape; raises DeniedError."""
+    if principal.type != ENGINEER_TYPE:
+        raise DeniedError(deny("engineers_only"))
+    if principal not in bundle.principals:
+        raise DeniedError(deny("unknown_principal"))
+    if body is None:
+        raise DeniedError(deny("bad_pending_request"))
+
+
+Listed = tuple[tuple[str, Pending], ...]
+
+
+def _lookup(
+    state: GatewayState, bundle: Bundle, body: Mapping[str, object]
+) -> tuple[Decision, Listed, dict[str, object]]:
+    """What the lookup ``body`` finds: an agent's session, the newest held requests, or one."""
+    agent, request_id = body.get("agent"), body.get("request_id")
+    if isinstance(agent, str):
+        decision, extra = _agent_session(state, bundle, agent)
+        return decision, (), extra
+    if request_id is None:
+        return ALLOW, pending_newest_first(state)[:MAX_LISTED], {}
+    found = pending_request(state, request_id) if isinstance(request_id, str) else None
+    if found is None:
+        return deny("unknown_request"), (), {}
+    return ALLOW, ((str(request_id), found),), {}
+
+
 def list_pending(
     deps: Deps, draft: Draft, principal: EntityUid, payload: Payload, request: Request
 ) -> Reply:
@@ -210,9 +241,6 @@ def list_pending(
     ``{"request_id", "full": true}`` shows that one request's args whole, however long.
     ``{"agent"}`` names that agent's current session instead, for an elevation to sign."""
     body = _body_of(payload)
-    request_id = None if body is None else body.get("request_id")
-    full = None if body is None else body.get("full")
-    agent = None if body is None else body.get("agent")
     draft = replace(
         draft,
         tool=LIST_TOOL,
@@ -222,31 +250,18 @@ def list_pending(
     try:
         bundle = valid_bundle(deps)
         draft, now = request_clock(deps, draft, request)
-        if principal.type != ENGINEER_TYPE:
-            raise DeniedError(deny("engineers_only"))
-        if principal not in bundle.principals:
-            raise DeniedError(deny("unknown_principal"))
-        if body is None:
-            raise DeniedError(deny("bad_pending_request"))
+        _admit(bundle, principal, body)
     except DeniedError as refusal:
         return refuse(deps, draft, refusal.decision)
+    lookup = body if body is not None else {}
 
     def step(state: GatewayState) -> tuple[GatewayState, Reply]:
-        extra: dict[str, object] = {}
-        listed: tuple[tuple[str, Pending], ...] = ()
-        if isinstance(agent, str):
-            decision, extra = _agent_session(state, bundle, agent)
-        elif request_id is None:
-            listed = pending_newest_first(state)[:MAX_LISTED]
-            decision = ALLOW
-        else:
-            found = pending_request(state, request_id) if isinstance(request_id, str) else None
-            listed = () if found is None else ((str(request_id), found),)
-            decision = ALLOW if found is not None else deny("unknown_request")
+        decision, listed, extra = _lookup(state, bundle, lookup)
         write_decision(deps, draft, decision)
         if decision.outcome != "allow":
             return state, denial_reply(draft, decision)
-        records = [held_record(rid, pending, full is True) for rid, pending in listed]
+        full = lookup.get("full") is True
+        records = [held_record(rid, pending, full) for rid, pending in listed]
         reply = {"ok": True, "decision": "allow", "receipt_id": draft.receipt_id}
         # who is looking, the gateway's time and bundle: what a signature names (clausewall.signing)
         seen = {

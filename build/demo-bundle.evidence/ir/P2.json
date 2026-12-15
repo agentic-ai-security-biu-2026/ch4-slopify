@@ -10,12 +10,12 @@
     "status": "approved",
     "back_translation": "Clause P2 (slopify-runbook.md line 7, source sha256 7c88420a03359e255eb15967534c0b27cd6247cd6922931d63aec3c28d42eac5):\nSummary:\n  Who: anyone.\n  What: Destructive (delete_environment, drop_database, recreate_environment).\n  Where: production (prod-checkout, prod-payments).\n  When: always.\n  Unless: 2 different engineers, neither of whom is the requester, approve this exact call, each approval less than 30 minutes old.\n  Outcome: held until approved.\nAssumed, not stated in the original clause: Who = anyone. The clause names no one, so the rule holds the calls of agents and engineers alike.\nAssumed, not stated in the original clause: the action words were read as Destructive, which today cover delete_environment, drop_database, recreate_environment; a db_write or db_query call is covered when the tool called or the tool its SQL is read as is one of them (the signed definitions).\nDetail (the gateway's exact reading, also signed):\nWho: anyone: agents (today: agent) and engineers (today: alice, bob, carol).\nWhat: group Destructive, which today covers these tools: delete_environment, drop_database, recreate_environment.\nWhere: environments in tier production (today: prod-checkout, prod-payments).\nUnless: at least 2 different engineers (today: alice, bob, carol) have approved this exact call (same requester, tool and arguments), each approval less than 30 minutes old. The requester's own approval never counts, and agents never count. An approval exactly 30 minutes old no longer counts, and an approval dated in the future does not count.\nOutcome: the call is held until approved: the gateway returns require_approval with a request id, and the identical call retried once enough approvals exist is no longer held by this rule.\nSQL: a db_write or db_query call can be re-read by its SQL as another tool, as the signed definitions say; it is decided against both the tool called and that tool, so this rule applies when it covers either: here db_query read as drop_database, db_write read as drop_database.\n",
     "signed_by": "carol",
-    "signed_at": "2026-12-14T19:57:29Z",
-    "statement_sha256": "c2fcb37d95b01a6ea2d0396547e681e0fa8ae5e2eeca95e9fc7ae58fabde08d2",
+    "signed_at": "2026-12-15T08:10:04Z",
+    "statement_sha256": "61c81487db797ffdc633b1d0f7a4c3aafff04bfe8dfbec34d6a2b8d3c360c70b",
     "signature": {
       "alg": "ed25519",
       "key_id": "ed25519:bfd582df8fa00071",
-      "value": "/zPEbuAUlxZ7JkC00abQpjH2kCWZrmysDehU/ddAO2rcFYBFWLMkmkQ4w5Qc60kZU/c1AqLNPMYfpivVJwavCg=="
+      "value": "GC9dMursy1uOGkXCSPf50e5Qj6t2nQL3467VSzkRAxpoKEJlN+wrF8VeugS3e+6/hgd/pPhWhAJJRnVqy+afCw=="
     }
   },
   "assumed": [

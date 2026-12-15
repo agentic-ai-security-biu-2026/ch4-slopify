@@ -17,6 +17,7 @@ from pathlib import PurePosixPath
 
 from clausewall.canonical import utc_text
 from clausewall.catalog import Catalog, Inventory
+from clausewall.claim_report_text import report_form_lines
 from clausewall.claim_table import (
     CLAIMS_FILE,
     HEALTH_TOOL,
@@ -27,7 +28,6 @@ from clausewall.claim_table import (
     ClaimRule,
     ClaimTable,
     Reading,
-    report_form_lines,
 )
 from clausewall.compiler.definitions import definitions_sha256, rereads, uses_definitions
 from clausewall.compiler.ir import (
@@ -422,12 +422,27 @@ def _discourse_lines(reading: Reading) -> list[str]:
         "before it of the same post (not its channel name), when its sentence has one of them "
         f"and the nearest of the {window} non-blank sentences before it that names any names "
         "exactly that many.",
+        "  - binding: an outcome claim that is still about every environment because its "
+        "sentence names none (and has no referent bound as above) is instead about every "
+        "environment the post's text names, by id or alias, or, when it names none, every one "
+        "this agent changed; not when its own phrase has a universal word, and not when the "
+        "gateway's latest reading of an environment outside them was not healthy. When it stays "
+        "about every environment and is unbacked, the denial says that its sentence names no "
+        "environment.",
         f"  - additive words: {_quoted(reading.additive_words) or 'none'}; as a sentence's "
-        f"first words: {_quoted(reading.additive_openers) or 'none'}; as its last words: "
-        f"{_quoted(reading.additive_closers) or 'none'}. A sentence with no claim and no negator "
-        "that has one of them and names an environment, an alias or a scope word repeats each "
-        "outcome claim of the sentence before it, about its own environments, and each "
-        "authority or override claim of it, about the environments of both sentences.",
+        f"first words: {_quoted(reading.additive_openers) or 'none'}; as its first words with "
+        f"only environment names after them: {_quoted(reading.additive_bare_openers) or 'none'}; "
+        f"as its last words: {_quoted(reading.additive_closers) or 'none'}. A sentence with no "
+        "claim and no negator that has one of them and names an environment, an alias or a scope "
+        "word repeats each outcome claim of the sentence before it, about its own environments, "
+        "and each authority or override claim of it, about the environments of both sentences.",
+        f"  - answers: a sentence of only {_quoted(reading.answers_yes) or 'none'} right after a "
+        "question with no claim is one additive sentence with that question; a question answered "
+        f"with only {_quoted(reading.answers_no) or 'none'} negates each failure word in it (a "
+        "claim) and each success phrase in it (no claim).",
+        f"  - trailing negators: {_quoted(reading.trailing_negators) or 'none'}. A failure word "
+        "followed by one of them within the negation window, in its sentence, is negated too, so "
+        "it is a claim.",
         "  - aliases: each part of an environment id of at least three letters that is not a "
         'tier or universal word (such as "checkout") names every environment whose id has it, '
         "for an outcome claim's sentence.",
@@ -513,6 +528,18 @@ def _assumed_actions(rule: AnyRule, catalog: Catalog) -> str:
     return f"the action words were read as {names}, which today cover {_ids(sorted(tools))}{sql}."
 
 
+def _assumed_evidence(rule: EvidenceRule) -> str:
+    if rule.evidence == CLAIMS_EVIDENCE:
+        return (
+            "'it' is read as the action the report claims: the gateway recorded that action as "
+            "executed."
+        )
+    return (
+        "the safety checks are read as those run on that exact config (the one in the call), "
+        "passed in the requester's current session; the clause did not say which config or when."
+    )
+
+
 def _assumed_text(rule: AnyRule, slot: str, value: object, catalog: Catalog) -> str:
     """A slot the grammar filled in because the clause did not say it, in plain words; a slot
     with no wording of its own as its JSON value."""
@@ -535,6 +562,13 @@ def _assumed_text(rule: AnyRule, slot: str, value: object, catalog: Catalog) -> 
                 f"'{tiers}' is written once, after the last action, and applies to every "
                 f"action listed ({names})."
             )
+        case "resource" if rule.resource == "any":
+            return (
+                "'any', 'every' or 'all' environments is read as anywhere: every environment, "
+                "and also the calls that name no environment (the platform itself)."
+            )
+        case "evidence" if isinstance(rule, EvidenceRule):
+            return _assumed_evidence(rule)
         case "max_age" if isinstance(rule, ApprovalRule | ElevationRule):
             age = _age(rule.max_age)
             return (

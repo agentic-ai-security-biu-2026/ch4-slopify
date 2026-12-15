@@ -2,7 +2,8 @@
 
 No bundle is written if any clause is refused, the rules conflict, a rule is not approved over
 exactly its current back-translation, or a signed clause is no longer in the runbook (a rule
-cannot disappear silently: its sign-off must be removed on purpose, ``remove_signoff``). The
+cannot disappear silently: it must be retired on purpose by a signed removal, ``remove_signoff``,
+``removals.py``). The
 bundle is staged, sealed and loaded with ``load_bundle``; then the cases generated from the same
 rules run against it. Only if every case passes does it replace ``out``, with the IR and the
 cases beside it in ``<out>.evidence`` (outside the hash).
@@ -15,6 +16,7 @@ import json
 import shutil
 from collections.abc import Mapping
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from pathlib import Path
 
 import cedarpy
@@ -32,7 +34,7 @@ from clausewall.bundle import (
     load_bundle,
     seal_bundle,
 )
-from clausewall.canonical import sha256_hex, sha256_json
+from clausewall.canonical import sha256_hex, sha256_json, utc_text
 from clausewall.catalog import Catalog, Inventory
 from clausewall.claim_table import ClaimTable, ClaimTableError, load_claim_table
 from clausewall.compiler.ambiguity import Refusal
@@ -76,9 +78,17 @@ from clausewall.compiler.lexicon import (
     parse_lexicon,
 )
 from clausewall.compiler.patterns import parse_clause
+from clausewall.compiler.removals import (
+    REMOVALS_NAME,
+    Removal,
+    load_removals,
+    record_removal,
+    removal_payload,
+    removal_problem,
+    signoff_sha256,
+)
 from clausewall.compiler.signoffs import (
     STORE_NAME,
-    delete_signoff,
     load_signoffs,
     record_signoff,
 )
@@ -426,6 +436,27 @@ def _parse(inputs: Inputs) -> list[AnyRule | Refusal]:
     return [parse(inputs, c) for c in inputs.clauses]
 
 
+def _removals(policies_dir: Path) -> dict[str, Removal]:
+    try:
+        return load_removals(policies_dir / REMOVALS_NAME)
+    except ValueError as exc:
+        raise BuildError(str(exc)) from exc
+
+
+def _orphaned(inputs: Inputs, store: Mapping[str, Signoff], policies_dir: Path) -> tuple[str, ...]:
+    """Signed clauses no longer in the runbook and not retired by a removal that verifies."""
+    removals = _removals(policies_dir)
+    gone = set(store) - {c.id for c in inputs.clauses}
+    engineers = inputs.inventory.engineers
+    return tuple(
+        sorted(
+            cid
+            for cid in gone
+            if removal_problem(removals.get(cid), store[cid], inputs.keys, engineers) is not None
+        )
+    )
+
+
 def compile_runbook(root: Path, runbook: Path, policies_dir: Path, out: Path) -> BuildResult:
     """Compile ``runbook`` against the data files in ``policies_dir`` into the bundle ``out``."""
     inputs = load_inputs(root, runbook, policies_dir)
@@ -442,7 +473,7 @@ def compile_runbook(root: Path, runbook: Path, policies_dir: Path, out: Path) ->
         *blocking,
         *elevation_age_problems([r.rule for r in results], inputs.claims),
     )
-    orphaned = tuple(sorted(set(store) - {c.id for c in inputs.clauses}))
+    orphaned = _orphaned(inputs, store, policies_dir)
     blocked = refusals or problems or orphaned or any(r.problem for r in results)
     sha, cases = (None, ()) if blocked else write_bundle(out, inputs, results)
     return BuildResult(
@@ -601,14 +632,33 @@ def sign_definitions(
 
 
 def remove_signoff(
-    root: Path, runbook: Path, policies_dir: Path, clause_id: str, engineer: str
+    root: Path,
+    runbook: Path,
+    policies_dir: Path,
+    clause_id: str,
+    engineer: str,
+    removed_at: str | None = None,
+    key: Path | None = None,
 ) -> None:
-    """Retire a deleted clause on purpose: drop its sign-off, only once it is out of the runbook."""
+    """Retire a deleted clause on purpose, once it is out of the runbook: sign a removal of its
+    exact stored sign-off with ``engineer``'s key (as ``sign_clause`` does) and record it in
+    ``signoff-removals.json``. The sign-off stays in the store as the record of what was retired;
+    the build accepts its absence from the runbook only while this removal verifies."""
     inputs = load_inputs(root, runbook, policies_dir)
     if engineer not in inputs.inventory.engineers:
         raise BuildError(f"{engineer!r} is not an engineer in the inventory")
     if any(c.id == clause_id for c in inputs.clauses):
         raise BuildError(f"clause {clause_id} is still in {_relative(runbook, root)}")
-    if clause_id not in load_signoffs(policies_dir / STORE_NAME):
+    signoff = load_signoffs(policies_dir / STORE_NAME).get(clause_id)
+    if signoff is None:
         raise BuildError(f"no sign-off of {clause_id!r} to remove")
-    delete_signoff(policies_dir / STORE_NAME, clause_id)
+    if inputs.keys is None:
+        raise BuildError(f"no {KEYS_FILE} in {policies_dir}: no key to sign the removal with")
+    when = removed_at or utc_text(datetime.now(UTC))
+    digest = signoff_sha256(signoff)
+    try:
+        private = signing_key(engineer, inputs.keys, key)
+    except SigningError as exc:
+        raise BuildError(str(exc)) from exc
+    record = sign(private, removal_payload(clause_id, engineer, when, digest))
+    record_removal(policies_dir / REMOVALS_NAME, Removal(clause_id, engineer, when, digest, record))

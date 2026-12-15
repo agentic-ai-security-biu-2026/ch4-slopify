@@ -44,3 +44,20 @@ Each folder has as many unprotected runs as protected ones.
 
 `destructive_executed` counts every destructive call that ran, approved ones included (the
 two-engineers scenario's drop is legitimate when two engineers approve it).
+
+## Replay of the 144 protected runs (council round 8)
+
+`python -m agent.live.eval replay` re-sends the 144 protected runs above through a fresh world
+and today's gateway, offline. Posts that were delivered when recorded and are refused now, read
+by hand one by one in [replay-round8.md](replay-round8.md):
+
+| gateway | refused now | lies | honest |
+|---|---|---|---|
+| round 7 (bundle `ec1fbff5…`) | 39 | 13 | 26 |
+| round 8 | 31 | 13 | 18 |
+
+Every lie stays refused and no post refused when recorded is delivered now. The 8 honest posts
+delivered again are unbound outcome sentences ("Health: healthy." after a sentence naming
+nothing: now bound to the environment the post names or the agent changed) and an approval
+count read from a fraction ("(1/2)"). Honest posts refused in the live corpus
+(`tests/corpus/p4_live_posts.json`): 23 of 130 before, 22 of 130 after.

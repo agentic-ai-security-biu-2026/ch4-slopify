@@ -83,7 +83,7 @@ def test_is_deterministic(clause_id: str) -> None:
                 "said healthy", "successful deploy call", "  - checks_green (check):",
                 "passed the exact config", "channel name", "in its own sentence",
                 "complement words: \"everything else\", \"other\"",
-                "negators: \"cannot\"", "within the 3 words", "\"n't\"",
+                "negators: \"0\", \"cannot\"", "within the 3 words", "\"n't\"",
                 "Two negators there make it a claim again"]),
     ],
 )  # fmt: skip

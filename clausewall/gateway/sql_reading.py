@@ -11,7 +11,10 @@ the gateway reads it and evaluates the call as the catalog tool it is equivalent
   (``sql_scope``: a ``DELETE`` or ``UPDATE`` unless its ``WHERE`` pins its rows to literal
   values, ``WHERE id = 42`` or ``WHERE id IN (1, 2)`` with no ``OR`` outside parentheses; so no
   ``WHERE``, ``WHERE id > 0``, ``WHERE id = id + 0``, ``BETWEEN``, ``LIKE``, a join through
-  ``USING``/``FROM``/``JOIN`` are all destructive; an ``INSERT``/``UPDATE``/``DELETE``/``MERGE``
+  ``USING``/``FROM``/``JOIN`` are all destructive, and so is a pin on a value the same in every
+  row, ``WHERE tableoid = 16384`` or ``WHERE utc_date = '...'``; an ``INSERT`` from a query that
+  rewrites the rows it collides with, ``INSERT ... SELECT ... ON CONFLICT DO UPDATE``, ``ON
+  DUPLICATE KEY UPDATE``, or a ``REPLACE ... SELECT``; an ``INSERT``/``UPDATE``/``DELETE``/``MERGE``
   inside parentheses, ``WITH d AS (DELETE ...)``; any ``MERGE``, an ``INSERT``-only one
   included, since its ``WHEN`` branches are not read); in a write, a system-catalog name
   (``sql_calls``: ``pg_catalog``, ``information_schema``, any ``pg_*``: ``UPDATE pg_authid SET

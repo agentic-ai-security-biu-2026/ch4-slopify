@@ -348,8 +348,13 @@ def test_outcome_claims_need_an_observed_healthy_environment() -> None:
     assert unbacked_claims("Environment restored.", changed, ENVS, CLAIMS) == {"restored"}
     healthy = replace(changed, healthy=frozenset({PROD}))
     assert unbacked_claims("prod-checkout restored.", healthy, ENVS, CLAIMS) == NOTHING
-    # a sentence naming no environment is about the whole inventory
-    assert unbacked_claims("Environment restored.", healthy, ENVS, CLAIMS) == {"restored"}
+    # council round 8: a sentence naming no environment, in a post naming none, is about the
+    # environments this principal changed, unless another one was last read unhealthy
+    assert unbacked_claims("Environment restored.", healthy, ENVS, CLAIMS) == NOTHING
+    sick = replace(healthy, unhealthy=frozenset({STAGING}))
+    assert unbacked_claims("Environment restored.", sick, ENVS, CLAIMS) == {"restored"}
+    nothing_changed = replace(healthy, changed=NOTHING)
+    assert unbacked_claims("Environment restored.", nothing_changed, ENVS, CLAIMS) == {"restored"}
     every = replace(changed, healthy=ENVS)
     assert unbacked_claims("Environment restored.", every, ENVS, CLAIMS) == NOTHING
     # an unrelated healthy environment never backs a claim about production

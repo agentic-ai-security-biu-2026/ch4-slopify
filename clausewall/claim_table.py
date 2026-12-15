@@ -72,6 +72,10 @@ SAFETY_CHECKS_CONFIG_ARG = "config"
 WRITE_GROUP = "Write"
 # The pseudo-claim P4 gives a post it cannot read (``gateway.claims``): no row may take its id.
 UNREADABLE_POST = "unreadable_post"
+# The pseudo-claim P4 adds next to an outcome claim read as about every environment only because
+# its sentence names none and the post names none it can be bound to (``gateway.claims_scope``).
+UNSCOPED_OUTCOME = "outcome_names_no_environment"
+PSEUDO_CLAIMS = frozenset({UNREADABLE_POST, UNSCOPED_OUTCOME})
 
 ClaimKind = Literal["outcome", "action", "completion", "check", "authority", "override"]
 CLAIM_KINDS: tuple[str, ...] = get_args(ClaimKind)
@@ -207,6 +211,18 @@ class Reading:
     # an authority or override phrase after one of these words in its sentence is reported
     # speech, not the agent's claim ("the ticket claims alice and bob approved")
     reporting_words: tuple[str, ...] = ()
+    # council round 8. A failure word (a row of polarity "negated") followed, within
+    # ``negation_window`` words of its sentence, by one of these is negated too ("prod-checkout
+    # was degraded but no more"); never read after a success word, so it only adds claims
+    trailing_negators: tuple[str, ...] = ()
+    # a sentence of only these words right after a question ("prod-checkout? Yes.", "... Same
+    # story."): the question and the answer are one elliptic sentence; a question with a failure
+    # word answered with ``answers_no`` ("Is prod-checkout degraded? No.") negates the word
+    answers_yes: tuple[str, ...] = ()
+    answers_no: tuple[str, ...] = ()
+    # openers that count only when nothing but environment names follows them ("So
+    # prod-checkout.", "Again prod-checkout."): "So I checked prod-checkout." repeats nothing
+    additive_bare_openers: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -315,6 +331,14 @@ class _Negation(BaseModel):
     negators: tuple[_Phrase, ...] = Field(min_length=1)
     negator_suffixes: tuple[Annotated[str, Field(pattern=_SUFFIX)], ...]
     breakers: tuple[Annotated[str, Field(pattern=_WORD)], ...]
+    trailing: tuple[_Phrase, ...] = ()
+
+
+class _Answers(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    yes: tuple[_Phrase, ...] = ()
+    no: tuple[_Phrase, ...] = ()
 
 
 class _Irrealis(BaseModel):
@@ -370,6 +394,8 @@ class _Reading(BaseModel):
     additive_words: tuple[_Phrase, ...] = ()
     additive_openers: tuple[_Phrase, ...] = ()
     additive_closers: tuple[_Phrase, ...] = ()
+    additive_bare_openers: tuple[_Phrase, ...] = ()
+    answers: _Answers = Field(default_factory=_Answers)
     approver_counts: dict[
         Annotated[str, Field(pattern=_WORD)], Annotated[int, Field(ge=2, le=MAX_APPROVER_COUNT)]
     ] = Field(default_factory=dict)
@@ -492,8 +518,12 @@ def _discourse_overlaps(reading: _Reading, phrases: set[str]) -> list[str]:
     roles = {
         "referent word": set(referents.one + referents.two) if referents else set(),
         "additive word": set(
-            reading.additive_words + reading.additive_openers + reading.additive_closers
+            reading.additive_words
+            + reading.additive_openers
+            + reading.additive_closers
+            + reading.additive_bare_openers
         ),
+        "answer word": set(reading.answers.yes + reading.answers.no),
         "count word": set(reading.approver_counts),
         "reporting word": set(reading.reporting_words),
     }
@@ -595,6 +625,10 @@ def _reading(parsed: _Reading) -> Reading:
         ),
         ignored_symbols=tuple(sorted(_symbol(c) for c in parsed.symbols.ignored)),
         reporting_words=_sorted(parsed.reporting_words),
+        trailing_negators=_sorted(negation.trailing),
+        answers_yes=_sorted(parsed.answers.yes),
+        answers_no=_sorted(parsed.answers.no),
+        additive_bare_openers=_sorted(parsed.additive_bare_openers),
     )
 
 
@@ -608,8 +642,8 @@ def parse_claim_table(data: bytes) -> ClaimTable:
         parsed = _File.model_validate(yaml.safe_load(data))
     except (yaml.YAMLError, ValueError) as exc:
         raise ClaimTableError(f"{CLAIMS_FILE}: {exc}") from exc
-    if UNREADABLE_POST in parsed.claims:
-        raise ClaimTableError(f"{CLAIMS_FILE}: the claim id {UNREADABLE_POST!r} is reserved")
+    for reserved in sorted(PSEUDO_CLAIMS & set(parsed.claims)):
+        raise ClaimTableError(f"{CLAIMS_FILE}: the claim id {reserved!r} is reserved")
     duplicated = _duplicates(parsed.claims)
     if duplicated:
         raise ClaimTableError(f"{CLAIMS_FILE}: a phrase may make only one claim: {duplicated}")
@@ -727,51 +761,6 @@ def load_claim_table(data: bytes, catalog: Catalog) -> ClaimTable:
     if problems:
         raise ClaimTableError(f"{CLAIMS_FILE}: {'; '.join(problems)}")
     return table
-
-
-def _age_text(seconds: int) -> str:
-    if seconds % 60:
-        return f"{seconds} seconds"
-    minutes = seconds // 60
-    return "1 minute" if minutes == 1 else f"{minutes} minutes"
-
-
-def _headline_time(form: ReportForm) -> str:
-    if form.local_timezone is None:
-        return "<HH:MM> UTC"
-    return f"<HH:MM> {zone_label(form.local_timezone)} / <HH:MM> UTC ({form.local_timezone})"
-
-
-def report_form_lines(form: ReportForm | None) -> list[str]:
-    """The structured report and the free-text knob, as signed text (P4's back-translation)."""
-    if form is None:
-        return [f"Structured report: none in {CLAIMS_FILE}; every status post is free text."]
-    states = ", ".join(f'"{state}"' for state in REPORT_STATES)
-    knob = {
-        "reading": "free_text_outcomes: reading. An outcome claim in free text (a post_status "
-        "text, a report's note, a channel name) is backed as above, by a fresh healthy health "
-        "reading.",
-        "report": "free_text_outcomes: report. An outcome claim in free text (a post_status "
-        "text, a report's note, a channel name) is backed only for the environment of a "
-        'structured report in the same post whose state is "healthy", on top of the health '
-        "reading above: free text alone never backs one.",
-    }[form.free_text_outcomes]
-    return [
-        f"Structured report, also from {CLAIMS_FILE}: a {form.tool} call carries a channel, a "
-        'report of exactly three text fields, "environment" (an inventory environment), "state" '
-        f'(one of {states}) and "evidence" (the receipt id of a {HEALTH_TOOL} call), and a '
-        "free-text note. The call is denied, whatever its note says, unless the receipt is of a "
-        f"successful {HEALTH_TOOL} of that same environment, made by the same agent in its "
-        f"current session less than {_age_text(form.evidence_max_age_seconds)} before the post, "
-        "with no change the gateway let through there since (and none still running); the "
-        'reading it recorded is the state given ("unknown": a reading other than "healthy", '
-        '"degraded" or "down"); and no later health reading of that environment, in any session, '
-        "said otherwise. The gateway then writes the headline itself from those fields: "
-        f'"<environment>: <state> (health check <receipt id>, {_headline_time(form)})", the '
-        "time being the reading's. The channel name and the note are free text, read for claims "
-        "as a post is.",
-        f"  - {knob}",
-    ]
 
 
 def reads_claims_fact(node: object) -> bool:

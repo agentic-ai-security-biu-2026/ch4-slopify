@@ -8,13 +8,13 @@ from pathlib import Path
 import pytest
 
 from clausewall.catalog import NAMESPACE, EntityUid, load_catalog
+from clausewall.claim_report_text import report_form_lines
 from clausewall.claim_table import (
     CLAIMS_FILE,
     ClaimTableError,
     ReportForm,
     load_claim_table,
     parse_claim_table,
-    report_form_lines,
 )
 from clausewall.gateway.facts import session_unbacked_claims
 from clausewall.gateway.report_form import (

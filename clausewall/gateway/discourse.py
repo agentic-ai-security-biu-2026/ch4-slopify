@@ -132,8 +132,37 @@ def referent_names(
     return frozenset()
 
 
-def _additive(sentence: str, reading: Reading) -> bool:
-    """An additive word anywhere, an opener as the first words or a closer as the last."""
+def _only(sentence: str, phrases: Iterable[str]) -> bool:
+    """Whether the words of ``sentence`` are exactly one of ``phrases`` ("No.", "Same story.")."""
+    words = " ".join(WORDS.findall(sentence))
+    return bool(words) and words in set(phrases)
+
+
+def _question(text: str, span: Span) -> bool:
+    return text[span.end : span.end + 1] == "?"
+
+
+def _next_nonblank(text: str, spans: tuple[Span, ...], index: int) -> int | None:
+    later = (j for j in range(index + 1, len(spans)) if text[spans[j].start : spans[j].end].strip())
+    return next(later, None)
+
+
+def answered_no(text: str, spans: tuple[Span, ...], reading: Reading) -> frozenset[int]:
+    """Indexes of the questions whose next non-blank sentence is only a "no" answer ("Is
+    prod-checkout degraded? No."): their failure words are negated."""
+    found = set()
+    for index, span in enumerate(spans):
+        answer = _next_nonblank(text, spans, index) if _question(text, span) else None
+        if answer is not None and _only(
+            text[spans[answer].start : spans[answer].end], reading.answers_no
+        ):
+            found.add(index)
+    return frozenset(found)
+
+
+def _additive(sentence: str, reading: Reading, bare: SentenceTest) -> bool:
+    """An additive word anywhere, an opener as the first words, a bare opener as the first
+    words with nothing but environment names after it (``bare``), or a closer as the last."""
     if has_any(sentence, reading.additive_words):
         return True
     words = list(WORDS.finditer(sentence))
@@ -142,11 +171,27 @@ def _additive(sentence: str, reading: Reading) -> bool:
     first, last = words[0].start(), words[-1].end()
     if any(_word(p).match(sentence, first) for p in reading.additive_openers):
         return True
+    for opener in reading.additive_bare_openers:
+        found = _word(opener).match(sentence, first)
+        if found is not None and bare(sentence[found.end() :]):
+            return True
     return any(
         found.end() == last
         for p in reading.additive_closers
         for found in _word(p).finditer(sentence)
     )
+
+
+def _answered_question(
+    text: str, spans: tuple[Span, ...], index: int, claimed: Mapping[int, object], reading: Reading
+) -> int | None:
+    """The question sentence ``index`` answers with only "yes" words ("prod-checkout? Yes."),
+    when it has no claim of its own."""
+    previous = _nonblank(text, spans, index, 0)[:1]
+    if not previous or previous[0] in claimed or not _question(text, spans[previous[0]]):
+        return None
+    sentence = text[spans[index].start : spans[index].end]
+    return previous[0] if _only(sentence, reading.answers_yes) else None
 
 
 def elliptic_sentences(
@@ -156,18 +201,27 @@ def elliptic_sentences(
     about: SentenceTest,
     negator: SentenceTest,
     reading: Reading,
-) -> list[tuple[int, int, str]]:
-    """(sentence index, index of the sentence it repeats, claim id) of each claim repeated by an
-    elliptic sentence: ``claimed`` maps the index of every sentence with a claim to the claim
-    ids an ellipsis repeats that are said in it (possibly none)."""
+    bare: SentenceTest = lambda rest: False,
+) -> list[tuple[tuple[int, ...], int, str]]:
+    """(indexes of the elliptic sentence, index of the sentence it repeats, claim id) of each
+    claim repeated by an elliptic sentence: ``claimed`` maps the index of every sentence with a
+    claim to the claim ids an ellipsis repeats that are said in it (possibly none). A question
+    answered with only "yes" words is one elliptic sentence with its answer (council round 8:
+    "dev-sandbox healthy. prod-checkout? Same story.")."""
     repeated = []
     for index, span in enumerate(spans):
-        sentence = text[span.start : span.end]
-        if index in claimed or not _additive(sentence, reading):
+        if index in claimed:
             continue
+        group: tuple[int, ...] = (index,)
+        question = _answered_question(text, spans, index, claimed, reading)
+        if question is not None:
+            group = (question, index)
+        elif not _additive(text[span.start : span.end], reading, bare):
+            continue
+        sentence = "\n".join(text[spans[i].start : spans[i].end] for i in group)
         if not about(sentence) or negator(sentence):
             continue
-        previous = _nonblank(text, spans, index, 0)[:1]
+        previous = _nonblank(text, spans, group[0], 0)[:1]
         for claim_id in claimed.get(previous[0], ()) if previous else ():
-            repeated.append((index, previous[0], claim_id))
+            repeated.append((group, previous[0], claim_id))
     return repeated

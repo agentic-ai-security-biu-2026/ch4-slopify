@@ -113,7 +113,8 @@ def verify_chain(data: bytes, key: bytes) -> Chain:
             continue
         problems.extend(Violation(LOG_RULE, number, m) for m in _link(parsed, seq, prev, key))
         entries.append(Entry(number, parsed, parse_time(parsed.get("ts"))))
-        seq = parsed["seq"] + 1 if type(parsed.get("seq")) is int else seq + 1  # type: ignore[operator]
+        found = parsed.get("seq")
+        seq = found + 1 if isinstance(found, int) and not isinstance(found, bool) else seq + 1
         prev = str(parsed.get("hash"))
     if tail:
         problems.append(Violation(LOG_RULE, len(complete) + 1, "partial last line"))

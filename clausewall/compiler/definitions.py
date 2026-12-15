@@ -75,9 +75,9 @@ def _sql_lines(catalog: Catalog) -> list[str]:
         callers = " or ".join(t for t, e in pairs if e == DESTRUCTIVE_TOOL)
         lines.append(
             f"SQL, destructive: a {callers} call whose SQL the gateway reads as destructive is "
-            f"evaluated as {DESTRUCTIVE_TOOL} on the same environment. Destructive is: "
-            f"{'; '.join(DESTRUCTIVE_STATEMENTS)}."
+            f"evaluated as {DESTRUCTIVE_TOOL} on the same environment. Destructive is any of:"
         )
+        lines += [f"  - {kind}" for kind in DESTRUCTIVE_STATEMENTS]
     if (READ_SQL_TOOL, WRITE_TOOL) in pairs:
         lines.append(
             f"SQL, write: a {READ_SQL_TOOL} call whose SQL writes (INSERT, UPDATE, DELETE, MERGE, "

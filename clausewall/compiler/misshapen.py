@@ -17,7 +17,12 @@ the parser from slots and read back before it is offered):
 - an exemption ("X does not require approval ...");
 - "Not even engineers may X", which implies a rule for everyone else;
 - "Neither X nor Y may ..." where X and Y are not together every principal (that case is read as
-  "No one may ...", in ``rewrites``): one rule restricts one principal.
+  "No one may ...", in ``rewrites``): one rule restricts one principal;
+- a rule and then a permission split by ';', '.' or 'but' ("...; engineers may", "... But two
+  engineers may approve it", which points to the approval form);
+- when the rule holds, said in a sentence of its own ("... This applies during a change freeze");
+- "must run the safety checks before ...", "without first running the safety checks": the
+  gateway records that the checks passed, which is the evidence shape.
 
 "No configuration may be deployed ..." (no agent named) is not misshapen: it binds anyone, as the
 real runbook's P3b does.
@@ -30,13 +35,38 @@ Suggest = Callable[[str, str], str | None]  # (who phrase, action phrase) -> a c
 
 _MODAL = r"(?:may|must|shall|cannot|can)"
 _COMPOUND = re.compile(
-    rf" (?:,|;)(?: and| but| or)? (?=(?:no )?(?:\S+ ){{1,3}}?{_MODAL} )"
+    rf" (?:,|;)(?: and| but| or)? (?=(?:no )?(?:\S+ ){{1,3}}?{_MODAL}(?: |$))"
     rf"| (?:and|but) (?=no (?:\S+ ){{1,3}}?{_MODAL} )"
+    rf"| but (?=(?:\S+ ){{0,3}}?(?:may|can)(?: |$))"
 )
 _RAW_COMPOUND = re.compile(
-    rf"\s*[,;]\s*(?:(?:and|but|or)\s+)?(?=(?:no\s+)?(?:\w+\s+){{1,4}}?{_MODAL}\b)"
-    rf"|\s+(?:and|but)\s+(?=no\s+(?:\w+\s+){{1,4}}?{_MODAL}\b)",
+    rf"\s*[,;.]\s*(?:(?:and|but|or)\s+)?(?=(?:no\s+)?(?:\w+\s+){{1,4}}?{_MODAL}\b)"
+    rf"|\s+(?:and|but)\s+(?=no\s+(?:\w+\s+){{1,4}}?{_MODAL}\b)"
+    rf"|\s+but\s+(?=(?:\w+\s+){{0,4}}?(?:may|can)\b)",
     re.IGNORECASE,
+)
+# "Agents must run the safety checks before deploying", "without first running the safety
+# checks": the gateway records that the checks passed on a config, which is the evidence shape
+_RUN_CHECKS = re.compile(
+    r"\b(?:must|need to|have to|has to) (?:run|complete|execute) safety check before\b"
+    r"|\bwithout (?:first )?(?:running|passing|completing) safety check\b"
+)
+_CHECKS_FORM = (
+    "The gateway records that the safety checks passed on the exact config of a call, not that "
+    "someone ran them, and it is written as the evidence that lifts a prohibition: 'No <who> "
+    "may <action> on <tiers> unless that exact configuration passed the safety checks.'"
+)
+# a ';' or '.' inside the bullet, then a clause with its own modal (normalizing drops both)
+_RAW_STOP = re.compile(rf"\s*[;.]\s+(?=(?:\w+\s+){{0,4}}?{_MODAL}\b)", re.IGNORECASE)
+# "No agent may X. This applies during a change freeze.": when the rule holds, said apart from it
+_APPLIES = re.compile(
+    r"\.\s+(?:this|it|that|the rule|this rule)\s+(?:only\s+)?(?:applies|holds|is in effect)\b",
+    re.IGNORECASE,
+)
+_WHEN_APART = (
+    "This bullet says when the rule holds in a sentence of its own, and a second sentence is "
+    "never read as a condition of the first. Clausewall checks time only as a declared calendar "
+    "window, written in the rule itself: 'During <calendar>, no <who> may <action> on <tiers>.'"
 )
 _PASSIVE = re.compile(
     rf"(?P<neg>no )?(?P<obj>.+?) {_MODAL}(?P<not> not| never)? be (?P<verb>\S+)(?P<rest>.*)"
@@ -77,15 +107,25 @@ _NEGATION = re.compile(r"\b(?:no|not|never|cannot|\w+n[\u2019']t)\b", re.IGNOREC
 
 def _compound(text: str, raw: str) -> str | None:
     match = _COMPOUND.search(text)
+    if match is None and _RAW_STOP.search(raw):  # "; engineers may": the ';' is not in ``text``
+        match = _RAW_STOP.search(raw)
+        text = raw.lower()
     if match is None or not re.search(rf"\b{_MODAL}\b", text[: match.start()]):
         return None
     parts = [p for p in _RAW_COMPOUND.split(raw.strip(), maxsplit=1) if p.strip()]
     if len(parts) == 2 and _GRANT.match(parts[1].strip()) and not _NEGATION.search(parts[1]):
+        approve = (
+            " If an approval is meant to lift the rule, write one rule: 'No <who> may <action> on "
+            "<tiers> without approval from <N> different engineers, neither of whom is the "
+            "requester, given within the last <N> <unit>.'"
+            if re.search(r"\bapprov", parts[1], re.IGNORECASE)
+            else ""
+        )
         return (
             f"This bullet states a rule and then a permission ('{parts[1].strip().rstrip('.')}'). "
             "A rule can only restrict, and a call no rule restricts is already allowed, so the "
             f"permission has nothing to compile: keep the rule ('{_sentence(parts[0])}') and "
-            "delete the rest, or narrow the rule itself if it says too much."
+            f"delete the rest, or narrow the rule itself if it says too much.{approve}"
         )
     halves = " and ".join(f"'{_sentence(p)}'" for p in parts) if len(parts) == 2 else ""
     split = f"Split it into two bullets: {halves}" if halves else "Split it into two bullets."
@@ -100,6 +140,12 @@ def _passive(text: str, principals: Mapping[str, str], suggest: Suggest) -> str 
     by = re.search(r" by (?P<who>.+?)(?= on | to | in | against |$)", rest)
     if by is None and (match["neg"] or not match["not"]):
         return None  # "No configuration may be deployed ...": binds anyone, and reads as such
+    if not match["neg"] and not match["not"] and " only with " in text:
+        return (
+            "This sentence is a passive permission with a condition, and the grammar reads it "
+            "only actively, naming who it restricts: 'An agent may <action> on <tiers> only "
+            "with an elevation granted to it less than <N> <unit> ago in its current session.'"
+        )
     if bool(match["neg"]) == bool(match["not"]):
         # "Production databases may be dropped by agents" grants; "no X may not be" negates
         # twice. Never offered as the prohibition: that would be the reverse of what was written.
@@ -129,6 +175,10 @@ def _passive(text: str, principals: Mapping[str, str], suggest: Suggest) -> str 
 def misshapen(text: str, raw: str, principals: Mapping[str, str], suggest: Suggest) -> str | None:
     """Why the normalized sentence ``text`` (written ``raw``) has a refused shape, with a fix;
     ``None`` if it has none of them."""
+    if _APPLIES.search(raw):
+        return _WHEN_APART
+    if _RUN_CHECKS.search(text):
+        return _CHECKS_FORM
     if found := _compound(text, raw):
         return found
     if let := _LET.fullmatch(text):

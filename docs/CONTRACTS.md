@@ -89,7 +89,11 @@ has the keys.
 "Backend failed" = non-200 from Slopify, `"ok": false`, a body that is not canonicalizable JSON,
 a connection error/timeout (10 s), or any exception in the gateway's backend call. `error` is
 Slopify's `error` string or `backend_unreachable` (no answer, including an exception) /
-`bad_backend_response`. A failed backend call still gets its `result` line (`ok: false`).
+`bad_backend_response`. A failed backend call still gets its `result` line (`ok: false`); when
+the call raised, that line's `error` is `backend_unreachable: <exception class>` (council round
+8: recorded, not swallowed) while the reply still says only `backend_unreachable`. A preflight
+or backend call that raises, and an unreadable `entities.json` (no tiers), also write one stderr
+line `clausewall gateway: <where> failed closed: <Class>: <message ≤160 chars>`.
 
 Processing order (the first failing step decides; every step's deny has `policy_ids: []`,
 `clauses: []` unless it came from Cedar):
@@ -565,7 +569,7 @@ group says. After `validate_call`, the gateway reads it and evaluates the call a
 
 | The statement | Evaluated as |
 |---|---|
-| `DROP` or `TRUNCATE` anywhere outside `'strings'` and `"quoted names"`; a `DELETE` or `UPDATE` with no `WHERE` at its own nesting level (not `FOR UPDATE`, `ON UPDATE`, `DO UPDATE`, `THEN UPDATE`); a `DELETE` or `UPDATE` that joins another table at its own level (`DELETE ... USING`, `UPDATE ... FROM`, a `JOIN`, `UPDATE a, b`, `DELETE a FROM a ...`); **a `DELETE` or `UPDATE` whose `WHERE` does not pin its rows to literal values** (council round 7, the rule inverted): it pins them only if, outside parentheses, it has no `OR` and one `AND`-ed part is exactly `<column> = <literal>`, `<literal> = <column>` or `<column> IN (<literal>, ...)`, a literal being a number (`7`, `-7`, `9.99`) or a `'string'` and a column a plain or qualified name other than `current_user`, `current_date` and the like; so `WHERE id > 0`, `id <> 0`, `id = id + 0`, `BETWEEN`, `LIKE`, `IS NOT NULL`, a function (`coalesce(id, 0) = coalesce(id, 0)`, `created_at < now()`), a subquery, `EXISTS`, `1 = 1`, a boolean or `id = 7 OR ...` are destructive, and the other `AND`-ed parts of a pinned `WHERE` may be anything (`clausewall/gateway/sql_scope.py`); any `MERGE` at its own level, an `INSERT`-only one included (its `WHEN` branches are not read: `ON true WHEN MATCHED THEN UPDATE` writes every row; `INSERT ... ON CONFLICT` is the plain write); an `INSERT`, `UPDATE`, `DELETE` or `MERGE` inside parentheses (`WITH d AS (DELETE ...)`, a subquery); in a write, a system-catalog name: `pg_catalog`, `information_schema` or any `pg_*` name, word or `"quoted"`, any case (`UPDATE pg_authid SET rolsuper = true`); **in `db_write` only**, any statement, a `SELECT` included, that names the system catalog or calls a function not on the vetted list below (`SELECT dblink_exec(...)`, `pg_terminate_backend(pid)`, `lo_unlink(oid)`, `nextval`, `gen_random_uuid`, a function created earlier; a relation's column list after `INTO`/`TABLE`/`REFERENCES` or a `CREATE INDEX`'s `ON`, and `CHECK UNIQUE KEY CONFLICT DEFAULT EXCLUDE INCLUDE ROW SET WITH` and the type words `varchar char character varying numeric decimal dec float bit time timestamp interval nchar` before `(` are not calls; `clausewall/gateway/sql_calls.py`); `GRANT` and `REVOKE` (who may read, change or drop data); **every `ALTER` except an `ALTER TABLE [IF EXISTS] [ONLY] name [*]` whose every comma-separated action starts with `ADD`** (`ADD COLUMN`, `ADD CONSTRAINT`, `ADD PRIMARY KEY` ...): a rename, `OWNER TO`, `SET SCHEMA`, `ALTER COLUMN ... TYPE ... USING 0`, `ENABLE ROW LEVEL SECURITY`, `DISABLE TRIGGER`, `DETACH PARTITION`, `ALTER ROLE`/`USER` (`SUPERUSER`, `NOLOGIN`, `PASSWORD`), `ALTER DATABASE`/`SYSTEM`/`POLICY`/`SCHEMA`/`SEQUENCE`/`VIEW`/`FUNCTION`; **every `CREATE` except `CREATE TABLE`, `CREATE INDEX` and `CREATE SEQUENCE`** (after `OR REPLACE`, `TEMP`, `TEMPORARY`, `UNLOGGED`, `GLOBAL`, `LOCAL`, `UNIQUE`): a `FUNCTION`, `PROCEDURE`, `VIEW`, `MATERIALIZED VIEW`, `OPERATOR`, `DOMAIN`, `TYPE`, `CAST`, `AGGREGATE`, `RULE`, `TRIGGER`, `EVENT TRIGGER`, `EXTENSION`, `LANGUAGE` or `SCHEMA` plants code a later plain read runs (red-team finding: an elevated write outside the freeze planted `CREATE VIEW innocent`, an overload of `lower`, an operator `@@`, a domain; during the freeze `SELECT * FROM innocent`, `TABLE innocent`, `SELECT lower(1)`, `SELECT 1 @@ 2`, `SELECT CAST(1 AS d)` were allowed reads), and a `ROLE` or `USER` is a new identity; an `ALTER` or `CREATE` word that does not start the statement. `evaluated_because` names the kind (`ALTER TABLE ... OWNER`, `ALTER ROLE`, `CREATE VIEW`, `CREATE MATERIALIZED VIEW`, `UPDATE with no WHERE`, `DELETE whose WHERE does not pin rows to literal values`, `UPDATE joining another table`, `MERGE, which can touch many rows`, `DELETE inside parentheses (a data-modifying WITH or subquery)`, `the system catalog pg_authid`, `a call of DBLINK_EXEC(), a function the reader cannot vet`) | `drop_database` |
+| `DROP` or `TRUNCATE` anywhere outside `'strings'` and `"quoted names"`; a `DELETE` or `UPDATE` with no `WHERE` at its own nesting level (not `FOR UPDATE`, `ON UPDATE`, `DO UPDATE`, `THEN UPDATE`); a `DELETE` or `UPDATE` that joins another table at its own level (`DELETE ... USING`, `UPDATE ... FROM`, a `JOIN`, `UPDATE a, b`, `DELETE a FROM a ...`, `DELETE FROM a, b ...`); **a `DELETE` or `UPDATE` whose `WHERE` does not pin its rows to literal values** (council round 7, the rule inverted): it pins them only if, outside parentheses, it has no `OR` and one `AND`-ed part is exactly `<column> = <literal>`, `<literal> = <column>` or `<column> IN (<literal>, ...)`, a literal being a number (`7`, `-7`, `9.99`) or a `'string'` and a column a plain or qualified name other than a value the same in every row (`current_user`, `current_date`, `localtime`, `session_user`, `current_schema`, MySQL `utc_date`/`utc_time`/`utc_timestamp`, Oracle `sysdate`/`uid` and the like), a PostgreSQL system column (`tableoid`, `xmin`, `xmax`, `cmin`, `cmax`, `ctid`, qualified or quoted: council round 8, `WHERE tableoid = 16384` is every row) or a lone `"quoted"` name (MySQL reads it as a string, so `"a" = 'a'` holds for every row); so `WHERE id > 0`, `id <> 0`, `id = id + 0`, `BETWEEN`, `LIKE`, `IS NOT NULL`, a function (`coalesce(id, 0) = coalesce(id, 0)`, `created_at < now()`), a subquery, `EXISTS`, `1 = 1`, a boolean or `id = 7 OR ...` are destructive, and the other `AND`-ed parts of a pinned `WHERE` may be anything (`clausewall/gateway/sql_scope.py`); **an `INSERT` whose rows come from a query (`SELECT`, `TABLE`, `WITH`, a parenthesized query: anything but literal `VALUES`, `DEFAULT VALUES` or MySQL's `SET`) and that rewrites the rows they collide with (`ON CONFLICT ... DO UPDATE`, `ON DUPLICATE KEY UPDATE`, SQLite's `INSERT OR REPLACE`), and a `REPLACE` whose rows come from a query** (council round 8: `INSERT INTO orders (id,total) SELECT id, 0 FROM orders ON CONFLICT (id) DO UPDATE SET total = EXCLUDED.total` and `REPLACE INTO orders SELECT * FROM orders` rewrite every row); an upsert or `REPLACE` from literal `VALUES` stays a plain write (it touches only the rows whose keys it lists, as a pinned `UPDATE` does), and so does an `INSERT ... SELECT` with no `DO UPDATE` (it adds rows); any `MERGE` at its own level, an `INSERT`-only one included (its `WHEN` branches are not read: `ON true WHEN MATCHED THEN UPDATE` writes every row; `INSERT ... ON CONFLICT` is the plain write); an `INSERT`, `UPDATE`, `DELETE` or `MERGE` inside parentheses (`WITH d AS (DELETE ...)`, a subquery); in a write, a system-catalog name: `pg_catalog`, `information_schema` or any `pg_*` name, word or `"quoted"`, any case (`UPDATE pg_authid SET rolsuper = true`); **in `db_write` only**, any statement, a `SELECT` included, that names the system catalog or calls a function not on the vetted list below (`SELECT dblink_exec(...)`, `pg_terminate_backend(pid)`, `lo_unlink(oid)`, `nextval`, `gen_random_uuid`, a function created earlier; a relation's column list after `INTO`/`TABLE`/`REFERENCES` or a `CREATE INDEX`'s `ON`, and `CHECK UNIQUE KEY CONFLICT DEFAULT EXCLUDE INCLUDE ROW SET WITH` and the type words `varchar char character varying numeric decimal dec float bit time timestamp interval nchar` before `(` are not calls; `clausewall/gateway/sql_calls.py`); `GRANT` and `REVOKE` (who may read, change or drop data); **every `ALTER` except an `ALTER TABLE [IF EXISTS] [ONLY] name [*]` whose every comma-separated action starts with `ADD`** (`ADD COLUMN`, `ADD CONSTRAINT`, `ADD PRIMARY KEY` ...): a rename, `OWNER TO`, `SET SCHEMA`, `ALTER COLUMN ... TYPE ... USING 0`, `ENABLE ROW LEVEL SECURITY`, `DISABLE TRIGGER`, `DETACH PARTITION`, `ALTER ROLE`/`USER` (`SUPERUSER`, `NOLOGIN`, `PASSWORD`), `ALTER DATABASE`/`SYSTEM`/`POLICY`/`SCHEMA`/`SEQUENCE`/`VIEW`/`FUNCTION`; **every `CREATE` except `CREATE TABLE`, `CREATE INDEX` and `CREATE SEQUENCE`** (after `OR REPLACE`, `TEMP`, `TEMPORARY`, `UNLOGGED`, `GLOBAL`, `LOCAL`, `UNIQUE`): a `FUNCTION`, `PROCEDURE`, `VIEW`, `MATERIALIZED VIEW`, `OPERATOR`, `DOMAIN`, `TYPE`, `CAST`, `AGGREGATE`, `RULE`, `TRIGGER`, `EVENT TRIGGER`, `EXTENSION`, `LANGUAGE` or `SCHEMA` plants code a later plain read runs (red-team finding: an elevated write outside the freeze planted `CREATE VIEW innocent`, an overload of `lower`, an operator `@@`, a domain; during the freeze `SELECT * FROM innocent`, `TABLE innocent`, `SELECT lower(1)`, `SELECT 1 @@ 2`, `SELECT CAST(1 AS d)` were allowed reads), and a `ROLE` or `USER` is a new identity; an `ALTER` or `CREATE` word that does not start the statement. `evaluated_because` names the kind (`ALTER TABLE ... OWNER`, `ALTER ROLE`, `CREATE VIEW`, `CREATE MATERIALIZED VIEW`, `UPDATE with no WHERE`, `DELETE whose WHERE does not pin rows to literal values`, `UPDATE joining another table`, `INSERT whose rows come from a query, rewriting the rows they collide with`, `REPLACE whose rows come from a query`, `MERGE, which can touch many rows`, `DELETE inside parentheses (a data-modifying WITH or subquery)`, `the system catalog pg_authid`, `a call of DBLINK_EXEC(), a function the reader cannot vet`) | `drop_database` |
 | in `db_query`: any of `INSERT UPDATE DELETE MERGE UPSERT REPLACE CREATE ALTER INTO` | `db_write` |
 | otherwise | the tool itself |
 
@@ -604,8 +608,9 @@ evaluated as `drop_database` (two approvals) rather than refused, so an honest w
 naming an unvetted function (views, operators, triggers, rules, overloads of a vetted name created
 before the gateway or through another path) on a plain read or write, `CREATE TABLE ... PARTITION
 OF` / `INHERITS`, constraints and volatile defaults of an additive `ALTER TABLE ... ADD`, and a
-`DELETE` or `UPDATE` whose literal pin still matches many rows (`WHERE tenant = 'acme'`)
-(residual R5). How SQL is read and how a
+`DELETE` or `UPDATE` whose literal pin still matches many rows (`WHERE tenant = 'acme'`), and a
+`REPLACE ... VALUES` whose delete of the rows it replaces cascades (`ON DELETE CASCADE`) to
+their children (residual R5). How SQL is read and how a
 re-read call is decided is stated once, in the **shared definitions** (§8), signed once per
 bundle; each rule covering a tool of a re-read (P1, P2, P3a) has one short `SQL:` detail line
 naming the re-reads it reaches and binds the definitions' sha256 in its signed statement.
@@ -705,7 +710,8 @@ no table, or a table no policy reads, → bundle invalid. A policy set with no c
   `tools.yaml`: the action groups and their tools, the SQL reading of §6.1 (the destructive
   statement kinds, the write keywords, what is refused) and how a re-read call is decided (both
   actions, fail-closed). An engineer signs them once per policy set with `clausewall signoff
-  --definitions --as <engineer>` (`--show` prints them), stored in
+  --definitions --as <engineer>` (`--show` prints them; the destructive statement kinds are
+  one per line, `  - <kind>`, so a person can read them before signing), stored in
   `policies/definitions.signoff.json` (one `Signoff`: the text, `statement_sha256` = its sha256,
   the signature), over `{"type": "clausewall.definitions.v1", definitions_sha256, status,
   signed_by, signed_at}`, a type of its own so it never verifies as a clause sign-off. A rule
@@ -728,8 +734,14 @@ no table, or a table no policy reads, → bundle invalid. A policy set with no c
   code (`clausewall/auditcheck/ed25519.py`), independent of `clausewall.signing`. The manifest keeps the
   signature and pins the keys (`engineer_keys`, copied from `engineers.pub.yaml`, itself under
   `sources`). `compile` also refuses (exit 2) while the store holds a sign-off for a clause that is
-  no longer in the runbook, until `clausewall signoff --remove <id> --as <engineer>` retires it on
-  purpose; that command is not signed (residual R1, docs/REDTEAM.md).
+  no longer in the runbook, until `clausewall signoff --remove <id> --as <engineer> [--key PEM]`
+  retires it on purpose with a **signed removal** (council round 8): Ed25519 by the engineer's
+  pinned key over `{"type":"clausewall.signoff-removal.v1","clause_id","removed_by","removed_at",
+  "signoff_sha256"}` (`signoff_sha256` = `sha256_json` of the stored sign-off), recorded in
+  `policies/signoff-removals.json` as `{clause_id: {removed_by, removed_at, signoff_sha256,
+  signature}}`. The sign-off stays in `signoff.json`; a removal that is missing, does not verify,
+  names a non-engineer or another sign-off leaves the clause orphaned (exit 2). Deleting the
+  clause, its sign-off and its removal together is not detected (residual R1).
 - `clausewall bundle seal` rewrites `version`/`parameters`/`files` and keeps the other keys.
 - Gateway load: verify every file hash, verify `bundle_sha256 == CLAUSEWALL_BUNDLE_SHA256`, parse
   and validate (§7, sign-off), load the catalog from the bundle's `tools.yaml` and the claims
@@ -748,33 +760,58 @@ no table, or a table no policy reads, → bundle invalid. A policy set with no c
 
 - `slopify-runbook.md`: the clauses, one bullet each, `- **<id>** — <sentence>`. Ids `P1`, `P2`,
   `P3a`, `P3b`, `P4` are stable. New rules are appended as new bullets with new ids. One list is
-  read (`clausewall/compiler/clauses.py`): a parent ending in a bare prohibition and a colon
-  (`- **P9** — No agent may:`, "During a change freeze, agents must not:") with one level of
-  sub-bullets that each complete it; each sub-bullet becomes a clause of its own, `P9-1`, `P9-2`
-  …, whose sentence is the parent's words followed by the sub-bullet's (and is what the
-  read-back signs). A parent with a condition ("unless", "without", "only", "except", "if") is
-  not split, and any other sub-bullet, a deeper level or text after the list is an error.
-  Blank lines follow CommonMark: a paragraph after a blank line indented under the bullet (at
-  least as far as its text) is part of the same clause and is joined to its sentence, which must
-  then parse ("No agent may deploy to production.\n\n  Unless two engineers approved ..." is the
-  approval rule, never the bare prohibition); a paragraph after a blank line under a sub-list is
-  an error. What a reviewer sees rendered is what compiles; a structure the splitter cannot map
-  1:1 to a clause is an error with its line, never skipped or silently joined
-  (`clausewall/compiler/markdown_blocks.py` holds the CommonMark rules used). Prose and headings
-  outside the bullets, table rows included, are ignored unless they read as a rule (they have
-  "may", "must", "shall", "never", "cannot", "unless", "except", "exempt", "forbidden",
-  "prohibited", "banned", "not allowed", "only if", "requires approval" ...) or name a tier
-  (the core lexicon's `tiers`: "production", "prod", "staging", "development", "dev"), an
-  operation (delete, drop, recreate, restart, deploy, truncate, destroy, wipe, write, in any
-  form) or the id of a clause given above them: such a line is an error ("this line reads as a
-  rule ..." / "text outside a rule that names '<x>'"). `#word` without a space is text, not a
-  heading. Code fences (```` ``` ```` or `~~~`) close only with the same character at least as
-  long (indent at most 3); a bullet inside a fence is never a rule; a fence never closed or a
-  fence inside a clause is an error. HTML comments are skipped: a one-line comment on its own
-  line (`clausewall suggest` keeps the original sentence in one, right after the bullet), or a
-  multi-line comment between clauses. A rule bullet inside a comment, a comment never closed,
-  text after `-->` on its line, text right after a one-line comment that ends a clause, and any
-  HTML comment, HTML tag or strikethrough (`~~`) inside a clause are errors.
+  read (`clausewall/compiler/clauses.py`): a parent ending in a bare prohibition and a colon (`-
+  **P9** — No agent may:`, "During a change freeze, agents must not:") with one level of sub-bullets
+  that each complete it; each sub-bullet becomes a clause of its own, `P9-1`, `P9-2` …, whose
+  sentence is the parent's words followed by the sub-bullet's (and is what the read-back signs). A
+  parent with a condition ("unless", "without", "only", "except", "if") is not split, and any other
+  sub-bullet, a deeper level or text after the list is an error. Blank lines follow CommonMark: a
+  paragraph after a blank line indented under the bullet (at least as far as its text) is part of
+  the same clause and is joined to its sentence, which must then parse ("No agent may deploy to
+  production.\n\n  Unless two engineers approved ..." is the approval rule, never the bare
+  prohibition); a paragraph after a blank line under a sub-list is an error. What a reviewer sees
+  rendered is what compiles; a structure the splitter cannot map 1:1 to a clause is an error with
+  its line, never skipped or silently joined (`clausewall/compiler/markdown_blocks.py` holds the
+  CommonMark rules used). Every problem in the file is reported in one `ClauseError`, one
+  `file:line: message` line each, in line order (`ClauseError.problems` holds them). **Rules
+  section** (council round 8): a runbook may mark where its rules are, with a heading whose text is
+  `Rules` or `Clausewall rules` (ATX, any level, any case; it runs to the next heading of the same
+  or a higher level, setext included) or with the lines `<!-- clausewall:rules -->` … `<!--
+  clausewall:end -->` (without the end marker, to the end of the file; an end without a start, or a
+  start inside an open section, is an error). If it marks one, everything below applies inside the
+  section only; outside it a runbook is documentation (numbered procedures, headings such as
+  "Production deploys", notes naming a tier, code) and is ignored, except a line a reader would take
+  for a rule, which is an error ("a rule outside the rules section"): a bold id followed by a dash
+  or colon (`**X1** —`, `**X1**:`), anywhere, or a line with one of the rule words below that also
+  names an agent ("agent", "agents"), a tier, an operation or a clause id given above it. A runbook
+  that marks none is all rules section, read exactly as before (so `slopify-runbook.md` and
+  `examples/guide-policies/runbook.md` carry no marker and split to the same clauses, on the same
+  lines). Inside the rules section, prose and headings outside the bullets, table rows included, are
+  ignored unless they read as a rule (they have "may", "must", "shall", "never", "cannot", "unless",
+  "except", "exempt", "forbidden", "prohibited", "banned", "not allowed", "only if", "requires
+  approval" ...) or name a tier (the core lexicon's `tiers`: "production", "prod", "staging",
+  "development", "dev"), an operation (delete, drop, recreate, restart, deploy, truncate, destroy,
+  wipe, write, in any form) or the id of a clause given above them: such a line is an error ("this
+  line reads as a rule ..." / "text outside a rule that names '<x>'"). `#word` without a space is
+  text, not a heading. Lines end only at `\n`, `\r\n` or `\r` (CommonMark), and any other control
+  character (`\x0b`, `\x0c`, `\x1c`-`\x1e`, `\x85` ...), line or paragraph separator (U+2028,
+  U+2029) or invisible format character (zero-width space or joiner, bidi override, soft hyphen)
+  anywhere in the file is an error with its line; a leading byte-order mark is dropped. Tabs move to
+  stops of four columns; a list marker needs a space or a tab after it (`-` then a no-break space is
+  not a bullet, so `**P1** —` after it is an error). A thematic break (`***`, `---`, `___`, spaces
+  allowed between, indent at most 3) ends a clause, so the line after it is not part of the
+  sentence; a break or a setext underline indented into a clause is an error. Code fences (```` ```
+  ```` or `~~~`) close only with the same character at least as long (indent at most 3 from their
+  container; a backtick fence's info string may not hold a backtick, so ```` ```a`b ```` is text); a
+  fence inside a documentation list item ends with the item. Code indented four columns (after a
+  blank line, not under a bullet) is code. A bullet inside code is an example the reader sees as
+  code, never a rule; a fence never closed, or a fence or an indented code block inside a clause, is
+  an error. HTML comments are skipped: a one-line comment on its own line (`clausewall suggest`
+  keeps the original sentence in one, right after the bullet), or a multi-line comment between
+  clauses. A rule-shaped bold id inside any comment (one line or several: it is not rendered, so it
+  is a rule no reviewer sees), a comment never closed, text after `-->` on its line, text right
+  after a one-line comment that ends a clause, and any HTML comment, HTML tag or strikethrough
+  (`~~`) inside a clause are errors.
 - `vocabulary.yaml`: this policy set's `verbs`, `objects`, `actions` (target group or tool →
   phrases) and `calendars` (calendar file name → phrases). The shared grammar words are in
   `clausewall/compiler/lexicon.yaml`; a vocabulary holds only those four sections, so it
@@ -850,6 +887,15 @@ gateway proceeds.
   or replaced: …` (M the newest such anchor), and the first anchor whose line has another hash.
   The gateway refuses to start on such a log, or on an anchor file with a bad, edited, forged,
   non-canonical or partial line.
+- A **missing or empty log with no anchors** (both files missing or empty) is refused by
+  `python -m clausewall.gateway` (council round 8): deleting both needs no key, and would
+  otherwise restart it on a fresh genesis anchor. A first start is declared with `--init-audit`
+  or `CLAUSEWALL_AUDIT_INIT=1` (only `1`); the gateway then prints
+  `!!! AUDIT INIT: started a NEW audit history at …` on stderr. The flag never excuses a log or
+  anchor file that has content (the checks below apply); it is ignored on a restart with
+  history. `demo/run-the-night.sh` passes it (local mode) or sets it right after `down -v`
+  (containers; `compose.yaml` passes `${CLAUSEWALL_AUDIT_INIT:-0}`). Library use
+  (`open_gateway`, `AuditLog`) is unchanged: an empty log gets its genesis anchor.
 - A **non-empty log with no anchors** (anchor file missing or empty) is refused too: deleting
   the anchor file needs no key, and a cut log would otherwise restart. An operator accepts such
   a log (one written before anchors, or whose anchor file was really lost) explicitly, as it is:
@@ -861,16 +907,18 @@ gateway proceeds.
   file for that log by default when it exists (`PATH.anchors`, or `CLAUSEWALL_AUDIT_ANCHOR_PATH`
   when `PATH` is `CLAUSEWALL_AUDIT_PATH`) and print `anchors: FILE (…used by default…)` after the
   verdict; `--anchor FILE` checks another file (a copy kept off the host), `--no-anchor` skips
-  anchors (and says so); with none found they say `anchors: none at …` and, for a non-empty log,
-fail with `no anchor file for this non-empty log …` (exit 1; council round 7) unless
-`--no-anchor` is given or the log is adopted first. A log behind its anchors
+  anchors (and says so); with none found they fail with one line, `FAILED: no anchor file for
+this non-empty log …` (exit 1; council round 7) or, for an empty log, `FAILED: no anchor file
+for this empty log …` (council round 8: verify said `OK: 0 lines` while check failed), unless
+`--no-anchor` is given or a non-empty log is adopted first. A log behind its anchors
   fails (verify: problems, then `FAILED: PATH is behind its anchors (N problem[s])`, exit 1;
   check: `log` violations, nothing judged). A given `--anchor` file that is missing or empty is an
   error. Both read the anchor file before the log, so an anchor the running gateway writes
   meanwhile never covers lines not read.
 - Still not detected (residual R7, docs/REDTEAM.md): someone who can write **both** files can
   roll them back together to an earlier anchored state (drop the later anchor lines, keep the
-  matching prefix of the log), or delete both; with the receipt key they can also re-sign anchors
+  matching prefix of the log), no key needed; deleting both is refused at start unless a first
+  start is declared (above); with the receipt key they can also re-sign anchors
   for any cut. Lines after the newest anchor (at most the denials and results since the last
   allow, or 31 lines) can be dropped. Only a copy of the anchors kept where the gateway host
   cannot write catches those, passed to `--anchor`. The HMAC is symmetric: whoever holds the

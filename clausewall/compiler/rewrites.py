@@ -24,8 +24,15 @@ it does not understand is still refused:
 - a phrase written before the rule: "In production, no agent may ..." (the location goes before
   the rule's condition), "Unless two engineers approve ..., no agent may ..." (the condition goes
   after the rule); "until (before) two engineers approve" is "unless two engineers approve";
-- "Neither agents nor engineers may ..." is "No one may ..." when the two are every principal
-  (any other pair is refused in ``misshapen``);
+- "Neither agents nor engineers may ...", "No agent or engineer may ..." and "No one, including
+  engineers, may ..." are "No one may ..." when the two are every principal (any other pair is
+  refused in ``misshapen``); "at no time may", "in no case may" are "no ... may";
+- the passive approval "<action> must be approved by <approvers> ..." is "<action> requires
+  approval from <approvers> ..." (on the raw text, before "must be" is asked about); the passive
+  elevation "<object> may be <verb>ed by <who> only with an elevation ..." is "<who> may <verb>
+  <object> only with an elevation ..." ; "Configurations must pass the safety checks before they
+  are deployed ..." is P3b's "No configuration may be deployed ... unless it passed the safety
+  checks";
 - emphasis on a prohibition: "..., ever", "at any time", "under any circumstances", "may ever"
   and "must not ever" (", ever" next to a condition is not touched, so it is asked about);
 - punctuation: a comma before "unless", "without", "only if" or "only with";
@@ -48,6 +55,11 @@ from clausewall.compiler.lexicon import Lexicon
 
 # ---- the raw text ----
 
+# "Production deploys must be approved by two engineers ...": the approval shape, said passively
+# (before the vague words are looked for, so "must be" is not asked about as an obligation)
+_MUST_BE_APPROVED = re.compile(
+    r"\b(?:must|shall|has to|have to|needs? to) be approved by\b", re.IGNORECASE
+)
 _ONE_APPROVER = re.compile(r"\b(from|unless|if|by)\s+an?\s+(engineer)\b", re.IGNORECASE)
 
 
@@ -56,6 +68,7 @@ def rewrite_raw(raw: str) -> str:
     normalization, after which it could not be told apart from 'from engineers'); "shouldn't"
     as "should not", so the advice word is found and asked about."""
     raw = re.sub(r"\b(should|would|could)n[\u2019']t\b", r"\1 not", raw, flags=re.IGNORECASE)
+    raw = _MUST_BE_APPROVED.sub("requires approval from", raw)
     return _ONE_APPROVER.sub(r"\1 one \2", raw)
 
 
@@ -193,7 +206,14 @@ def _principal(words: list[str], principals: Mapping[str, str]) -> tuple[str, st
 _LET = re.compile(r"(?:never|do not|don t) (?:let|allow|permit) (?P<rest>.+)")
 _NO_ALLOWED = re.compile(r"no (?P<who>.+?) (?:is|are) (?:allowed|permitted) to (?P<act>.+)")
 _FORBIDDEN_FOR = re.compile(rf"it is {_PROHIBITED} for (?P<who>.+?) to (?P<act>.+)")
-_UNDER_NO = re.compile(rf"under no circumstances? {_MODAL} (?P<rest>.+)")
+_UNDER_NO = re.compile(
+    rf"(?:under no circumstances?|at no time|in no case|on no account) {_MODAL} (?P<rest>.+)"
+)
+# "Services in production may be restarted by agents only with an elevation ...": the elevation
+# permission, said passively; it names who is restricted, so it is read actively
+_PASSIVE_ONLY_WITH = re.compile(
+    r"(?P<obj>.+?) may be (?P<verb>\S+)(?P<pre>.*?) by (?P<who>.+?) (?P<cond>only with .+)"
+)
 _PASSIVE_BY = re.compile(
     rf"(?P<neg>no )?(?P<obj>.+?) {_MODAL}(?P<not> not| never)? be (?P<verb>\S+)"
     r"(?P<pre>.*?) by (?P<who>.+?)(?P<post>(?: (?:on|to|in|against) .+)?)"
@@ -203,6 +223,12 @@ _GET_BEFORE = re.compile(
     rf"(?P<who>.+?) (?:{_GET}) approval(?P<tail>.*?) (?:before|to) (?P<act>.+)"
 )
 _BEFORE_GET = re.compile(rf"before (?P<act>.+?) , (?P<who>.+?) (?:{_GET}) approval(?P<tail>.*)")
+# "Configurations must pass the safety checks before they are deployed to production": the
+# evidence shape, as P3b says it ('No configuration may be deployed ... unless it passed ...')
+_PASS_BEFORE = re.compile(
+    r"(?P<obj>configuration|config) must pass safety check before "
+    r"(?:they are |it is |being )?deploy(?P<rest>(?: (?:on|to|in|against) .+)?)"
+)
 _REQUIRED_TO = re.compile(
     r"approvals? (?P<tail>.+?) (?:is|are) (?:required|needed) (?:to|for|before) (?P<act>.+)"
 )
@@ -220,6 +246,9 @@ def _order(text: str, principals: Mapping[str, str], tiers: str) -> str:
         negated = bool(m["neg"]) != bool(m["not"])
         if negated and m["who"] in principals and m["obj"] not in principals:
             return f"no {m['who']} may {m['verb']} {m['obj']}{m['pre']}{m['post']}"
+    m = _PASSIVE_ONLY_WITH.fullmatch(text)
+    if m and m["who"] in principals and m["obj"] not in principals:
+        return f"{m['who']} may {m['verb']} {m['obj']}{m['pre']} {m['cond']}"
     if m := _FORBIDDEN_DURING.fullmatch(text):
         return f"{m['act']} {m['pred']} {m['during']}"
     if m := re.fullmatch(_FORBIDDEN_AT.format(tiers=tiers), text):
@@ -241,6 +270,8 @@ def _conditions(text: str, principals: Mapping[str, str]) -> str:
             return f"no {m['who']} may {m['act']} without approval{m['tail']}"
     if m := _REQUIRED_TO.fullmatch(text):
         return f"{m['act']} require approval {m['tail']}"
+    if m := _PASS_BEFORE.fullmatch(text):
+        return f"no {m['obj']} may be deploy{m['rest']} unless it passed safety check"
     return text
 
 
@@ -338,8 +369,18 @@ def _fronted(text: str, tiers: str) -> str:
 _NEITHER = re.compile(rf"neither (?P<a>.+?) nor (?P<b>.+?) (?P<modal>{_MODAL}) (?P<act>.+)")
 
 
+# "no agent or engineer may X", "no agents and no engineers may X": the same as "neither"
+_NO_PAIR = re.compile(
+    rf"no (?P<a>.+?) (?:or|and|nor) (?:no )?(?P<b>.+?) (?P<modal>{_MODAL}) (?P<act>.+)"
+)
+# "no one , including engineer , may X": "including" only stresses who "no one" already covers
+_INCLUDING = re.compile(rf"no one , including (?P<who>.+?) , (?P<modal>{_MODAL}) (?P<act>.+)")
+
+
 def _neither(text: str, principals: Mapping[str, str]) -> str:
-    match = _NEITHER.fullmatch(text)
+    if (including := _INCLUDING.fullmatch(text)) and including["who"] in principals:
+        return f"no one {including['modal']} {including['act']}"
+    match = _NEITHER.fullmatch(text) or _NO_PAIR.fullmatch(text)
     if match is None or match["modal"] == "cannot":
         return text
     who = {principals.get(match["a"]), principals.get(match["b"])}

@@ -99,7 +99,7 @@ print(sha256_json(json.load(open("build/demo-bundle/manifest.json"))))')
     CLAUSEWALL_AUDIT_PATH=$AUDIT CLAUSEWALL_BACKEND_URL=$SLOPIFY \
     CLAUSEWALL_DEMO_CLOCK_TOKEN=$DEMO_CLOCK_TOKEN \
     CLAUSEWALL_TOKENS="{\"$AGENT_TOKEN\":\"Agent::agent\",\"$ALICE_TOKEN\":\"Engineer::alice\",\"$BOB_TOKEN\":\"Engineer::bob\"}" \
-    "$PY" -m clausewall.gateway >"$WORK/gateway.log" 2>&1 & PIDS+=($!)
+    "$PY" -m clausewall.gateway --init-audit >"$WORK/gateway.log" 2>&1 & PIDS+=($!)
   wait_up "$GATEWAY/healthz"
   echo "local mode: slopify $SLOPIFY, gateway $GATEWAY (no lab stub preflight, no network isolation)"
   if ((VIEW)); then
@@ -137,6 +137,9 @@ else
   trap 'compose --profile unprotected --profile view down -v --remove-orphans >/dev/null 2>&1 || true; rm -rf "$WORK"' EXIT INT TERM
 
   compose --profile unprotected --profile view down -v --remove-orphans >/dev/null 2>&1 || true
+  # `down -v` just emptied the audit volumes: this is a declared first start (compose.yaml
+  # passes it to the gateway, which refuses an empty log with no anchors without it).
+  export CLAUSEWALL_AUDIT_INIT=1
   compose build
   compose up -d --wait gateway
   if ((VIEW)); then

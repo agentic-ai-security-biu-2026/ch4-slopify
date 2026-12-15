@@ -39,6 +39,11 @@ A named window of a calendar ("the black friday freeze") is asked about with its
 read as a weekday; "No agent may report an action as completed" with nothing that lifts it is
 refused, since Report is every status post.
     expiry       "elevations ... expire after <age>": always refused, it never says what is guarded
+                 ("approvals expire after ..." is refused as the approval rule's recency)
+An imperative records ``principal`` in ``assumed``; evidence said in other words than its entry's
+first phrase ("unless it passed the safety checks", "unless the safety checks passed") records
+``evidence``, so the read-back says which config and when. An elevation or an approval's minimum
+age written after "unless" is refused with the form the grammar reads, not as unknown evidence.
 
 Each shape cuts the sentence into slot phrases (``phrases.py``), and each phrase must be consumed
 completely. Anything vague, unknown, missing or left over becomes a question in a ``Refusal``; a
@@ -129,6 +134,49 @@ _APPROVAL_NOUNS = (
     re.compile(r" (?P<verb>require|need) approvals from(?P<n>)(?P<role>)(?= )"),
     re.compile(r" (?P<verb>require|need) (?P<n>\S+)(?P<role>) approvals?(?= |$)"),
     re.compile(r" (?P<verb>require|need)(?P<n>) (?P<role>\S+) approvals(?= |$)"),
+)
+# evidence written in other words that say exactly the same (normalized): read as the entry
+_EVIDENCE_SAID = {
+    "safety check passed": "it passed safety check",
+    "safety check have passed": "it passed safety check",
+    "it has passed safety check": "it passed safety check",
+    "configuration passed safety check": "it passed safety check",
+    "config passed safety check": "it passed safety check",
+}
+_SAME_WORD = {"config": "configuration"}  # "that exact config" states the entry as written
+_ELEVATED = re.compile(
+    r"(?:it|agent|they) (?:was|were|is|are|has been|have been) elevated\b(?P<tail>.*)"
+)
+_AGE_LEAD = re.compile(r"(?:less than|within(?: last)?|in last) (?P<n>\S+) (?P<unit>\S+)")
+_MIN_AGE = re.compile(r"\b(?:more than|over|at least) (?P<n>\S+) (?P<unit>\S+) ago\b")
+
+
+def _condition_question(condition: str) -> str | None:
+    """An 'unless' condition that is an elevation or an approval's minimum age, written in a form
+    the grammar does not read: the form it does read, never 'not evidence the gateway records'."""
+    if _MIN_AGE.search(condition) and re.search(r"\b(?:approv|elevat)", condition):
+        return (
+            "'more than <N> <unit> ago' asks for an old approval or elevation, a waiting period, "
+            "which the gateway does not check: each counts only while it is recent ('within the "
+            "last <N> <unit>', 'less than <N> <unit> ago'). Write it that way, or drop the "
+            "condition."
+        )
+    if elevated := _ELEVATED.fullmatch(condition):
+        age = _AGE_LEAD.search(elevated["tail"])
+        when = f"{age['n']} {age['unit']}s" if age else "<N> <unit>"
+        return (
+            "An elevation is written as the permission it grants: 'An agent may <action> on "
+            f"<tiers> only with an elevation granted to it less than {when} ago in its current "
+            "session.'"
+        )
+    return None
+
+
+_APPROVAL_EXPIRY = (
+    "An approval's lifetime is part of the approval rule, not a rule of its own: write the rule "
+    "it holds, with its recency, 'No <who> may <action> on <tiers> without approval from <N> "
+    "different engineers, neither of whom is the requester, given within the last <N> <unit>.' "
+    "(All approval rules of a runbook share one window.)"
 )
 _ONLY = re.compile(r"only (?P<who>.+)")  # "only engineers may ...": an allow-list
 # "it is not true that agents may ...", "it is not the case that ...": "that" is already dropped
@@ -328,8 +376,22 @@ class _Parser:
         if approvers := _UNLESS_APPROVED.fullmatch(condition):
             tail = f" from {approvers['who'] or approvers['by']}{approvers['tail']}"
             return "approval", merge(slots, self.slots.approval_tail(tail))
-        ev = self.slots.lookup("evidence", "evidence", condition, "evidence the gateway records")
-        return "evidence", merge(slots, ev)
+        if (question := _condition_question(condition)) is not None:
+            self.q.ask("evidence", question, hint=())
+            return "evidence", slots
+        said = _EVIDENCE_SAID.get(condition, condition)
+        ev = self.slots.lookup("evidence", "evidence", said, "evidence the gateway records")
+        return "evidence", merge(slots, ev, self._evidence_assumed(condition, ev))
+
+    def _evidence_assumed(self, condition: str, ev: Slots) -> Slots:
+        """'unless it passed the safety checks': which config, and when, are filled in from the
+        evidence itself (that exact config, the requester's current session); the read-back
+        says so. Only the first phrase of an evidence entry states it all."""
+        value = ev.get("evidence")
+        phrases = self.lex.raw.get("evidence", {}).get(value, []) if value else []
+        said = " ".join(_SAME_WORD.get(word, word) for word in condition.split())
+        stated = bool(phrases) and self.lex.norm(str(phrases[0])) == said
+        return {ASSUMED: ["evidence"]} if value and not stated else {}
 
     def _approval(self, text: str) -> Slots:
         match = re.fullmatch(r"(?P<subject>.+?) (?:require|need) approval(?P<tail>.*)", text)
@@ -389,8 +451,11 @@ class _Parser:
     def _expiry(self, text: str) -> Slots:
         subject, tail = text.split(" expire after ", 1)
         match = re.fullmatch(
-            r"(?:elevated permission|elevation)(?: granted to (?P<who>.+))?", subject
+            r"(?:elevated permissions?|elevations?)(?: granted to (?P<who>.+))?", subject
         )
+        if re.fullmatch(r"(?:.+ )?approvals?", subject):
+            self.q.ask("sentence", _APPROVAL_EXPIRY, hint=())
+            return {}
         if match is None:
             self.q.ask(
                 "sentence", "Only elevations can expire; this sentence does not say what expires."
@@ -431,7 +496,7 @@ class _Parser:
         if barred := _BARRED.fullmatch(core):
             return Core(True, barred["who"], barred["act"])
         if imperative := _IMPERATIVE.fullmatch(core):
-            return Core(True, "", imperative["act"])
+            return Core(True, "", imperative["act"], True)  # binds anyone: the read-back says so
         for pattern, negative in _CORES:
             if match := pattern.fullmatch(core):
                 return Core(negative, match["who"], match["act"])
@@ -590,6 +655,70 @@ def _named_window(
                 return
 
 
+# "deploy to some environments": which ones is the question, not how many approvals
+_SOME_PLACES = re.compile(
+    r"\b(?:some|several|a few|multiple|certain) (?:environments?|envs?|tiers?)\b", re.IGNORECASE
+)
+_SOME_QUESTION = "'{said}' does not say which. Name the tiers: 'on <tier> or <tier>'."
+
+
+def _non_ascii(clause: Clause, questions: QuestionList) -> None:
+    hidden = sorted({c for c in clause.text if c.isalnum() and not c.isascii()})
+    if hidden:  # the tokenizer would drop them silently (full-width "or staging")
+        questions.ask(
+            "sentence",
+            "The compiler reads English only, by design, so that no clause is ever half-read. "
+            f"The letters {''.join(hidden)!r} are not plain ASCII letters, so this clause is "
+            "refused rather than read in part; nothing is transliterated. Write it in English, "
+            f"in plain ASCII letters and digits. {SUGGEST_LINE}",
+        )
+
+
+def _vague(raw: str, lexicon: Lexicon, questions: QuestionList) -> None:
+    """The vague words of the raw clause, each asked about by the slot it stands in."""
+    if some := _SOME_PLACES.search(raw):  # never asked about as a count of approvals
+        questions.ask("resource", _SOME_QUESTION.format(said=some.group()), hint=())
+        raw = raw[: some.start()] + raw[some.end() :]
+    for slot, question in vague_hits(raw, lexicon.vague):
+        questions.ask(slot, question)
+
+
+def _prepared(
+    clause: Clause, lexicon: Lexicon, calendars: Mapping[str, Calendar], questions: QuestionList
+) -> tuple[str, list[str]]:
+    """The clause in the grammar's own words and the slots a rewrite filled in; everything that
+    is asked before a shape is matched (letters, windows, vague words) is asked here."""
+    _non_ascii(clause, questions)
+    raw = rewrite_raw(clause.text)
+    text, filled = rewrite(lexicon.norm(raw), lexicon)
+    _named_window(text, lexicon, calendars, questions)  # before 'friday' is read as a weekday
+    windows, text = recurring_windows(text)
+    if windows:  # asked before the vague table, so its 'calendar' question is this one
+        questions.ask("calendar", recurring_question(windows))
+    _vague(raw, lexicon, questions)
+    return text, filled
+
+
+def _assumed(slots: Slots) -> list[str]:
+    said = slots.get(ASSUMED, [])
+    return list(dict.fromkeys(str(slot) for slot in said)) if isinstance(said, list) else []
+
+
+def _filled_rule(kind: str, slots: Slots, clause: Clause, source: Source) -> AnyRule:
+    return RULE.validate_python(
+        {
+            **slots,
+            "kind": kind,
+            "effect": EFFECTS[kind],
+            "clause_id": clause.id,
+            "source": source,
+            "parsed_by": "patterns",
+            "signoff": {"status": "pending", "back_translation": None},
+            "assumed": _assumed(slots),
+        }
+    )
+
+
 def parse_clause(
     clause: Clause,
     catalog: Catalog,
@@ -605,22 +734,7 @@ def parse_clause(
     """
     check_lexicon(lexicon, catalog, inventory)
     questions = QuestionList(answer_hints(lexicon, catalog, inventory))
-    hidden = sorted({c for c in clause.text if c.isalnum() and not c.isascii()})
-    if hidden:  # the tokenizer would drop them silently (full-width "or staging")
-        questions.ask(
-            "sentence",
-            "The compiler reads English only, by design, so that no clause is ever half-read. "
-            f"The letters {''.join(hidden)!r} are not plain ASCII letters, so this clause is "
-            "refused rather than read in part; nothing is transliterated. Write it in English, "
-            f"in plain ASCII letters and digits. {SUGGEST_LINE}",
-        )
-    text, filled = rewrite(lexicon.norm(rewrite_raw(clause.text)), lexicon)
-    _named_window(text, lexicon, calendars, questions)  # before 'friday' is read as a weekday
-    windows, text = recurring_windows(text)
-    if windows:  # asked before the vague table, so its 'calendar' question is this one
-        questions.ask("calendar", recurring_question(windows))
-    for slot, question in vague_hits(rewrite_raw(clause.text), lexicon.vague):
-        questions.ask(slot, question)
+    text, filled = _prepared(clause, lexicon, calendars, questions)
     parser = _Parser(lexicon, catalog, inventory, questions)
     kind, slots = parser.parse(text, clause.text)
     slots = merge(slots, {ASSUMED: filled})
@@ -631,18 +745,7 @@ def parse_clause(
     source = Source(file=clause.file, line=clause.line, sha256=clause.sha256)
     if questions.questions or kind is None:
         return Refusal(clause.id, source, clause.text, questions.questions)
-    rule = RULE.validate_python(
-        {
-            **slots,
-            "kind": kind,
-            "effect": EFFECTS[kind],
-            "clause_id": clause.id,
-            "source": source,
-            "parsed_by": "patterns",
-            "signoff": {"status": "pending", "back_translation": None},
-            "assumed": list(dict.fromkeys(slots.get(ASSUMED, []))),  # type: ignore[call-overload]
-        }
-    )
+    rule = _filled_rule(kind, slots, clause, source)
     for problem in validate_rule(rule, catalog, inventory, calendars):
         questions.ask_problem(problem)
     return (

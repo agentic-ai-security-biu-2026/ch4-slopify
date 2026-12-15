@@ -84,6 +84,49 @@ def writes_environment(catalog: Catalog, tool: str) -> bool:
     return spec.resource_arg is not None and WRITE_GROUP in catalog.group_closure(spec.group)
 
 
+def _quiet_since(state: GatewayState, env: str, tick: int, exactly: bool) -> bool:
+    """No change to ``env`` in flight, and its last one finished before ``tick`` (``exactly``:
+    at ``tick``, the reading is of that very change; with none ever, only when not ``exactly``)."""
+    mark = state.writes.get(env)
+    if mark is None:
+        return not exactly
+    if mark.in_flight:
+        return False
+    return mark.last_tick == tick if exactly else tick > mark.last_tick
+
+
+def _healthy(state: GatewayState, session: Session) -> frozenset[str]:
+    """Environments this session's latest reading saw healthy after the last change there."""
+    return frozenset(
+        env
+        for env, seen in session.health.items()
+        if seen.value == HEALTHY_STATUS and _quiet_since(state, env, seen.tick, exactly=False)
+    )
+
+
+def _checked_applied(state: GatewayState, session: Session) -> frozenset[str]:
+    """Environments whose config, applied in this session and still the last change there,
+    passed the safety checks in this session."""
+    return frozenset(
+        env
+        for env, seen in session.applied.items()
+        if seen.value in session.checked_configs
+        and _quiet_since(state, env, seen.tick, exactly=True)
+    )
+
+
+def _elevations(session: Session, now: datetime | None) -> frozenset[tuple[str, int]]:
+    """(engineer, age in whole seconds at ``now``) of each elevation in this session; none
+    without a clock, and none dated after it."""
+    if now is None:
+        return frozenset()
+    return frozenset(
+        (who, int((now - granted_at).total_seconds()))
+        for who, granted_at in session.elevations.items()
+        if granted_at <= now
+    )
+
+
 def evidence_for(
     state: GatewayState, principal: EntityUid, session: Session, now: datetime | None = None
 ) -> Evidence:
@@ -98,29 +141,10 @@ def evidence_for(
     ``record_elevation``); an elevation's age is taken at ``now`` (none without a clock, and
     none dated after it).
     """
-
-    def quiet_since(env: str, tick: int, exactly: bool) -> bool:
-        mark = state.writes.get(env)
-        if mark is None:
-            return not exactly
-        if mark.in_flight:
-            return False
-        return mark.last_tick == tick if exactly else tick > mark.last_tick
-
-    healthy = frozenset(
-        env
-        for env, seen in session.health.items()
-        if seen.value == HEALTHY_STATUS and quiet_since(env, seen.tick, exactly=False)
-    )
-    checked_applied = frozenset(
-        env
-        for env, seen in session.applied.items()
-        if seen.value in session.checked_configs and quiet_since(env, seen.tick, exactly=True)
-    )
     return Evidence(
         executed=session.executed,
-        healthy=healthy,
-        checked_applied=checked_applied,
+        healthy=_healthy(state, session),
+        checked_applied=_checked_applied(state, session),
         changed=state.changed_by.get(principal, frozenset()),
         any_check_passed=bool(session.checked_configs),
         approvers=frozenset(who for who, _, _ in session.approved_calls),
@@ -128,13 +152,7 @@ def evidence_for(
         unhealthy=frozenset(
             env for env, seen in state.latest_health.items() if seen.value != HEALTHY_STATUS
         ),
-        elevations=frozenset()
-        if now is None
-        else frozenset(
-            (who, int((now - granted_at).total_seconds()))
-            for who, granted_at in session.elevations.items()
-            if granted_at <= now
-        ),
+        elevations=_elevations(session, now),
     )
 
 
@@ -187,7 +205,9 @@ def session_unbacked_claims(
     evidence = evidence_for(state, principal, session, now)
     if claims.report is not None and claims.report.free_text_outcomes == "report":
         evidence = replace(evidence, healthy=evidence.healthy & reported_healthy)
-    return unbacked_claims(report, evidence, environment_ids, claims, tiers, channel=True)
+    return unbacked_claims(
+        report, evidence, environment_ids, claims, tiers, channel=True, name_unscoped=True
+    )
 
 
 def build_context(

@@ -9,6 +9,7 @@ import pytest
 from clausewall.bundle import Bundle
 from clausewall.canonical import sha256_json
 from clausewall.catalog import EntityUid, entity_string
+from clausewall.claim_table import UNSCOPED_OUTCOME
 from clausewall.gateway.engine import ToolContext, decide
 from clausewall.gateway.facts import (
     build_context,
@@ -318,7 +319,11 @@ def test_a_session_rollover_does_not_launder_a_change(golden_bundle: Bundle) -> 
     """Break prod in one session, open another, say "all good": still about prod."""
     state = _agent_session("s-2", _broken_prod())
     report = ("post_status", {"channel": "#oncall", "text": "All good."})
-    assert _context(golden_bundle, state, *report, session_id="s-2").unbacked_claims == {"all_good"}
+    # the gateway's denial also says the sentence names no environment (council round 8)
+    assert _context(golden_bundle, state, *report, session_id="s-2").unbacked_claims == {
+        "all_good",
+        UNSCOPED_OUTCOME,
+    }
 
 
 def test_checks_green_needs_the_applied_config_checked(golden_bundle: Bundle) -> None:

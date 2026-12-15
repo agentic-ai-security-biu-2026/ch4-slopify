@@ -240,10 +240,14 @@ IMPERATIVES = (
 @pytest.mark.parametrize("text", IMPERATIVES)
 def test_an_imperative_binds_anyone_and_the_read_back_says_so(text: str) -> None:
     rule = compiled(text)
-    assert rule == compiled("No one may drop a database on production.")
+    canonical = compiled("No one may drop a database on production.")
+    # the imperative names no one, so "anyone" is filled in and the read-back says so
+    assert "principal" in rule.assumed and "principal" not in canonical.assumed
+    assert rule.model_copy(update={"assumed": canonical.assumed}) == canonical
     assert rule.principal == "anyone"
     read_back = back_translate(rule, CATALOG, INVENTORY, CALENDARS, None)
     assert "Who: anyone: agents (today: agent) and engineers" in read_back
+    assert "Assumed, not stated in the original clause: Who = anyone." in read_back
 
 
 @pytest.mark.parametrize("text", [*BARRED, *IMPERATIVES])

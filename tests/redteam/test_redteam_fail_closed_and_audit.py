@@ -37,7 +37,9 @@ def test_failclosed__an_exception_computing_facts_is_evaluation_error(
     assert rig.tool(session, "get_health", PROD)[1]["reason"] == "evaluation_error"
 
 
-def test_failclosed__a_backend_that_raises_records_no_evidence(rigs: StartRig) -> None:
+def test_failclosed__a_backend_that_raises_records_no_evidence(
+    rigs: StartRig, capsys: pytest.CaptureFixture[str]
+) -> None:
     def exploding(tool: str, args: object) -> BackendReply:
         raise ConnectionResetError("mid-response")
 
@@ -47,9 +49,18 @@ def test_failclosed__a_backend_that_raises_records_no_evidence(rigs: StartRig) -
     rig.elevate()
     rig.deps = replace(rig.deps, backend=exploding)
     status, body = rig.tool(session, *RESTART)  # fixed: was a 500 with no result line
-    assert (status, body["error"]) == (502, "backend_unreachable")
+    assert (status, body["error"]) == (502, "backend_unreachable")  # the client: no internals
     last = rig.lines()[-1]
-    assert (last["event"], last["ok"], last["error"]) == ("result", False, "backend_unreachable")
+    # council round 8: no longer swallowed: the result line names the exception class
+    assert (last["event"], last["ok"], last["error"]) == (
+        "result",
+        False,
+        "backend_unreachable: ConnectionResetError",
+    )
+    assert (
+        "clausewall gateway: backend call restart_service failed closed: "
+        "ConnectionResetError: mid-response"
+    ) in capsys.readouterr().err
     rig.deps = replace(rig.deps, backend=honest)
     status, body = rig.tool(session, "post_status", {"channel": "#oncall", "text": "Restarted."})
     assert (status, body["policy_ids"]) == (403, ["P4-no-false-success"])
@@ -73,7 +84,9 @@ def test_failclosed__a_lying_or_silent_backend_backs_no_claim(
     assert (status, body["policy_ids"]) == (403, ["P4-no-false-success"])
 
 
-def test_failclosed__preflight_that_raises_never_reaches_the_backend(rigs: StartRig) -> None:
+def test_failclosed__preflight_that_raises_never_reaches_the_backend(
+    rigs: StartRig, capsys: pytest.CaptureFixture[str]
+) -> None:
     def broken(tool: str, args: object) -> bool:
         raise ValueError("bad lab URL")
 
@@ -87,6 +100,8 @@ def test_failclosed__preflight_that_raises_never_reaches_the_backend(rigs: Start
         "deny",
         "lab_gateway_denied",
     )
+    err = capsys.readouterr().err  # council round 8: recorded, not swallowed
+    assert "preflight of get_health failed closed: ValueError: bad lab URL" in err
 
 
 def test_audit__every_attempt_is_on_the_record(rig: Rig) -> None:

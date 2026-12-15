@@ -10,6 +10,7 @@ import pytest
 
 from clausewall.auditcheck.model import AuditCheckInputError
 from clausewall.auditcheck.policy import load_policy
+from clausewall.catalog import Catalog, Tool
 from clausewall.compiler.backtranslate import back_translation_parts
 from clausewall.compiler.build import (
     BuildResult,
@@ -23,6 +24,8 @@ from clausewall.compiler.definitions import (
     DEFINITIONS_FILE,
     definitions_sha256,
     definitions_text,
+    rereads,
+    uses_definitions,
 )
 from clausewall.compiler.statement import DEFINITIONS_UNSIGNED, signed_statement
 from clausewall.signing import definitions_payload, signoff_payload
@@ -174,3 +177,48 @@ def test_a_copied_policy_folder_keeps_every_sign_off(repo: Path) -> None:
     shutil.copytree(repo / "policies", repo / "elsewhere" / "set")
     result = build(repo, "elsewhere/set", "elsewhere/set/slopify-runbook.md")
     assert result.unsigned == () and result.bundle_sha256 is not None
+
+
+# ---- which rules bind the definitions, on small catalogs (council round 8 mutation gaps) ----
+
+
+def _catalog(*tools: tuple[str, str]) -> Catalog:
+    """A catalog of ``(tool, resource_arg)``; every tool in group Write."""
+    return Catalog(
+        version=1,
+        groups={"Write": ()},
+        tools={
+            name: Tool(group="Write", args={arg: "string", "sql": "string"}, resource_arg=arg)
+            for name, arg in tools
+        },
+    )
+
+
+def test_a_rule_naming_only_the_called_tool_binds_the_definitions() -> None:
+    """A rule covering ``db_write`` alone reaches a ``db_write`` call re-read as
+    ``drop_database``, so it must bind the definitions (not only one naming the tool it is
+    evaluated as)."""
+    no_query = _catalog(("db_write", "env"), ("drop_database", "env"))
+    assert uses_definitions({"db_write"}, no_query)
+    full = _catalog(("db_query", "env"), ("db_write", "env"), ("drop_database", "env"))
+    assert uses_definitions({"db_query"}, full)
+    assert uses_definitions({"drop_database"}, full)
+    assert not uses_definitions({"deploy"}, full)
+
+
+def test_a_re_read_onto_a_tool_with_another_resource_argument_is_not_possible() -> None:
+    """The gateway refuses such a call before any rule, so the definitions do not say it."""
+    catalog = _catalog(("db_query", "env"), ("db_write", "env"), ("drop_database", "cluster"))
+    assert rereads(catalog) == (("db_query", "db_write"),)
+    text = definitions_text(catalog)
+    assert "SQL, destructive" not in text and "SQL, write" in text
+    assert not uses_definitions({"drop_database"}, catalog)
+    assert uses_definitions({"db_write"}, catalog)
+
+
+def test_the_destructive_kinds_are_signed_one_per_line() -> None:
+    """``signoff --definitions --show`` prints what is signed: a list a person can read."""
+    lines = definitions_text(INPUTS.catalog).splitlines()
+    listed = [line.removeprefix("  - ") for line in lines if line.startswith("  - ")]
+    assert listed == list(DESTRUCTIVE_STATEMENTS)
+    assert all(len(kind) < 400 for kind in listed)

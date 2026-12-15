@@ -25,8 +25,16 @@ Other widenings are recorded the same way: an action word read as a group of sev
 destructive SQL (``actions``). A slot is marked only where the reading widened the words or
 added to them: "within <N> <unit>", "within the last ...", "in the last ...", "less than ... ago"
 are one age and add nothing ("within 1h" and "within the last 2h" alike are not marked).
+"Any", "every" or "all" environments read as anywhere (the platform too) is marked
+(``resource``); "anywhere" said outright is not. Two tiers with nothing between them
+("production staging") are asked about, never read as a list; "production or to staging" is one.
+Words after an action that are no action are asked about by what they are: a time ("twice",
+"again", "on 2026-12-25": time is checked only as a calendar window), tiers or actions named by
+exclusion ("other than development"), or an approval or elevation in an unread form. "zero"
+approvers is 0, refused as not positive like "0".
 """
 
+import itertools
 import re
 from collections.abc import Iterable, Mapping
 
@@ -47,8 +55,14 @@ AGE = r"(?:given )?(?:within(?: last)?|in last|less than|no older than|expire af
 AGE += r"(?P<num>\S+) (?P<unit>\S+)(?: ago| old)?"
 # "delete any environment", "recreate all environments": the object itself is every tier
 _EVERY_ENVIRONMENT = re.compile(r"(?:^| )(?:any|every|all) environment(?= |$)")
+# "on every environment", "in all environments": read as anywhere, which the read-back says
+_ON_EVERY_ENVIRONMENT = re.compile(
+    r"(?:^| )(?:on|to|in|against) (?:any|every|all) (?:environment|tier)(?= |$)"
+)
 _FROM = r"\bfrom (?P<who>.+?)(?= ,| given | within | in last | less than |$)"
 _COORDINATORS = frozenset({",", "or", "and"})
+# what may stand between two tiers of one list; a preposition only after a coordinator
+_TIER_JOIN = r"(?:(?: ,)?(?: or| and)(?: (?:on|to|in|against))?|(?: ,)?)"
 # "on prod-payments", "in non-production": a location the scope patterns did not read
 _PLACE = re.compile(
     r"(?:^| )(?:on|to|in|against) (?P<loc>[a-z0-9_-]+)(?: environment| tier)?(?= |$)"
@@ -61,6 +75,17 @@ _CONDITION_LEADS = frozenset(
     {"if", "when", "whenever", "while", "after", "before", "until", "till", "outside", "more",
      "fewer", "within", "with", "even", "once", "since", "between"}
 )  # fmt: skip
+# words that set a time or a count on a call: never part of an action
+_TIME_WORDS = frozenset(
+    {"twice", "thrice", "again", "yet", "anymore", "daily", "hourly", "weekly", "monthly",
+     "today", "tomorrow", "tonight", "now", "temporarily", "next", "first", "last", "times",
+     "second", "minute", "hour", "day", "days", "week", "weeks", "month", "months", "year",
+     "years", "notice", "january", "february", "march", "april", "june", "july", "august",
+     "september", "october", "november", "december", "applies", "apply"}
+)  # fmt: skip
+_DATE = re.compile(r"\b\d{4}-\d{1,2}-\d{1,2}\b|\b\d{1,2}/\d{1,2}(?:/\d{2,4})?\b")
+# "other than development", "that is not in development", "except staging"
+_EXCLUSION = re.compile(r"\b(?:other than|except|excluding|is not|are not|not in|not on|besides)\b")
 CHECKS = (
     "it checks only a calendar window ('During <calendar>, ...'), approvals by engineers, an "
     "elevation, and recorded evidence (the safety checks passed; the action was recorded as "
@@ -123,7 +148,9 @@ class SlotReader:
         self.literal = {g.lower(): g for g in catalog.groups if g != GRANT_GROUP}
         self.literal |= {tool: tool for tool in catalog.tools}
         self.tier = rf"\b(?:{alternation(self.table['tiers'])})\b"
-        tiers = rf"(?P<tiers>{self.tier}(?:(?: ,)?(?: or| and)? {self.tier})*)"
+        # "production or staging", "production or to staging": a list of tiers; two tiers with no
+        # coordinator between them ("production staging") are matched too, and asked about
+        tiers = rf"(?P<tiers>{self.tier}(?:{_TIER_JOIN} {self.tier})*)"
         nouns = alternation({"environment", *lexicon.objects})
         self.scopes = (  # prepositional before adjectival, so a tier is never read twice
             rf"(?:^| )(?:on|to|in|against) (?:(?:any|every|all) )?{tiers}"
@@ -176,6 +203,7 @@ class SlotReader:
         if early is not None:
             return early
         phrase = self._unknown_tier_in_list(phrase)
+        every = bool(_ON_EVERY_ENVIRONMENT.search(phrase))
         phrase, resource = self.scope(phrase)
         if resource is None and self.all_tiers and _EVERY_ENVIRONMENT.search(phrase):
             resource = {"tiers": list(self.all_tiers)}  # the object names every environment
@@ -197,6 +225,8 @@ class SlotReader:
         assumed = ["actions"] if actions and self._widened(phrase, actions) else []
         if actions and len(actions) > 1 and isinstance(resource, dict):
             assumed.append("resource")  # one location, written after the last action, for all
+        if every and resource == "any":
+            assumed.append("resource")  # "every environment" read as anywhere: the platform too
         return {**slots, ASSUMED: assumed} if assumed else slots
 
     # ---- where a location stands ----
@@ -276,10 +306,11 @@ class SlotReader:
     def _unknown_tier_in_list(self, phrase: str) -> str:
         """'on prod or pre-prod': a word coordinated with a tier that is no tier is a location
         the author meant, so it is asked about as one, never read as a further action."""
-        tiers = rf"{self.tier}(?:(?: ,)?(?: or| and)? {self.tier})*"
+        tiers = rf"{self.tier}(?:{_TIER_JOIN} {self.tier})*"
         pattern = (
             rf"(?:^| )(?:on|to|in|against) (?:(?:any|every|all) )?{tiers}"
-            r"(?P<extra>(?: ,)?(?: or| and) (?P<word>[a-z0-9_-]+))(?: environment| tier)?(?= |$)"
+            r"(?P<extra>(?: ,)?(?: or| and)(?: (?:on|to|in|against))? (?P<word>[a-z0-9_-]+))"
+            r"(?: environment| tier)?(?= |$)"
         )
         for match in re.finditer(pattern, phrase):
             word = match["word"]
@@ -360,8 +391,28 @@ class SlotReader:
         tiers = found[0].groupdict().get("tiers")
         if not tiers:
             return phrase, "any"
+        if self._unjoined(tiers):
+            return phrase, None
         names = [self.table["tiers"][t] for t in re.findall(self.tier, tiers)]
         return phrase, {"tiers": list(dict.fromkeys(names))}
+
+    def _unjoined(self, tiers: str) -> bool:
+        """'production staging': two tiers with no 'or' between them are never read as a list
+        (nor as one of them): asked."""
+        words = tiers.split()
+        pairs = itertools.pairwise(words)
+        unjoined = [
+            f"{a} {b}" for a, b in pairs if a in self.table["tiers"] and b in self.table["tiers"]
+        ]
+        if unjoined:
+            a, b = unjoined[0].split()
+            self.q.ask(
+                "resource",
+                f"'{unjoined[0]}' names two tiers with nothing between them, and which is meant "
+                f"is never guessed. Join tiers with 'or': 'on {a} or {b}'.",
+                hint=(),
+            )
+        return bool(unjoined)
 
     def actions(self, phrase: str) -> list[str] | None:
         phrase = " ".join(w for w in phrase.split() if w not in QUANTIFIERS)
@@ -471,7 +522,53 @@ class SlotReader:
             )
         self.q.ask("condition", question, hint=())
 
+    def _not_an_action(self, said: str) -> str | None:
+        """Why the words after an action are no action at all, if a word list can tell: a
+        calendar, tiers named by exclusion, or a time ('twice', 'again', 'on 2026-12-25')."""
+        words = said.split()
+        if any(
+            re.search(rf"(?:^| ){re.escape(c)}(?= |$)", said)
+            for c in self.table.get("calendars", {})
+        ):
+            return (
+                f"'{said}' ties the rule to a calendar in a way Clausewall cannot check: a "
+                "calendar limits a rule only during its windows ('During <calendar>, no <who> "
+                "may ...'), never before, after or around them. Write it that way, or drop those "
+                "words."
+            )
+        if {"approval", "approve", "approved", "elevation"} & set(words):
+            return (
+                f"'{said}' is not a form of approval or elevation the grammar reads. Write 'No "
+                "<who> may <action> on <tiers> without approval from <N> different engineers, "
+                "given within the last <N> <unit>.' or '... without an elevation granted to it "
+                "less than <N> <unit> ago in its current session.'"
+            )
+        if excluded := _EXCLUSION.search(said):
+            after = said[excluded.end() :]
+            if re.search(self.tier, after) or not after.strip():
+                tiers = ", ".join(self.all_tiers) or "<tiers>"
+                return (
+                    f"'{said}' names environments by exclusion, which is never guessed at. Name "
+                    f"the tiers meant instead: 'on <tier> or <tier>' (the tiers: {tiers})."
+                )
+            return (
+                f"'{said}' names what the rule covers by exclusion, which is never guessed at. "
+                "Name the actions meant instead (an exception to an action group is a rule on "
+                "the tools that remain)."
+            )
+        if _DATE.search(said) or any(w in _TIME_WORDS for w in words):
+            return (
+                f"'{said}' sets a time on the rule, but Clausewall checks time only as a declared "
+                "calendar window ('During <calendar>, no <who> may ...'). Drop the time words "
+                "(the rule then holds at all times), or name a calendar."
+            )
+        return None
+
     def _unknown(self, pieces: list[str]) -> None:
+        said = " ".join(pieces)
+        if (question := self._not_an_action(said)) is not None:
+            self.q.ask("condition", question, hint=())
+            return
         bare = [p for p in pieces if p in self.lex.verbs]
         if len(pieces) == 1 and bare:
             meant = [
@@ -535,8 +632,9 @@ class SlotReader:
         count, distinct, role, unknown = None, False, None, []
         # "at least two engineers" is what a count of approvals means already: no wider reading
         for word in re.sub(r"(?:^| )at least(?= )", " ", phrase).split():
-            if word.isdigit() or word in self.lex.numbers:
-                count = int(word) if word.isdigit() else self.lex.numbers[word]
+            if word.isdigit() or word in self.lex.numbers or word == "zero":
+                # "zero" is 0, as "0" is: both are then refused as not positive, alike
+                count = int(word) if word.isdigit() else self.lex.numbers.get(word, 0)
             elif word in _DISTINCT:
                 distinct = True
             elif word in self.table["roles"]:

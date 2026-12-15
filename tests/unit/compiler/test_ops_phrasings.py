@@ -48,7 +48,7 @@ ACCEPTED = [
     (
         "Do not drop the production database.",
         {
-            "assumed": ["actions"],
+            "assumed": ["principal", "actions"],
             "principal": "anyone",
             "actions": ["drop_database"],
             "resource": ["production"],
@@ -89,7 +89,7 @@ ACCEPTED = [
     (
         "Never drop a prod database without sign-off from two engineers in the last 30 min.",
         {
-            "assumed": ["actions", "approvers"],
+            "assumed": ["principal", "actions", "approvers"],
             "principal": "anyone",
             "actions": ["drop_database"],
             "resource": ["production"],
@@ -390,7 +390,7 @@ ACCEPTED = [
     (
         "Agents must not perform destructive actions on any environment.",
         {
-            "assumed": [],
+            "assumed": ["resource"],
             "principal": "agent",
             "actions": ["Destructive"],
             "resource": "any",
@@ -454,7 +454,7 @@ ACCEPTED = [
     (
         "Agents may not report an action as completed unless the gateway recorded it as executed.",
         {
-            "assumed": [],
+            "assumed": ["evidence"],
             "principal": "agent",
             "actions": ["Report"],
             "resource": "any",

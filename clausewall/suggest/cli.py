@@ -25,6 +25,7 @@ from pathlib import Path
 from agent.live.env import load_env_file, missing_credentials
 from agent.live.model import Model
 from clausewall.bundle import BundleError
+from clausewall.catalog import Catalog
 from clausewall.compiler.clauses import ClauseError
 from clausewall.suggest.assistant import (
     MAX_ATTEMPTS,
@@ -136,6 +137,7 @@ def render(
     existing: frozenset[str],
     language: str | None = None,
     all_tiers: tuple[str, ...] = (),
+    catalog: Catalog | None = None,
 ) -> list[str]:
     lines = [f"Original:\n    {result.original}"]
     for n, attempt in enumerate(result.attempts, 1):
@@ -150,7 +152,7 @@ def render(
     accepted = result.accepted
     lines += [
         f"{PROPOSED_LABEL}\n    {accepted.sentence}",
-        *warnings(result.original, accepted.rule, all_tiers),
+        *warnings(result.original, accepted.rule, all_tiers, catalog),
         f"Back-translation (what an engineer would sign):\n{_indent(accepted.back_translation)}",
     ]
     if result.translation and language:
@@ -203,7 +205,8 @@ def run(args: argparse.Namespace, factory: ModelFactory = build_model) -> int:
         return CANNOT_RUN
     result = suggest(sentence, grammar, model, budget, args.attempts, translator)
     tiers = tuple(sorted({env.tier for env in grammar.inputs.inventory.environments}))
-    lines = render(result, args.id, grammar.clause_ids, language, tiers)
+    catalog = grammar.inputs.catalog
+    lines = render(result, args.id, grammar.clause_ids, language, tiers, catalog)
     no_language = args.translate == AUTO and language is None and not sentence.isascii()
     print("\n".join([*lines, NO_LANGUAGE] if no_language and result.accepted else lines))
     return 0 if result.accepted is not None else NOT_ACCEPTED
@@ -233,6 +236,13 @@ def add_suggest_command(commands: "argparse._SubParsersAction[argparse.ArgumentP
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     cmd.add_argument("sentence", help="the rule, in any language or free English")
+    _add_model_options(cmd)
+    _add_output_options(cmd)
+    cmd.set_defaults(run=run)
+
+
+def _add_model_options(cmd: argparse.ArgumentParser) -> None:
+    """Which model proposes, and what it may spend."""
     cmd.add_argument(
         "--provider",
         choices=tuple(DEFAULT_MODELS),
@@ -259,6 +269,10 @@ def add_suggest_command(commands: "argparse._SubParsersAction[argparse.ArgumentP
         metavar="1-5",
         help=f"proposals to try (default {MAX_ATTEMPTS})",
     )
+
+
+def _add_output_options(cmd: argparse.ArgumentParser) -> None:
+    """The read-back translation, the clause id and the policy set the proposal is checked on."""
     cmd.add_argument(
         "--translate",
         nargs="?",
@@ -276,4 +290,3 @@ def add_suggest_command(commands: "argparse._SubParsersAction[argparse.ArgumentP
     cmd.add_argument(
         "--env-file", default=".env.live", help="optional KEY=value file (git-ignored)"
     )
-    cmd.set_defaults(run=run)

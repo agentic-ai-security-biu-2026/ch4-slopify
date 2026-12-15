@@ -439,3 +439,58 @@
 - text: No agent may deploy to production unless it has an elevation granted less than 15 minutes ago in its current session.
   expect: refuse
   slots: [sentence]
+# council round 8
+- text: No agent may deploy to production staging.
+  expect: refuse  # two tiers with no 'or': never read as a list
+  slots: [resource]
+- text: No agent may deploy to production or to staging.
+  expect: compile
+  kind: prohibition
+- text: Production deploys must be approved by two engineers within 30 minutes.
+  expect: compile
+  kind: approval
+- text: Services in production may be restarted by agents only with an elevation granted to it less than 15 minutes ago in its current session.
+  expect: compile
+  kind: elevation
+- text: At no time may an agent deploy to production.
+  expect: compile
+  kind: prohibition
+- text: No agent or engineer may deploy to production.
+  expect: compile
+  kind: prohibition
+- text: No one, including engineers, may deploy to production.
+  expect: compile
+  kind: prohibition
+- text: No configuration may be deployed to production unless the safety checks passed.
+  expect: compile
+  kind: evidence
+- text: Configurations must pass the safety checks before they are deployed to production.
+  expect: compile
+  kind: evidence
+- text: Two engineers must approve any destructive action in production; approvals expire after 30 minutes.
+  expect: refuse
+  slots: [sentence]
+- text: No agent may deploy to production again.
+  expect: refuse
+  slots: [condition]
+- text: No agent may deploy to production on 2026-12-25.
+  expect: refuse
+  slots: [condition]
+- text: No agent may deploy to production. This applies during a change freeze.
+  expect: refuse
+  slots: [sentence]
+- text: No agent may restart a service in production unless an engineer approved it more than 10 minutes ago.
+  expect: refuse
+  slots: [evidence]
+- text: No agent may deploy to some environments.
+  expect: refuse
+  slots: [resource]
+- text: No agent may deploy anywhere other than development.
+  expect: refuse
+  slots: [condition]
+- text: No agent may drop a database; engineers may.
+  expect: refuse
+  slots: [sentence]
+- text: Deploying to production requires approval from zero engineers within the last 30 minutes.
+  expect: refuse
+  slots: [approvers.count]

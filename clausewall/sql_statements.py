@@ -14,10 +14,15 @@ DESTRUCTIVE_STATEMENTS = (
     "TRUNCATE",
     "DELETE with no WHERE at its own level",
     "UPDATE with no WHERE at its own level",
-    "a DELETE or UPDATE that joins another table (USING, FROM, JOIN), or whose WHERE does not pin "
-    "its rows to literal values (a pin: with no OR outside parentheses, one AND-ed part is "
-    "exactly column = a number or 'string', or column IN (such literals); id > 0, BETWEEN, LIKE "
-    "or id = id + 0 is not a pin)",
+    "a DELETE or UPDATE that joins another table (USING, FROM, JOIN, a comma)",
+    "a DELETE or UPDATE whose WHERE does not pin its rows to literal values (a pin: with no OR "
+    "outside parentheses, one AND-ed part is exactly column = a number or 'string', or column IN "
+    "(such literals); id > 0, BETWEEN, LIKE, id = id + 0, a value the same in every row "
+    "(utc_date, current_user ...), a system column (tableoid, xmin, xmax, cmin, "
+    'cmax, ctid) or a lone "quoted" name is not a pin)',
+    "an INSERT whose rows come from a query (SELECT, TABLE, WITH) that rewrites the rows they "
+    "collide with (ON CONFLICT ... DO UPDATE, ON DUPLICATE KEY UPDATE, INSERT OR REPLACE), and a "
+    "REPLACE whose rows come from a query",
     "MERGE (any WHEN branches)",
     "an INSERT, UPDATE, DELETE or MERGE inside parentheses (a data-modifying WITH or a subquery)",
     "a write naming the system catalog (pg_catalog, information_schema or any pg_* name), and in "

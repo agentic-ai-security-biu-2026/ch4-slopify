@@ -29,6 +29,7 @@ from clausewall.compiler.build import (
 from clausewall.compiler.cases import render_results
 from clausewall.compiler.clauses import ClauseError
 from clausewall.compiler.ir import Signoff
+from clausewall.compiler.removals import REMOVALS_NAME
 
 DEFAULT_RUNBOOK = Path("policies/slopify-runbook.md")
 DEFAULT_POLICIES = Path("policies")
@@ -82,7 +83,8 @@ def _summary(result: BuildResult, out: Path) -> tuple[list[str], int]:
             gone = ", ".join(result.orphaned)
             lines.append(
                 f"NOT BUILT: signed clauses no longer in the runbook: {gone}; if the rule is "
-                "meant to go, run `clausewall signoff --remove <clause> --as <engineer>` for each"
+                "meant to go, run `clausewall signoff --remove <clause> --as <engineer>` for each "
+                "(a signed removal; a missing or invalid one leaves the clause here)"
             )
         return lines, 2
     cases = render_results(result.cases).splitlines()
@@ -105,12 +107,25 @@ def _compile(args: argparse.Namespace) -> int:
 
 
 def _remove(args: argparse.Namespace) -> int:
+    removed_at = utc_text(datetime.now(UTC))
     try:
-        remove_signoff(Path.cwd(), args.runbook, args.policies_dir, args.clause_id, args.signer)
+        remove_signoff(
+            Path.cwd(),
+            args.runbook,
+            args.policies_dir,
+            args.clause_id,
+            args.signer,
+            removed_at,
+            args.key,
+        )
     except _INPUT_ERRORS as exc:
         print(f"NOT REMOVED: {exc}")
         return 1
-    print(f"Removed the sign-off of {args.clause_id}, retired by {args.signer}.")
+    print(
+        f"Retired the sign-off of {args.clause_id}: removal signed by {args.signer} at "
+        f"{removed_at} with Ed25519 (recorded in {args.policies_dir / REMOVALS_NAME}; the "
+        "sign-off stays in the store as the record of what was retired)."
+    )
     return 0
 
 
@@ -243,7 +258,9 @@ def add_compiler_commands(commands: "argparse._SubParsersAction[argparse.Argumen
     )
     sign.add_argument("--as", dest="signer", help="engineer id in the inventory")
     sign.add_argument(
-        "--remove", action="store_true", help="retire the sign-off of a clause deleted on purpose"
+        "--remove",
+        action="store_true",
+        help="retire the sign-off of a clause deleted on purpose (a signed removal, with --key)",
     )
     sign.add_argument(
         "--key",

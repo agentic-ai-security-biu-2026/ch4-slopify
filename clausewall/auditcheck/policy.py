@@ -124,7 +124,7 @@ def _signed_problem(
     calendars: Mapping[str, Calendar],
     claims: ClaimTable | None,
     keys: PinnedKeys | None,
-    definitions: object = None,
+    definitions: Mapping[str, object] | None = None,
 ) -> str | None:
     """Today's text must be the signed one, and the signer's pinned key must have signed
     today's statement (``clausewall.compiler.statement``); a rule that binds the shared
@@ -140,11 +140,14 @@ def _signed_problem(
 
 
 def _definitions_problem(
-    entry: object, digest: str, keys: PinnedKeys | None, engineers: tuple[str, ...]
+    entry: Mapping[str, object] | None,
+    digest: str,
+    keys: PinnedKeys | None,
+    engineers: tuple[str, ...],
 ) -> str | None:
     """The checker's own check of the shared definitions' sign-off (CONTRACTS.md section 8):
     over exactly the sha256 of the definitions regenerated from the pinned ``tools.yaml``."""
-    signoff = entry.get("signoff") if isinstance(entry, dict) else None
+    signoff = None if entry is None else entry.get("signoff")
     if not isinstance(signoff, dict):
         return "the shared definitions it binds are not signed into this bundle"
     signed_by, signed_at = signoff.get("signed_by"), signoff.get("signed_at")
@@ -197,7 +200,7 @@ def _bind_fields(
     calendars: Mapping[str, Calendar],
     claims: ClaimTable | None,
     keys: PinnedKeys | None,
-    definitions: object = None,
+    definitions: Mapping[str, object] | None = None,
 ) -> None:
     """Each rule's fields must give back exactly its signed text (module docstring), and its
     Ed25519 sign-off must verify against the pinned key of its signer. A window rule whose
@@ -337,7 +340,10 @@ def load_policy(bundle_dir: Path, evidence_dir: Path) -> Policy:
         windows[rule.clause_id] = calendar.utc_windows()
     keys = _keys(manifest)
     claims = _claims(bundle_dir, manifest, catalog)
-    _bind_fields(rules, catalog, inventory, calendars, claims, keys, manifest.get("definitions"))
+    # the manifest's raw entry, read by this checker's own code (not the compiler's models)
+    entry = manifest.get("definitions")
+    definitions = entry if isinstance(entry, dict) else None
+    _bind_fields(rules, catalog, inventory, calendars, claims, keys, definitions)
     return Policy(
         bundle_sha256=sha256_json(manifest),
         rules=rules,

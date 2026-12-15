@@ -4,8 +4,8 @@ The key comes from the environment. ``verify`` and ``check`` compare the log wit
 anchors (residual R7): by default the gateway's anchor file for that log when it exists (the one
 beside it, ``<log>.anchors``, or ``CLAUSEWALL_AUDIT_ANCHOR_PATH`` when the log is the gateway's
 own ``CLAUSEWALL_AUDIT_PATH``); ``--anchor FILE`` names a copy kept elsewhere, ``--no-anchor``
-skips them. A non-empty log with no anchor file to check is refused (exit 1) unless
-``--no-anchor`` is given: adopt it first (``clausewall audit adopt``)."""
+skips them. A log with no anchor file to check, empty or not, is refused (exit 1) unless
+``--no-anchor`` is given: adopt a non-empty one first (``clausewall audit adopt``)."""
 
 import argparse
 import os
@@ -75,10 +75,11 @@ def _choose_anchor(args: argparse.Namespace) -> tuple[Path | None, str | None]:
 
 
 def _unanchored_problem(args: argparse.Namespace) -> str | None:
-    """A non-empty log with no anchor file to check it against (none given, none beside it) is
-    a problem, not a note (council round 7): deleting the anchor file with the log's tail must
-    not make a cut log verify. ``--no-anchor`` opts out; a log adopted with ``clausewall audit
-    adopt`` has its anchor file again."""
+    """A log with no anchor file to check it against (none given, none beside it) is a problem,
+    not a note (council rounds 7 and 8): deleting the anchor file with the log's tail must not
+    make a cut log verify, and an empty log is exactly what deleting or emptying both files
+    leaves. ``--no-anchor`` opts out; a log adopted with ``clausewall audit adopt`` has its
+    anchor file again, and the gateway writes a genesis anchor for the log it starts."""
     if args.no_anchor or args.anchor is not None:
         return None
     found = default_anchor_path(args.path)
@@ -86,8 +87,15 @@ def _unanchored_problem(args: argparse.Namespace) -> str | None:
         empty_log = args.path.stat().st_size == 0
     except OSError:
         return None  # unreadable: the chain check says so
-    if found.exists() or empty_log:
+    if found.exists():
         return None
+    if empty_log:
+        return (
+            f"no anchor file for this empty log ({found} is missing): deleting or emptying the "
+            "log together with its anchor file leaves exactly this, so an empty log proves "
+            "nothing. Pass --anchor FILE (a copy kept elsewhere) or --no-anchor to check the "
+            "chain alone"
+        )
     return (
         f"no anchor file for this non-empty log ({found} is missing): a log cut together with "
         "its anchor file looks the same, so it is not trusted. Pass --anchor FILE (a copy kept "
@@ -124,10 +132,11 @@ def _audit_verify(args: argparse.Namespace) -> int:
     scan = _scan_with_env_key(args.path)
     if scan is None:
         return 1
+    unanchored = _unanchored_problem(args)
+    if unanchored is not None:  # one plain sentence; no "behind its anchors", no "anchors:" note
+        print(printable(f"FAILED: {unanchored}"))
+        return 1
     problems = () if found is None else _anchor_problems(scan, found)
-    unanchored = _unanchored_problem(args) if scan.lines else None
-    if unanchored is not None:
-        problems = (unanchored,)
     for problem in problems:
         print(printable(problem))
     if problems:

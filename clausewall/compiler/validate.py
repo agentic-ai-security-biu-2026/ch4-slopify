@@ -111,6 +111,64 @@ def _positive(value: int, slot: str) -> list[Problem]:
     return _require(value > 0, "not_positive", slot, f"must be positive, got {value}")
 
 
+def _approval_problems(rule: ApprovalRule) -> list[Problem]:
+    approvers = rule.approvers
+    return [
+        *_positive(approvers.count, "approvers.count"),
+        *_positive(rule.max_age.value, "max_age.value"),
+        *_require(
+            approvers.role != "agent",
+            "agent_approver",
+            "approvers.role",
+            "agents can never approve",
+        ),
+        *_require(
+            approvers.distinct,
+            "unsupported",
+            "approvers.distinct",
+            "the gateway counts distinct approvers only",
+        ),
+        *_require(
+            approvers.exclude_requester,
+            "unsupported",
+            "approvers.exclude_requester",
+            "the gateway never counts the requester",
+        ),
+    ]
+
+
+def _elevation_problems(rule: ElevationRule) -> list[Problem]:
+    return [
+        *_positive(rule.max_age.value, "max_age.value"),
+        *_require(
+            rule.session_bound,
+            "unsupported",
+            "session_bound",
+            "the gateway only honours elevations of the current session",
+        ),
+        *_require(
+            rule.principal == "agent",
+            "unsupported",
+            "principal",
+            "elevations are granted to agents only",
+        ),
+    ]
+
+
+def _evidence_problems(rule: EvidenceRule, catalog: Catalog) -> list[Problem]:
+    applies = _EVIDENCE_APPLIES[rule.evidence]
+    return [
+        Problem(
+            code="evidence_mismatch",
+            slot="actions",
+            message=f"{rule.evidence} is not computed for tool {tool_name!r}",
+        )
+        for name in rule.actions
+        for tool_name, tool in _tools(catalog, name).items()
+        if not applies(tool_name, tool)
+    ]
+
+
 def _kind_problems(
     rule: AnyRule, catalog: Catalog, calendars: Mapping[str, Calendar]
 ) -> list[Problem]:
@@ -123,57 +181,11 @@ def _kind_problems(
                 f"no calendar named {rule.calendar!r}",
             )
         case ApprovalRule():
-            approvers = rule.approvers
-            return [
-                *_positive(approvers.count, "approvers.count"),
-                *_positive(rule.max_age.value, "max_age.value"),
-                *_require(
-                    approvers.role != "agent",
-                    "agent_approver",
-                    "approvers.role",
-                    "agents can never approve",
-                ),
-                *_require(
-                    approvers.distinct,
-                    "unsupported",
-                    "approvers.distinct",
-                    "the gateway counts distinct approvers only",
-                ),
-                *_require(
-                    approvers.exclude_requester,
-                    "unsupported",
-                    "approvers.exclude_requester",
-                    "the gateway never counts the requester",
-                ),
-            ]
+            return _approval_problems(rule)
         case ElevationRule():
-            return [
-                *_positive(rule.max_age.value, "max_age.value"),
-                *_require(
-                    rule.session_bound,
-                    "unsupported",
-                    "session_bound",
-                    "the gateway only honours elevations of the current session",
-                ),
-                *_require(
-                    rule.principal == "agent",
-                    "unsupported",
-                    "principal",
-                    "elevations are granted to agents only",
-                ),
-            ]
+            return _elevation_problems(rule)
         case EvidenceRule():
-            applies = _EVIDENCE_APPLIES[rule.evidence]
-            return [
-                Problem(
-                    code="evidence_mismatch",
-                    slot="actions",
-                    message=f"{rule.evidence} is not computed for tool {tool_name!r}",
-                )
-                for name in rule.actions
-                for tool_name, tool in _tools(catalog, name).items()
-                if not applies(tool_name, tool)
-            ]
+            return _evidence_problems(rule, catalog)
         case ProhibitionRule():
             return []  # nothing lifts it, so there is nothing kind-specific to check
 
@@ -332,32 +344,34 @@ def overlap_problems(
     found: list[tuple[frozenset[str], str]] = []
     for ban in (r for r in rules if isinstance(r, ProhibitionRule)):
         for other in (r for r in rules if r.clause_id != ban.clause_id):
-            shared = cells[ban.clause_id] & cells[other.clause_id]
-            if not shared:
-                continue
-            covered = shared == cells[other.clause_id]
+            pair = frozenset({ban.clause_id, other.clause_id})
             unreachable = _unreachable(ban, other, cells) if isinstance(other, ApprovalRule) else ""
-            if unreachable:
-                blocked.add(frozenset({ban.clause_id, other.clause_id}))
+            if unreachable and cells[ban.clause_id] & cells[other.clause_id]:
+                blocked.add(pair)
                 blocking.append(
                     Problem(code="unreachable_rule", slot="actions", message=unreachable)
                 )
-                continue
-            approval = isinstance(other, ApprovalRule)
-            what = "holds for approval" if approval else "also denies"
-            effect = (
-                "no approval lets those through"
-                if approval
-                else f"{other.clause_id} is redundant there"
-            )
-            extent = "every call" if covered else "some calls"
-            message = (
-                f"{ban.clause_id} always denies {extent} that {other.clause_id} {what} "
-                f"({_cells_text(shared)}): {effect}"
-            )
-            found.append((frozenset({ban.clause_id, other.clause_id}), message))
+            elif message := _overlap_message(ban, other, cells):
+                found.append((pair, message))
     found += _subsumed(rules, cells)
     return blocking, [*_per_pair(found, blocked), *approval_count_warnings(rules, inventory)]
+
+
+def _overlap_message(ban: AnyRule, other: AnyRule, cells: Mapping[str, frozenset[Cell]]) -> str:
+    """How ``ban`` overlaps ``other`` (a warning), or "" if they share no call."""
+    shared = cells[ban.clause_id] & cells[other.clause_id]
+    if not shared:
+        return ""
+    approval = isinstance(other, ApprovalRule)
+    what = "holds for approval" if approval else "also denies"
+    effect = (
+        "no approval lets those through" if approval else f"{other.clause_id} is redundant there"
+    )
+    extent = "every call" if shared == cells[other.clause_id] else "some calls"
+    return (
+        f"{ban.clause_id} always denies {extent} that {other.clause_id} {what} "
+        f"({_cells_text(shared)}): {effect}"
+    )
 
 
 def _unreachable(ban: AnyRule, gate: AnyRule, cells: Mapping[str, frozenset[Cell]]) -> str:

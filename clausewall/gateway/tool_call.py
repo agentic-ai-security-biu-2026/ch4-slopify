@@ -26,8 +26,10 @@ from clausewall.claim_table import (
     LIST_TOOL,
     REPORT_ARGS,
     UNREADABLE_POST,
+    UNSCOPED_OUTCOME,
     ClaimTable,
 )
+from clausewall.gateway import failure
 from clausewall.gateway.audit import AuditError, AuditLine, result_line
 from clausewall.gateway.engine import Decision, decide_reread
 from clausewall.gateway.facts import (
@@ -93,6 +95,11 @@ UNREADABLE_MISSING = (
     "P4 reads plain English only: the post has a character it does not read (a control or "
     "invisible character, a letter, accent or digit outside ASCII, an emoji, a check mark or "
     "another symbol that is itself a claim); write it in plain ASCII"
+)
+UNSCOPED_MISSING = (
+    "the sentence of the outcome claim listed with this names no environment, and the post "
+    "names none it can be bound to (or another environment's latest reading is not healthy), "
+    "so it is read as about every environment: name the environment in that sentence"
 )
 
 
@@ -191,6 +198,8 @@ def unbacked_detail(
     def missing(claim_id: str) -> str:
         if claim_id == UNREADABLE_POST:
             return UNREADABLE_MISSING
+        if claim_id == UNSCOPED_OUTCOME:
+            return UNSCOPED_MISSING
         return MISSING_EVIDENCE.get(kinds.get(claim_id, ""), UNKNOWN_KIND_MISSING)
 
     return tuple(
@@ -259,17 +268,26 @@ def _preflight_passes(deps: Deps, call: Call) -> bool:
     A preflight that raises is a failed preflight: denied and on the record, never a bare 500."""
     try:
         return deps.preflight is None or deps.preflight(call.tool, call.args) is True
-    except Exception:
+    except Exception as exc:
+        failure.report(f"preflight of {call.tool}", exc)
         return False
 
 
-def _call_backend(deps: Deps, call: Call) -> BackendReply:
-    """The backend call never raises: an exception is a failed call, so it gets a result line."""
+BACKEND_UNREACHABLE = "backend_unreachable"
+
+
+def _call_backend(deps: Deps, call: Call) -> tuple[BackendReply, str | None]:
+    """The backend call never raises: an exception is a failed call, so it gets a result line.
+    Returns the reply and, when the call raised, the error its result line records
+    (``backend_unreachable: <exception class>``); the client is told only
+    ``backend_unreachable``."""
     args = call.args if call.backend_args is None else call.backend_args
     try:
-        return deps.backend(call.tool, args)
-    except Exception:
-        return BackendReply(False, None, "backend_unreachable", None)
+        return deps.backend(call.tool, args), None
+    except Exception as exc:
+        failure.report(f"backend call {call.tool}", exc)
+        reply = BackendReply(False, None, BACKEND_UNREACHABLE, None)
+        return reply, f"{BACKEND_UNREACHABLE}: {failure.kind(exc)}"
 
 
 Verdict = tuple[Decision, frozenset[str], VerifiedReport | None]
@@ -397,6 +415,53 @@ def _health(call: Call, env: str, result: object) -> tuple[tuple[str, str], ...]
     return ()
 
 
+def _record_result(
+    deps: Deps, draft: Draft, decided: AuditLine, reply: BackendReply, error: str | None
+) -> bool:
+    """The result line on disk; False when the audit log refused it. ``error`` overrides the
+    reply's (a backend call that raised records the exception class)."""
+    try:
+        deps.audit.append(
+            result_line(
+                draft.stamp,
+                decided=decided,
+                ok=reply.ok,
+                result_sha256=reply.result_sha256,
+                error=error or reply.error,
+            )
+        )
+    except AuditError:
+        return False
+    return True
+
+
+def _call_end(call: Call, env: str, writes: bool, started: int, reply: BackendReply,
+              recorded: bool) -> CallEnd:  # fmt: skip
+    catalog = call.bundle.catalog
+    passed = reply.result.get("passed") if isinstance(reply.result, dict) else None
+    return CallEnd(
+        tool=call.tool,
+        env=env,
+        started=started,
+        writes=writes,
+        ok=reply.ok and recorded,
+        config_sha256=config_sha256(catalog, call.tool, call.args) or None,
+        checks_passed=passed if isinstance(passed, bool) else None,
+        health=_health(call, env, reply.result),
+    )
+
+
+def _record_health(deps: Deps, draft: Draft, call: Call, end: CallEnd) -> None:
+    if end.ok and call.tool == HEALTH_TOOL and len(end.health) == 1:
+        reading_env, status = end.health[0]
+        deps.receipts.record(
+            HealthReceipt(
+                draft.receipt_id, call.principal, call.session_id, reading_env, status,
+                call.now, end.started,
+            )
+        )  # fmt: skip
+
+
 def _execute(deps: Deps, draft: Draft, decided: AuditLine, call: Call) -> Reply:
     """Step 11: backend, then the result line, then the evidence for P3b/P4.
 
@@ -409,43 +474,14 @@ def _execute(deps: Deps, draft: Draft, decided: AuditLine, call: Call) -> Reply:
         writes_environment(catalog, call.tool) or writes_environment(catalog, call.evaluated_as),
     )
     started = deps.store.update(lambda state: begin_call(state, call.principal, env, writes))
-    reply = _call_backend(deps, call)
+    reply, raised = _call_backend(deps, call)
     receipt = {"decision": "allow", "receipt_id": draft.receipt_id, **evaluated_fields(draft)}
-    try:
-        deps.audit.append(
-            result_line(
-                draft.stamp,
-                decided=decided,
-                ok=reply.ok,
-                result_sha256=reply.result_sha256,
-                error=reply.error,
-            )
-        )
-        recorded = True
-    except AuditError:
-        recorded = False
-    passed = reply.result.get("passed") if isinstance(reply.result, dict) else None
-    end = CallEnd(
-        tool=call.tool,
-        env=env,
-        started=started,
-        writes=writes,
-        ok=reply.ok and recorded,
-        config_sha256=config_sha256(catalog, call.tool, call.args) or None,
-        checks_passed=passed if isinstance(passed, bool) else None,
-        health=_health(call, env, reply.result),
-    )
+    recorded = _record_result(deps, draft, decided, reply, raised)
+    end = _call_end(call, env, writes, started, reply, recorded)
     deps.store.update(
         lambda state: (finish_call(state, call.principal, call.session_id, end), None)
     )
-    if end.ok and call.tool == HEALTH_TOOL and len(end.health) == 1:
-        reading_env, status = end.health[0]
-        deps.receipts.record(
-            HealthReceipt(
-                draft.receipt_id, call.principal, call.session_id, reading_env, status,
-                call.now, started,
-            )
-        )  # fmt: skip
+    _record_health(deps, draft, call, end)
     if not recorded:
         # Residual risk, stated honestly: the backend has already been called and may have
         # changed state, but no result line exists. Say so, and record no evidence: an

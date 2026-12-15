@@ -72,6 +72,11 @@ _SIGNED_OUT = frozenset({"hash", "sig"})
 # it is. Anything already cut from it before then cannot be detected. ``clausewall audit adopt``
 # does the same offline, without the environment variable staying set.
 ADOPT_ENV = "CLAUSEWALL_AUDIT_ADOPT_UNANCHORED"
+# The gateway refuses to start on a missing or empty log with no anchors unless the operator
+# declares a first start: ``python -m clausewall.gateway --init-audit`` or this set to 1
+# (council round 8, residual R7). Deleting both files needs no key, and would otherwise restart
+# the gateway on a fresh genesis anchor with the history gone and nothing said.
+INIT_ENV = "CLAUSEWALL_AUDIT_INIT"
 _LOG = logging.getLogger("clausewall.audit")
 
 
@@ -450,6 +455,36 @@ def _adopting(anchoring: Anchoring) -> bool:
     return anchoring.adopt_unanchored or os.environ.get(ADOPT_ENV, "") == "1"
 
 
+def _empty_or_missing(path: Path) -> bool:
+    """True when ``path`` does not exist or has no bytes; raises AuditError if it cannot be read."""
+    try:
+        return path.stat().st_size == 0
+    except FileNotFoundError:
+        return True
+    except OSError as exc:
+        raise AuditError(f"cannot read {path}: {exc}") from exc
+
+
+def first_start(log_path: Path, anchor_path: Path | None, *, init: bool) -> bool:
+    """Whether opening ``log_path`` would start a new history (log and anchors both missing or
+    empty). Raises AuditError when it would and the operator did not declare it (``init``):
+    deleting both files needs no key, and must not restart the gateway on a fresh genesis
+    anchor in silence. With ``init`` the caller must say loudly that it started a new log.
+    A log or anchor file that has content is never a first start, whatever ``init`` says;
+    the usual checks (chain, anchors, adoption) then apply."""
+    anchor_file = anchor_path or anchors.default_anchor_path(log_path)
+    fresh = _empty_or_missing(log_path) and _empty_or_missing(anchor_file)
+    if fresh and not init:
+        raise AuditError(
+            f"no audit history: {log_path} and its anchors {anchor_file} are both missing or "
+            "empty. That is a first start, or the log and its anchors were deleted together "
+            "(which needs no key). If this is a deliberate first start, say so: "
+            f"--init-audit or {INIT_ENV}=1. Otherwise restore both files, or check the log "
+            "against a copy of its anchors kept elsewhere (`clausewall audit verify --anchor`)"
+        )
+    return fresh
+
+
 class AuditLog:
     """The single writer of one audit file. Thread-safe; every append is fsynced before return.
 
@@ -517,7 +552,8 @@ class AuditLog:
         return self._tip.seq > (0 if self._anchored is None else self._anchored.line_count)
 
     def _check_anchors(self, scan: ChainScan, adopt: bool) -> anchors.Anchor | None:
-        assert self._anchor_path is not None
+        if self._anchor_path is None:
+            raise AuditError("internal: anchors checked with anchoring off")
         try:
             found = anchors.read_anchors(self._anchor_path, _key_bytes(self._key), required=False)
         except OSError as exc:
@@ -551,7 +587,8 @@ class AuditLog:
 
     def _anchor(self) -> None:
         """Write a checkpoint of the tip; on failure disable the log (lock held)."""
-        assert self._anchor_path is not None
+        if self._anchor_path is None:
+            raise AuditError("internal: anchor written with anchoring off")
         tip = self._tip
         made = anchors.Anchor(tip.seq, tip.head, anchors.now_text(), self._bundle)
         try:

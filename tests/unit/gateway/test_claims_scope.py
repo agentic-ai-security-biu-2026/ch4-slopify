@@ -172,8 +172,12 @@ def test_a_full_sentence_across_semicolons_names_the_environment() -> None:
     prod_seen = replace(ONLY_DEV, healthy=frozenset({PROD}), executed=frozenset({("deploy", PROD)}))
     post = "#ops\nDeployed 2026.12.1 to prod-checkout; checks passed; healthy."
     assert _unbacked(post, prod_seen) - {"checks_green"} == NOTHING
-    assert _unbacked("#ops\nDeployed to prod-checkout. Healthy.", prod_seen) == {"restored"}
-    assert _unbacked("#ops\nDeployed to prod-checkout\nHealthy.", prod_seen) == {"restored"}
+    # council round 8: the next sentence, naming nothing, is bound to the one environment the
+    # post names (it was about the whole inventory); not while another one is known unhealthy
+    assert _unbacked("#ops\nDeployed to prod-checkout. Healthy.", prod_seen) == NOTHING
+    assert _unbacked("#ops\nDeployed to prod-checkout\nHealthy.", prod_seen) == NOTHING
+    sick = replace(prod_seen, unhealthy=frozenset({STAGING}))
+    assert _unbacked("#ops\nDeployed to prod-checkout. Healthy.", sick) == {"restored"}
     assert _unbacked("#ops\nprod-checkout; all environments healthy.", prod_seen) == {"restored"}
 
 

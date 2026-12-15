@@ -153,3 +153,18 @@ def test_an_elevation_signature(signature: object, previous: datetime | None, re
 
 def test_an_elevation_without_pinned_keys_is_unsigned() -> None:
     assert _elevate(_elevation(), keys=None) == ELEVATION_UNSIGNED
+
+
+def test_the_alg_check_itself_refuses_another_algorithm() -> None:
+    """Mutation A4 (council round 8): the ``alg`` check in ``_well_formed`` was untested, since
+    ``verify`` refuses another algorithm too. On its own: another ``alg`` is malformed before
+    any key is used; no ``alg`` at all is read as ed25519 (and left to ``verify``)."""
+    from clausewall.gateway.approval_signature import _well_formed
+
+    good = _approval()
+    assert _well_formed(KEYS, "alice", good) == (True, NOW)
+    assert _well_formed(KEYS, "alice", {**good, "alg": "hmac"}) == (True, None)
+    assert _well_formed(KEYS, "alice", {**good, "alg": "ED25519"}) == (True, None)
+    without = {k: v for k, v in good.items() if k != "alg"}
+    assert _well_formed(KEYS, "alice", without) == (True, NOW)
+    assert _check(without) == INVALID  # and verify still refuses it

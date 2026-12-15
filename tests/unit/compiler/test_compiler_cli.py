@@ -43,7 +43,7 @@ def test_compile_prints_each_clause_and_the_bundle(repo: Path, capsys) -> None:
     assert "    Unless: at least 2 different engineers" in out
     assert out.count("sign-off: approved by carol at ") == 5
     assert out.splitlines()[-3:-1] == [
-        "cases: 393 passed, 0 failed, 0 skipped",
+        "cases: 399 passed, 0 failed, 0 skipped",
         "IR and cases: bundle.evidence",
     ]
     assert out.splitlines()[-1].startswith("bundle written: bundle, sha256 ")
@@ -78,8 +78,30 @@ def test_a_deleted_signed_clause_exits_2_until_its_signoff_is_removed(repo: Path
     assert "signed clauses no longer in the runbook: P4" in capsys.readouterr().out
     assert not (repo / "bundle").exists()
     assert run("signoff", "--remove", "P4", "--as", "bob") == 0
-    assert "P4" not in json.loads((repo / "policies" / "signoff.json").read_text())
-    assert run("compile", "--out", "bundle") == 0
+    assert "removal signed by bob at " in capsys.readouterr().out
+    # the sign-off stays as the record of what was retired; the signed removal retires it
+    assert "P4" in json.loads((repo / "policies" / "signoff.json").read_text())
+    removal = json.loads((repo / "policies" / "signoff-removals.json").read_text())["P4"]
+    assert removal["removed_by"] == "bob" and removal["signature"]["alg"] == "ed25519"
+    run("compile", "--out", "bundle")  # no longer orphaned (R1, council round 8)
+    assert "signed clauses no longer in the runbook" not in capsys.readouterr().out
+
+
+def test_a_removal_without_a_valid_signature_leaves_the_build_refusing(repo: Path, capsys) -> None:
+    """Council round 8 (R1): `signoff --remove` was unsigned, so writing the removal by hand
+    retired a signed rule. A forged removal now leaves the clause orphaned."""
+    runbook = repo / RUNBOOK
+    lines = runbook.read_text(encoding="utf-8").splitlines(keepends=True)
+    runbook.write_text("".join(x for x in lines if "**P4**" not in x), encoding="utf-8")
+    assert run("signoff", "--remove", "P4", "--as", "bob") == 0
+    removals = repo / "policies" / "signoff-removals.json"
+    forged = json.loads(removals.read_text(encoding="utf-8"))
+    forged["P4"]["signature"]["value"] = "A" * 86 + "=="
+    removals.write_text(json.dumps(forged), encoding="utf-8")
+    capsys.readouterr()
+    assert run("compile", "--out", "bundle") == 2
+    assert "signed clauses no longer in the runbook: P4" in capsys.readouterr().out
+    assert not (repo / "bundle").exists()
 
 
 def test_compile_failing_cases_exits_3(repo: Path, capsys, monkeypatch) -> None:
@@ -98,7 +120,7 @@ def test_test_bundle_exit_codes(repo: Path, capsys) -> None:
     pin = capsys.readouterr().out.split("sha256 ")[-1].strip()
 
     assert run("test-bundle", "bundle", "--sha256", pin) == 0
-    assert capsys.readouterr().out.endswith("393 passed, 0 failed, 0 skipped\n")
+    assert capsys.readouterr().out.endswith("399 passed, 0 failed, 0 skipped\n")
     assert run("test-bundle", "bundle") == 0  # pinned by its own manifest
     capsys.readouterr()
 

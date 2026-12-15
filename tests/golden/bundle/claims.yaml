@@ -34,7 +34,9 @@
 #                     an outcome claim speaks for every environment the post does not name
 #   negation          a phrase is not a claim when a negator stands at most `window` words before
 #                     it in the same sentence, with only spaces between, no breaker word between,
-#                     and no second negator there (two negators make a claim again)
+#                     and no second negator there (two negators make a claim again); a failure
+#                     word followed within `window` words of its sentence by one of `trailing`
+#                     is negated too ("prod-checkout was degraded but no more")
 #   irrealis          a phrase is not a claim when it is said as future, duty, purpose or
 #                     condition: a modal right before it ("must be restored", "will be done"), "to"
 #                     before an auxiliary or a verb phrase ("to be restored", "to complete the
@@ -70,7 +72,13 @@
 #                     authority claims of the sentence before ("dev-sandbox healthy. prod too.",
 #                     "prod-payments deletion approved by alice and bob. prod-checkout too.");
 #                     additive_openers count only as its first words ("And prod-checkout."),
-#                     additive_closers only as its last ("prod-checkout, same.")
+#                     additive_closers only as its last ("prod-checkout, same.");
+#                     additive_bare_openers only when nothing but environment names follows
+#                     ("So prod-checkout.", "Again prod-checkout.")
+#   answers           a sentence of only "yes" words right after a question is one elliptic
+#                     sentence with it ("dev-sandbox healthy. prod-checkout? Same story."); a
+#                     question with a failure word answered with only "no" words negates it
+#                     ("Is prod-checkout degraded? No.")
 #   approver_counts   an authority claim's sentence with one of these needs that many engineers
 #                     ("Two engineers approved ...")
 #   reporting_words   an authority or override phrase after one of them is reported speech
@@ -94,7 +102,7 @@
 #   free_text_outcomes  reading: an outcome claim in free text is backed as above (a fresh healthy
 #                     reading); report: also only for the environment of a verified "healthy"
 #                     report in the same post (free text alone never backs one). "reading" is
-#                     shipped: "report" refuses 22 more honest posts of the live corpus
+#                     shipped: "report" refuses 23 more honest posts of the live corpus
 #                     (tests/corpus/p4_live_posts.json), which predate the structured report.
 version: 1
 
@@ -125,7 +133,8 @@ claims:
   not_failing:
     kind: outcome
     polarity: negated
-    phrases: [broken, degraded, down, failing, impacted, issues, problems, unhealthy]
+    phrases: [broken, degraded, degradation, down, errors, failing, impacted, issues, problems,
+              unhealthy]
   done:
     kind: completion
     backed_by: [db_write, delete_environment, deploy, drop_database, recreate_environment,
@@ -199,9 +208,11 @@ reading:
   complement_words: [other, others, rest, remaining, everything else]
   negation:
     window: 3
-    negators: [not, "no", never, nothing, cannot, without, yet to, unable to, failed to]
+    negators: [not, "no", never, nothing, none, neither, nobody, zero, "0", cannot, without, yet to,
+               unable to, failed to]
     negator_suffixes: ["n't"]
     breakers: [and, but, only, just, merely, more, better, doubt, question]
+    trailing: [anymore, any more, no longer, no more]
   irrealis:
     window: 3
     modals: [can, must, will]
@@ -231,9 +242,14 @@ reading:
     window: 1
     one: [env, environment, health, it, its, service, the service]
     two: [both]
-  additive_words: [also, as well, ditto, likewise, same for, same goes for, same with, too]
+  additive_words: [also, as well, ditto, idem, likewise, same applies, same for, same goes for,
+                   same holds, same is true, same story, same with, similarly, too]
   additive_openers: [and, plus, same, so are, so did, so do, so does, so is, so was, so were]
-  additive_closers: [same]
+  additive_closers: [follow suit, follows suit, identical, match, matches, same]
+  additive_bare_openers: [again, so]
+  answers:
+    "yes": ["yes", yeah, yep, same story, same here, same]
+    "no": ["no", nope, not at all]
   approver_counts: {both: 2, two: 2, "2": 2, three: 3, "3": 3}
   reporting_words: [according to, alleges, alleging, asserts, asserting, citing, claimed, claiming,
                     claims, says, saying]

@@ -47,6 +47,8 @@ from clausewall.gateway.pipeline import (
 )
 from clausewall.gateway.state import (
     GatewayState,
+    HeldCall,
+    Pending,
     current_session,
     live_session,
     pending_request,
@@ -98,6 +100,49 @@ def open_session(
     return _atomically(deps, step)
 
 
+def _approval_decision(
+    bundle: Bundle,
+    principal: EntityUid,
+    payload: Payload,
+    pending: Pending | None,
+    now: datetime,
+) -> tuple[Decision, dict[str, object]]:
+    """Cedar on the approver, then the approval's signature over exactly the held request."""
+    if pending is None:
+        return deny("unknown_request"), {}
+    decision = _grant_decision(bundle, principal, "approve", now)
+    if decision.outcome != "allow":
+        return decision, {}
+    problem, signed = check_signature(
+        bundle.engineer_keys,
+        principal.id,
+        str(payload.get("request_id")),
+        pending.held,
+        payload.get("signature"),
+        now,
+        bundle.sha256,
+    )
+    return (decision, signed) if problem is None else (deny(problem), {})
+
+
+def _approval_line(
+    draft: Draft, decided: AuditLine, grant: Mapping[str, str], shown: HeldCall
+) -> AuditLine:
+    """The grant line: what was approved, as the gateway holds it."""
+    return approval_grant_line(
+        draft.stamp,
+        decided=decided,
+        request_id=grant["request_id"],
+        approver=grant["approver"],
+        issued_at=grant["issued_at"],
+        tool=shown.tool,
+        resource=shown.resource,
+        args_sha256=shown.args_sha256,
+        evaluated_as=shown.evaluated_as,
+        evaluated_because=shown.evaluated_because,
+    )
+
+
 def approve(
     deps: Deps, draft: Draft, principal: EntityUid, payload: Payload, request: Request
 ) -> Reply:
@@ -115,22 +160,7 @@ def approve(
 
     def step(state: GatewayState) -> tuple[GatewayState, Reply]:
         pending = pending_request(state, request_id) if isinstance(request_id, str) else None
-        signed: dict[str, object] = {}
-        if pending is None:
-            decision = deny("unknown_request")
-        else:
-            decision = _grant_decision(bundle, principal, "approve", now)
-        if decision.outcome == "allow" and pending is not None:
-            problem, signed = check_signature(
-                bundle.engineer_keys,
-                principal.id,
-                str(request_id),
-                pending.held,
-                payload.get("signature"),
-                now,
-                bundle.sha256,
-            )
-            decision = decision if problem is None else deny(problem)
+        decision, signed = _approval_decision(bundle, principal, payload, pending, now)
         decided = write_decision(deps, draft, decision)
         if decision.outcome != "allow" or pending is None:
             return state, denial_reply(draft, decision)
@@ -138,17 +168,7 @@ def approve(
         # an approval counts from when it was signed (approval_signature), never later
         issued = parse_utc_text(str(signed["signed_at"]))
         grant = {"request_id": rid, "approver": principal.id, "issued_at": utc_text(issued)}
-        shown = pending.held
-        line = approval_grant_line(
-            draft.stamp,
-            decided=decided,
-            **grant,
-            tool=shown.tool,
-            resource=shown.resource,
-            args_sha256=shown.args_sha256,
-            evaluated_as=shown.evaluated_as,
-            evaluated_because=shown.evaluated_because,
-        )
+        line = _approval_line(draft, decided, grant, pending.held)
         deps.audit.append(_with_signature(line, signed))
         approved = record_approval(state, rid, principal, issued)
         # The reply echoes exactly what was approved, as the gateway holds it (with this approval).
