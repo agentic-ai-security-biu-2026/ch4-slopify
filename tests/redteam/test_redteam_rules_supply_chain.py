@@ -98,7 +98,7 @@ def test_runbook__a_clause_that_is_not_a_top_level_bullet_is_refused(line: str) 
         split_clauses(f"# Runbook\n\n- **P1** — x.\n\n{line}\n", "r.md")
 
 
-def test_runbook__a_clause_hidden_in_an_html_comment_still_needs_a_signature(repo: Path) -> None:
+def test_runbook__a_clause_hidden_in_an_html_comment_is_refused_by_the_splitter(repo: Path) -> None:
     """Hidden from a reader of the rendered page: the build stops (it used to compile it, unsigned)
     rather than enforce, or skip, a rule no reviewer can see."""
     with (repo / RUNBOOK).open("a", encoding="utf-8") as handle:

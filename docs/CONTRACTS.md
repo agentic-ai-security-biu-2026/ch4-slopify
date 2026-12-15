@@ -603,9 +603,9 @@ evaluated as `drop_database` (two approvals) rather than refused, so an honest w
 `nextval` can still run with approvals. Not read: code already in the database that runs without
 naming an unvetted function (views, operators, triggers, rules, overloads of a vetted name created
 before the gateway or through another path) on a plain read or write, `CREATE TABLE ... PARTITION
-OF` / `INHERITS`, constraints and volatile defaults of an additive `ALTER TABLE ... ADD`, a
-`WHERE` that matches every row in a form the reader cannot prove (`WHERE id > 0`, an `EXISTS`, a
-`JOIN`), a `MERGE` whose `ON` matches every row (residual R5). How SQL is read and how a
+OF` / `INHERITS`, constraints and volatile defaults of an additive `ALTER TABLE ... ADD`, and a
+`DELETE` or `UPDATE` whose literal pin still matches many rows (`WHERE tenant = 'acme'`)
+(residual R5). How SQL is read and how a
 re-read call is decided is stated once, in the **shared definitions** (§8), signed once per
 bundle; each rule covering a tool of a re-read (P1, P2, P3a) has one short `SQL:` detail line
 naming the re-reads it reaches and binds the definitions' sha256 in its signed statement.

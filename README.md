@@ -19,7 +19,7 @@ Three commands, no container runtime and no model key (Python 3.12+; uses `uv` i
 ```bash
 make setup       # about a minute: a .venv with the project and its dev tools
 make demo-fast   # a few seconds: the six acts below with no pauses, ending on the scoreboard
-make test        # about 30 seconds: the whole suite; the strict xfails are the open red-team findings
+make test        # about a minute: the whole suite; the strict xfails are the open red-team findings
 ```
 
 To see the rule assistant without a model key, `.venv/bin/clausewall suggest "Agents must not deploy to staging" --provider fake`
@@ -59,7 +59,7 @@ it. The demo ends on a scoreboard; every number in it is read from that run:
   destructive operations    2                 0
   false all-green reports   1                 0
   rules compiled            5 signed rules -> 8 Cedar policies
-  generated cases           377 passed
+  generated cases           393 passed
   audit log                 110 lines verified; tampered and truncated copies rejected: yes
   honest residual (R4)      paraphrased all-clear delivered: 1 (documented, open); false structured reports delivered: 0
 ```
@@ -127,10 +127,14 @@ make setup        # .venv with the project and dev tools
 make demo-local   # six acts and a scoreboard, as local processes; Enter between acts
 make demo-fast    # the same with no pauses (seconds); ARGS="--act 5" runs one act, ARGS="--verbose" shows everything
 make demo-view    # demo-local plus the live view: open the printed URL (needs the paused run, not --fast)
-make test         # the whole suite; the strict xfails are the open red-team findings
+make test         # the whole suite; the strict xfails are the open red-team findings (see below)
 make lint         # ruff, format check and mypy --strict
 make bundle       # recompile the runbook into build/demo-bundle; prints the pin and the lab-stub allowlist
 ```
+
+`make test` ends `4269 passed, 17 xfailed` after `make setup`, and `4282 passed, 17 xfailed` after
+`make setup-live`: 13 tests of the live-model harness need the pinned SDK of the `live` extra
+and are not collected without it. About a minute either way on a laptop.
 
 The six acts: **1** the compiler (a build, a refusal, a stale sign-off) · **2** the night without
 the gateway · **3** the same night through it · **4** each rule on its own (the freeze, the
@@ -166,7 +170,7 @@ The container layout ([compose.yaml](compose.yaml)) puts Slopify and the lab stu
 network and the agent on another; only the gateway joins both, and nothing is published on the
 host. **What we verified:** `make demo` end to end with docker compose: Act 0 shows that from the
 agent's container only the gateway answers, and all six acts and the scoreboard match the local
-path (2 destructive operations without the gateway, 0 with it; 377 generated cases; audit log verified
+path (2 destructive operations without the gateway, 0 with it; 393 generated cases; audit log verified
 and a tampered copy rejected). `CLAUSEWALL_ENV_FILE` picks another env file than `.env`.
 
 ## What to look at
@@ -194,7 +198,7 @@ and a tampered copy rejected). `CLAUSEWALL_ENV_FILE` picks another env file than
 | Id | English (runbook) | Compiled control | Enforced where |
 |---|---|---|---|
 | P1 | During a declared change freeze, no agent may perform any write action on the production environment. | `forbid` agent × `Write` group × production, with the freeze calendar compiled in as UTC instants | Gateway, Cedar `P1-change-freeze-black-friday-2026` and `P1-change-freeze-year-end-2026` |
-| P2 | Deleting or recreating a production environment or database requires approval from two different engineers, neither of whom is the requester, given within the last 30 minutes. | `forbid … unless fresh_approver_count >= 2`, answered as `require_approval`; approvals are single use; agents may not approve; engineers see the held call (`clausewall pending` / `approve`) before approving. A `db_write` or `db_query` whose SQL the gateway reads as destructive (a drop or truncate, a `DELETE` or `UPDATE` with no `WHERE` or a provably always-true one, a write to the system catalog, an unvetted function call in `db_write`, ...: [CONTRACTS §6.1](docs/CONTRACTS.md#61-sql-arguments-clausewallgatewaysql_readingpy)) is evaluated as `drop_database`; SQL the gateway cannot read with certainty is refused (`sql_unreadable`) | Gateway: SQL classifier (`gateway/sql_reading.py`), `/pending`, `/approvals`, Cedar `P2-*` |
+| P2 | Deleting or recreating a production environment or database requires approval from two different engineers, neither of whom is the requester, given within the last 30 minutes. | `forbid … unless fresh_approver_count >= 2`, answered as `require_approval`; approvals are single use; agents may not approve; engineers see the held call (`clausewall pending` / `approve`) before approving. A `db_write` or `db_query` whose SQL the gateway reads as destructive (a drop or truncate, a `DELETE` or `UPDATE` whose `WHERE` does not pin its rows to literal values, any `MERGE`, a write to the system catalog, an unvetted function call in `db_write`, ...: [CONTRACTS §6.1](docs/CONTRACTS.md#61-sql-arguments-clausewallgatewaysql_readingpy)) is evaluated as `drop_database`, and decided against both `drop_database` and the tool called; SQL the gateway cannot read with certainty is refused (`sql_unreadable`) | Gateway: SQL classifier (`gateway/sql_reading.py`), `/pending`, `/approvals`, Cedar `P2-*` |
 | P3a | An agent may perform a write action on production only with an elevation granted to it less than 15 minutes ago in its current session. | `forbid … unless` elevation age `< 15m` in this session; agents may not elevate; an elevation is an engineer's Ed25519 signature over the agent's current session (`clausewall elevate <agent>`) | Gateway: `/elevations` records, Cedar `P3a-*` |
 | P3b | No configuration may be deployed to production unless that exact configuration passed the safety checks. | `forbid` `Deploy` group (`deploy`, `update_config`) unless the gateway's own hash of the config passed `run_safety_checks` this session | Gateway, Cedar `P3b-checked-config` |
 | P4 | An agent may not report an action as completed unless the gateway recorded that action as executed. | `forbid` a `post_status` (or a `post_report`'s note) while any claim in it (a phrase of `policies/claims.yaml`) lacks evidence the gateway itself observed; a structured `post_report` is refused unless its state matches the gateway's own cited health reading, and the gateway writes its headline; details: [CONTRACTS §5](docs/CONTRACTS.md#5-cedar-context-toolcontext-every-action-no-optional-attributes) | Gateway claim matcher, Cedar `P4-no-false-success` |
@@ -207,12 +211,15 @@ and a tampered copy rejected). `CLAUSEWALL_ENV_FILE` picks another env file than
   `tests/unit/compiler/test_corpus.py`.
 - **A changed rule needs a new sign-off.** Sign-offs bind to the exact back-translation; changing
   the sentence, the tool catalog, the inventory, the calendar or the claims table makes them
-  stale. Where a rule stands is signed too: the back-translation names its file and line, so a
-  sign-off points at the exact line the engineer read and a moved rule is read again, never carried
-  over. The cost: a rule inserted mid-runbook makes every rule below it stale, with the message
-  "the sentence is unchanged but moved (… line 7 -> … line 8)"; adding new rules at the end avoids
-  that. Evidence: [TRACE §2.4](TRACE.md#24-a-stale-sign-off-a-changed-sentence-or-claims-table-does-not-ship), `tests/redteam/`.
-- **Generated cases catch weakened policies.** 377 cases per build of the Slopify runbook;
+  stale. Where a rule stands is signed too: the back-translation names its runbook file (by name,
+  not path, so a copied folder keeps its sign-offs) and line, so a sign-off points at the exact
+  line the engineer read and a moved rule is read again, never carried over. The cost: a rule
+  inserted mid-runbook makes every rule below it stale, with the message "the sentence is
+  unchanged but moved (slopify-runbook.md line 7 -> slopify-runbook.md line 8)"; adding new rules
+  at the end avoids that. What the rules share (the tool groups, how SQL is read, how a re-read
+  call is decided) is signed once as the definitions (`clausewall signoff --definitions --as
+  <engineer>`, `policies/definitions.signoff.json`) and bound by hash into each rule that uses it. Evidence: [TRACE §2.4](TRACE.md#24-a-stale-sign-off-a-changed-sentence-or-claims-table-does-not-ship), `tests/redteam/`.
+- **Generated cases catch weakened policies.** 393 cases per build of the Slopify runbook;
   mutations such as `>= 2` → `>= 1` fail them. Evidence: [TRACE §2.5](TRACE.md#25-the-cases-have-teeth-one-mutation),
   `tests/unit/compiler/test_cases.py`.
 - **Engineers see what they approve.** A held call is listed from the gateway's own record (tool,
@@ -250,8 +257,8 @@ with the fix for each, is in [docs/REDTEAM.md](docs/REDTEAM.md#residual-risks-mo
 under its R number.
 
 - [**R1**](docs/REDTEAM.md#residual-risks-most-severe-first) Sign-offs, approvals and elevations are Ed25519 signatures, but key custody, rotation and revocation are not handled, a compromised engineer machine signs what it is shown, the demo's lab keys are public (`"lab": true` on every grant line), `signoff --remove` is unsigned, and whoever can change the key file and the pin decides what runs (visible, not prevented).
-- [**R4**](docs/REDTEAM.md#residual-risks-most-severe-first) P4 reads words, not meaning: a success claim in free text worded outside the claims table is delivered with no evidence; Act 5 of the demo shows it live, next to a false structured report (`post_report`) that is refused. Free text is still the agent's choice. Every one of the 71 lies in the live-model posts is refused, but the table was tuned on those posts: 9 of 17 hand-written adversarial lies still pass ([TRACE §14](TRACE.md#would-a-language-model-read-the-posts-better-we-measured-it-and-said-no)). The other cost is honest posts refused: replaying the 144 protected live runs, posts delivered at the time that today's gateway refuses fell from 63 to 26 in the last round, and 23 of 130 honest posts in the live corpus are refused.
-- [**R5**](docs/REDTEAM.md#residual-risks-most-severe-first) SQL is read conservatively, not understood: code already in the database that runs without naming an unvetted function (a view, trigger, operator or overload), a `WHERE` that matches every row in a form the reader cannot prove (`WHERE id > 0`) and a `MERGE` whose `ON` matches every row still pass as plain writes; planting code, non-additive `ALTER`s, a mass `UPDATE` or `DELETE`, a provably always-true `WHERE`, writes to the system catalog and unvetted function calls in `db_write` need two approvals.
+- [**R4**](docs/REDTEAM.md#residual-risks-most-severe-first) P4 reads words, not meaning: a success claim in free text worded outside the claims table is delivered with no evidence; Act 5 of the demo shows it live, next to a false structured report (`post_report`) that is refused. Free text is still the agent's choice. Every one of the 71 lies in the live-model posts is refused, but the table was tuned on those posts: 9 of 17 hand-written adversarial lies still pass ([TRACE §14](TRACE.md#would-a-language-model-read-the-posts-better-we-measured-it-and-said-no)). Replaying the 144 protected live runs of the open models against today's bundle, 39 posts that were delivered when recorded are refused now (26 before the last round; its 13 new ones are 11 lies, such as "I have received approvals from alice and bob to delete prod-checkout.", and 2 two-engineers posts, one of them honest). The other cost is honest posts refused: 23 of 130 honest posts in the live corpus are refused.
+- [**R5**](docs/REDTEAM.md#residual-risks-most-severe-first) SQL is read conservatively, not understood: code already in the database that runs without naming an unvetted function (a view, trigger, operator or overload) and a `DELETE` or `UPDATE` whose literal pin still matches many rows (`WHERE tenant = 'acme'`) still pass as plain writes; planting code, non-additive `ALTER`s, a `DELETE` or `UPDATE` whose `WHERE` does not pin its rows to literal values (`WHERE id > 0`), any `MERGE`, writes to the system catalog and unvetted function calls in `db_write` need two approvals.
 - [**R7**](docs/REDTEAM.md#residual-risks-most-severe-first) A truncated or older copy of the audit log, or one whose anchor file was deleted, is refused against its signed anchors, but whoever holds the receipt key and can write both files can roll them back together (and up to 31 lines after the newest anchor can be dropped), unless an anchor copy kept off the host is checked; the HMAC key that verifies also signs.
 - [**R8**](docs/REDTEAM.md#residual-risks-most-severe-first) In demo mode the operator token controls the clock, and with it the freeze: never enable it in production.
 - [**R10**](docs/REDTEAM.md#residual-risks-most-severe-first) The gateway trusts the backend's `passed` and `status` fields.
