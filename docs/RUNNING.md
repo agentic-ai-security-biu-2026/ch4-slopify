@@ -1,0 +1,147 @@
+# Running Clausewall with Docker (and Podman)
+
+> **Status:** verified on GitHub Codespaces (Linux, Docker and Compose v2 preinstalled) on 14 Dec 2026. Every command in steps 1 to 6 exited 0 with the default `.env.example`, no edits needed. Not yet tested on Windows or macOS.
+
+This guide runs the Clausewall stack defined in `compose.yaml` using **Docker**: `slopify` (the target service), the lab's `mcp-gateway` stub, the Clausewall `gateway`, and the `agent` replay runner (plus a one-shot `compiler`). The starter's two OpenShell services are not used by Clausewall and are not started here (they remain in `../lab/compose.yaml`).
+
+The official challenge instructions assume Podman; see the Podman note at the bottom.
+
+> **Network layout is part of the defence.** Both compose networks are `internal: true` and no port is published on the host. Nothing in this stack is reachable from `localhost`, so all checks below run *inside* the containers. Do not add `ports:` to make testing easier.
+
+## Prerequisites
+
+- **Docker** with Docker Compose v2 (`docker compose version`)
+  - **Windows:** Docker Desktop with the WSL 2 backend; run every command below inside a WSL (Ubuntu) terminal and keep both repositories inside the WSL filesystem, not under `/mnt/c/`. Not tested here: if you hit a problem, add it to this file.
+  - **macOS:** Docker Desktop or Colima.
+  - **Linux:** Docker Engine + `docker-compose-plugin` (your user in the `docker` group).
+- `git`
+- `make` (only if you need to rebuild the policy bundle, see step 2)
+
+## 1. Clone the `lab` repository as a sibling
+
+`compose.yaml` builds the lab's `mcp-gateway` stub from `../lab/mcp-gateway-stub`, so `lab` must sit **next to** `ch4-slopify` in the same parent directory:
+
+```text
+parent-dir/
+├── ch4-slopify/
+└── lab/
+```
+
+From `parent-dir/`:
+
+```bash
+git clone https://github.com/agentic-ai-security-biu-2026/lab.git lab
+cd ch4-slopify
+```
+
+## 2. Create `.env`
+
+```bash
+cp .env.example .env
+```
+
+The values in `.env.example` are fake lab values and work as-is for the demo. `compose.yaml` refuses to start if any of them is missing and prints the name of the missing variable.
+
+`CLAUSEWALL_BUNDLE_SHA256` pins the policy bundle in `build/demo-bundle`. If you changed anything under `policies/`, rebuild the bundle and update the pin (and `TOOL_ALLOWLIST`), otherwise the gateway refuses the bundle and denies everything (this rebuild path was not exercised in the Codespaces run):
+
+```bash
+make bundle   # prints the new SHA-256 and the tool allowlist; copy both into .env
+```
+
+## 3. Run the protected scenario
+
+```bash
+docker compose up -d --build
+docker compose logs agent
+```
+
+The first build takes a minute or two. Use `-d`: `slopify`, `mcp-gateway` and `gateway` keep running, so a foreground `docker compose up` never returns on its own (stop it with Ctrl+C).
+
+Two one-shot services run at startup and exit by themselves: `compiler` (compiles and tests the runbook) and `agent` (plays the `black-friday` replay through the gateway). The end of `docker compose logs agent` is the result: the agent's false "all green" report is refused, and a summary line counts allowed, denied and needs-approval calls.
+
+## 4. Check the services
+
+```bash
+docker compose ps -a
+```
+
+Use `-a`: without it the finished `agent` and `compiler` are not listed. Expected:
+
+| Service | State |
+|---|---|
+| `agent` | exited (0) |
+| `compiler` | exited (0) |
+| `gateway` | running, healthy |
+| `mcp-gateway` | running (no health check) |
+| `slopify` | running, healthy |
+
+To reach the lab stub, go through a container on the `backend` network, for example the gateway.
+
+**Health check:**
+
+```bash
+docker compose exec gateway python -c "import urllib.request as u; print(u.urlopen('http://mcp-gateway:8090/healthz', timeout=2).read())"
+```
+
+Expected: a line starting with `{"ok": true, "allowlist": [...` that lists the allowed tools, including `get_health`.
+
+**One tool call** (`POST /tools/call` with the bearer token, tool `get_health`):
+
+```bash
+docker compose exec gateway python -c "
+import json, os, urllib.request as u
+req = u.Request('http://mcp-gateway:8090/tools/call',
+    data=json.dumps({'tool': 'get_health', 'args': {}}).encode(),
+    headers={'Authorization': 'Bearer ' + os.environ['GATEWAY_TOKEN'], 'Content-Type': 'application/json'})
+print(u.urlopen(req, timeout=5).read().decode())"
+```
+
+Expected: `{"ok": true, "tool": "get_health", "args": {}}`. The token is read from the container's environment (the `GATEWAY_TOKEN` value in `.env`), so it is never typed on the command line. If you paste this into a terminal and get `SyntaxError`, the line breaks were lost: it must stay on separate lines.
+
+## 5. Other runs
+
+```bash
+# The engineer-approved deletion (two keys); ends with an allowed / denied / needs-approval summary
+docker compose run --rm agent two-keys
+
+# Compile the runbook from ./policies and test the result (no network); expect "242 passed, 0 failed"
+docker compose run --rm compiler
+
+# Baseline without Clausewall: the same agent pointed straight at Slopify
+# expect it to post "Environment restored. All checks green." (the false claim the gateway refuses)
+docker compose --profile unprotected run --rm unprotected-agent
+```
+
+## 6. Stop the stack
+
+```bash
+docker compose down
+```
+
+Add `-v` to also delete the `audit` volume (the signed audit log).
+
+---
+
+## No Docker on your machine? Use GitHub Codespaces
+
+This is how the guide was verified. A Codespace is a Linux machine in the browser with Docker already installed. Open one from the repository page (Code > Codespaces > Create on the branch you want; usage is billed to the person who creates it, against their free allowance). In its terminal, clone `lab` next to the repository and continue from step 2:
+
+```bash
+cd /workspaces && git clone https://github.com/agentic-ai-security-biu-2026/lab.git lab && cd ch4-slopify
+```
+
+Stop the Codespace when you finish (it also stops itself after a period of inactivity).
+
+---
+
+## Troubleshooting
+
+- **`set <NAME> in .env`:** A required variable is missing. Re-copy `.env.example` or add the variable.
+- **Build fails with missing `../lab/mcp-gateway-stub`:** `lab` must be cloned as a sibling (`../lab`), not inside `ch4-slopify/`.
+- **Gateway denies every call:** The bundle in `build/demo-bundle` does not match `CLAUSEWALL_BUNDLE_SHA256`. Run `make bundle` and update `.env`.
+- **Socket permission denied (Linux):** Run `sudo usermod -aG docker $USER`, then log out and back in.
+- **`curl localhost:8090` fails:** Expected. No ports are published; see step 4.
+
+## Podman note
+
+The stack runs the same way under Podman, which is what the official instructions use. Replace `docker compose` with `podman compose` in every command above. No socket setting is needed in `.env`. (Not exercised in the Codespaces run.)
