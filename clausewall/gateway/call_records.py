@@ -66,6 +66,7 @@ def call_end(call: Call, env: str, writes: bool, started: int, reply: BackendRep
         checks_passed=judged.passed,
         health=tuple((name, reading.status) for name, reading in judged.readings.items()),
         running_config=judged.running,
+        unanswered=reply.result_sha256 is None and not reply.ok,
         replaces_config=replaces_environment(call),
         other_configs=judged.other_configs,
     )

@@ -52,7 +52,8 @@ class Seen:
 
 @dataclass(frozen=True)
 class WriteMark:
-    """Changes to one environment: when the last one finished, and how many are still running."""
+    """Changes to one environment: when the last one finished, and how many are still running or
+    got no answer (they may still land)."""
 
     last_tick: int
     in_flight: int = 0
@@ -134,6 +135,7 @@ class CallEnd:
     # (env, status) readings of get_health and list_environments, as ``attesting.judge`` made them
     health: tuple[tuple[str, str], ...] = ()
     running_config: str | None = None  # a config change: what the checker saw running after it
+    unanswered: bool = False  # the backend gave no readable answer: the call may still take effect
     replaces_config: bool = False  # it deletes or recreates ``env``: any config may follow
     # the environments the checker saw run a config the gateway did not send
     other_configs: frozenset[str] = frozenset()
@@ -320,12 +322,13 @@ def begin_call(
     return replace(state, tick=tick, writes=marks, changed_by=changed), tick
 
 
-def _finish_write(state: GatewayState, env: str) -> GatewayState:
+def _finish_write(state: GatewayState, env: str, unanswered: bool) -> GatewayState:
     """A change finished, whatever its outcome: a failed or unrecorded one may still have changed
-    the environment, so every observation made before now is stale."""
+    the environment, so every observation made before now is stale. One that got no answer stays
+    in flight until the gateway restarts: it may still land, so no later reading is trusted."""
     tick = state.tick + 1
     mark = state.writes.get(env, WriteMark(0))
-    marks = {**state.writes, env: WriteMark(tick, max(mark.in_flight - 1, 0))}
+    marks = {**state.writes, env: WriteMark(tick, max(mark.in_flight - (not unanswered), 0))}
     return replace(state, tick=tick, writes=marks)
 
 
@@ -415,7 +418,7 @@ def finish_call(
     if end.writes and end.env != PLATFORM_TARGET:
         before = state.writes.get(end.env, WriteMark(0))
         overlapped = before.in_flight > 1 or before.last_tick > end.started
-        state = _sent_config(_finish_write(state, end.env), end, overlapped)
+        state = _sent_config(_finish_write(state, end.env, end.unanswered), end, overlapped)
     if end.ok and end.health:
         state = _latest_health(state, end)
     if end.other_configs:

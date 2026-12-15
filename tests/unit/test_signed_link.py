@@ -111,3 +111,9 @@ def test_a_signature_carries_nothing_beside_itself() -> None:
     assert signature_problem(public, "witness", payload, signature) is None
     assert signature_problem(public, "witness", payload, {**signature, "note": "x"}) is not None
     assert signed_link.MAX_ANSWER_BYTES < signed_link.MAX_BODY_BYTES
+
+
+def test_a_content_length_of_thousands_of_digits_is_no_length() -> None:
+    handler = JsonHandler.__new__(JsonHandler)
+    handler.headers = {"Content-Length": "9" * 5000}  # type: ignore[assignment]
+    assert handler.read_body() is None

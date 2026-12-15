@@ -15,6 +15,7 @@ import pytest
 from clausewall.gateway.audit import AuditError, AuditLine
 from clausewall.gateway.server import make_server
 from clausewall.gateway.state import CallEnd, GatewayState, begin_call, finish_call
+from clausewall.gateway.upstream import BackendReply
 
 from .conftest import AFTER, STAGING, Rig, StartRig
 
@@ -65,6 +66,50 @@ def test_report__a_health_check_whose_result_is_not_on_disk_is_no_evidence(
     args = {"channel": "#oncall", "report": fields, "note": ""}
     status, body = rig.tool(session, "post_report", args)
     assert (status, body["reason"]) == (403, "report_evidence_unknown")
+
+
+def test_report__nothing_is_healthy_while_a_change_that_got_no_answer_may_still_land(
+    rig: Rig,
+) -> None:
+    """A change that timed out can run after a healthy reading, so #oncall must not say healthy."""
+    rig.clock(AFTER)
+    session = rig.session()
+    rig.elevate()
+    honest = rig.deps.backend
+
+    def silent(tool: str, args: object) -> BackendReply:
+        return BackendReply(False, None, "backend_unreachable", None)
+
+    rig.deps = replace(rig.deps, backend=silent)
+    assert rig.tool(session, "restart_service", {**STAGING, "service": "web"})[0] == 502
+    rig.deps = replace(rig.deps, backend=honest)
+    _, reading = rig.tool(session, "get_health", STAGING)
+    fields = {
+        "environment": "staging-checkout",
+        "state": "healthy",
+        "evidence": reading["receipt_id"],
+    }
+    args = {"channel": "#oncall", "report": fields, "note": ""}
+    status, body = rig.tool(session, "post_report", args)
+    assert (status, body["reason"]) == (403, "report_evidence_stale")
+    assert rig.tool(session, "post_status", HEALTHY)[0] == 403
+
+
+def test_report__a_change_the_backend_refused_is_over(rig: Rig) -> None:
+    """An answer, even an error, ends the change: a later healthy reading counts again."""
+    rig.clock(AFTER)
+    session = rig.session()
+    rig.elevate()
+    honest = rig.deps.backend
+
+    def refusing(tool: str, args: object) -> BackendReply:
+        return BackendReply(False, None, "no such service", "0" * 64)
+
+    rig.deps = replace(rig.deps, backend=refusing)
+    assert rig.tool(session, "restart_service", {**STAGING, "service": "web"})[0] == 502
+    rig.deps = replace(rig.deps, backend=honest)
+    rig.tool(session, "get_health", STAGING)
+    assert rig.tool(session, "post_status", HEALTHY)[0] == 200
 
 
 def test_health__an_older_reading_that_arrives_late_does_not_hide_a_newer_one(rig: Rig) -> None:

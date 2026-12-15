@@ -20,6 +20,7 @@ from clausewall.signing import EngineerKeys, verify
 KEY_BYTES = 32
 MAX_ANSWER_BYTES = 1 << 16
 MAX_BODY_BYTES = 4 * 1024 * 1024
+MAX_LENGTH_DIGITS = 20
 SOCKET_TIMEOUT_SECONDS = 5
 Answer = tuple[int, bytes]
 _SIGNATURE_KEYS = {"alg", "key_id", "value"}
@@ -167,7 +168,9 @@ class JsonHandler(BoundedHandler):
     def read_body(self) -> bytes | None:
         """The whole body, or None: no usable Content-Length, or it does not come in time."""
         length = self.headers.get("Content-Length", "")
-        if not length.isascii() or not length.isdigit() or int(length) > MAX_BODY_BYTES:
+        if not length.isascii() or not length.isdigit() or len(length) > MAX_LENGTH_DIGITS:
+            return None  # int() raises on thousands of digits
+        if int(length) > MAX_BODY_BYTES:
             return None
         return self.read_exactly(int(length))
 
