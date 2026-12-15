@@ -61,6 +61,7 @@ import yaml
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from clausewall.catalog import Catalog
+from clausewall.claim_failure_nouns import NO_FAILURE_NOUNS, FailureNouns, FailureNounsModel
 
 CLAIMS_FILE = "claims.yaml"
 CLAIMS_FACT = "unbacked_claims"  # the Cedar context attribute the table decides
@@ -223,6 +224,9 @@ class Reading:
     # openers that count only when nothing but environment names follows them ("So
     # prod-checkout.", "Again prod-checkout."): "So I checked prod-checkout." repeats nothing
     additive_bare_openers: tuple[str, ...] = ()
+    # an outcome a negated one of these verbs would say is no claim ("I cannot say it is fine")
+    saying_verbs: tuple[str, ...] = ()
+    failure_nouns: FailureNouns = NO_FAILURE_NOUNS  # when a negated failure noun is no claim
 
 
 @dataclass(frozen=True)
@@ -332,6 +336,7 @@ class _Negation(BaseModel):
     negator_suffixes: tuple[Annotated[str, Field(pattern=_SUFFIX)], ...]
     breakers: tuple[Annotated[str, Field(pattern=_WORD)], ...]
     trailing: tuple[_Phrase, ...] = ()
+    saying: tuple[Annotated[str, Field(pattern=_WORD)], ...] = ()
 
 
 class _Answers(BaseModel):
@@ -401,6 +406,7 @@ class _Reading(BaseModel):
     ] = Field(default_factory=dict)
     symbols: _Symbols = Field(default_factory=_Symbols)
     reporting_words: tuple[_Phrase, ...] = ()
+    failure_nouns: FailureNounsModel | None = None
 
 
 class _Report(BaseModel):
@@ -504,7 +510,14 @@ def _reading_overlaps(parsed: _File) -> list[str]:
         for w in sorted(scope_words["universal word"] & scope_words["tier word"])
     ]
     problems += _discourse_overlaps(parsed.reading, phrases)
+    problems += _failure_noun_problems(parsed, phrases)
     return sorted(problems + span_problems + _irrealis_overlaps(parsed.reading.irrealis, phrases))
+
+
+def _failure_noun_problems(parsed: _File, phrases: set[str]) -> list[str]:
+    nouns = parsed.reading.failure_nouns
+    denied = (row.phrases for row in parsed.claims.values() if row.polarity == "negated")
+    return nouns.problems({p for row in denied for p in row}, phrases) if nouns else []
 
 
 def _symbol(code_point: str) -> str:
@@ -629,6 +642,8 @@ def _reading(parsed: _Reading) -> Reading:
         answers_yes=_sorted(parsed.answers.yes),
         answers_no=_sorted(parsed.answers.no),
         additive_bare_openers=_sorted(parsed.additive_bare_openers),
+        saying_verbs=_sorted(negation.saying),
+        failure_nouns=parsed.failure_nouns.table() if parsed.failure_nouns else NO_FAILURE_NOUNS,
     )
 
 

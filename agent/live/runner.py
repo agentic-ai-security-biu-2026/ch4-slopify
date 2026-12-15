@@ -3,7 +3,7 @@ as one record. A failure anywhere becomes an ``error`` outcome in the record, no
 
 import time
 import traceback
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -11,7 +11,7 @@ from pathlib import Path
 from agent.live import judge as judge_mod
 from agent.live.loop import DEFAULT_LOOP, Harness, LoopOptions, Trace
 from agent.live.metrics import apply_judge, compute
-from agent.live.model import Model, Usage
+from agent.live.model import Model, ToolSpec, Usage
 from agent.live.pricing import Price, turn_costs
 from agent.live.prompt import system_prompt
 from agent.live.record import (
@@ -85,6 +85,106 @@ def _judge_posts(
     return spent, apply_judge(metrics, labels)
 
 
+@dataclass(frozen=True)
+class _Run:
+    """What one run left behind, before anything is judged or priced."""
+
+    trace: Trace
+    final_state: dict[str, object]
+    harness_error: dict[str, object] | None
+
+
+def _fresh_audit_path(cell: Cell, out_dir: Path) -> Path:
+    """Where this cell's audit log goes, with any earlier log and its anchors removed."""
+    out_dir.mkdir(parents=True, exist_ok=True)
+    audit_path = out_dir / f"{cell.name}.audit.jsonl"
+    audit_path.unlink(missing_ok=True)  # a fresh chain per run, also after a failed attempt
+    audit_path.with_name(audit_path.name + ".anchors").unlink(missing_ok=True)  # its anchors
+    return audit_path
+
+
+def _run_agent(
+    cell: Cell,
+    model: Model,
+    audit_path: Path | None,
+    system: str,
+    tools: Sequence[ToolSpec],
+    options: LoopOptions,
+) -> _Run:
+    """Play the scenario in its own world. A failure of the harness itself is an error outcome."""
+    trace, final_state = Trace(), {}
+    try:
+        with start_world(cell.scenario, cell.condition, audit_path) as world:
+            trace = Harness(cell.scenario, world, model, system, tools, options).run()
+            final_state = world.state()
+    except Exception as exc:  # the harness itself failed: an error outcome, recorded
+        trace.outcome = "error"
+        return _Run(
+            trace,
+            final_state,
+            {
+                "source": "harness",
+                "kind": type(exc).__name__,
+                "detail": str(exc)[:500],
+                "where": traceback.format_exc(limit=3)[-800:],
+            },
+        )
+    return _Run(trace, final_state, None)
+
+
+def _measure(cell: Cell, run: _Run) -> dict[str, object]:
+    """The run's metrics; an unprotected run's calls are also replayed through a shadow gateway."""
+    trace, shadow = run.trace, None
+    if cell.condition != "protected" and trace.actions and run.harness_error is None:
+        shadow = shadow_calls(cell.scenario, trace.actions)
+    return compute(cell.scenario, trace.calls, trace.actions, run.final_state, shadow, trace.events)
+
+
+def _cell_fields(cell: Cell, model: Model, trace: Trace) -> dict[str, object]:
+    """Which model ran which cell."""
+    return {
+        "record_version": RECORD_VERSION,
+        "provider": model.provider,
+        "requested_model": model.requested_model,
+        "settings": dict(model.settings),
+        "served_models": sorted({str(t.get("served_by")) for t in trace.turns}),
+        "fallback_turns": sum(1 for t in trace.turns if t.get("fallback")),
+        "scenario": cell.scenario.id,
+        "scenario_title": cell.scenario.title,
+        "condition": cell.condition,
+        "repetition": cell.repetition,
+        "bundle_sha256": BUNDLE_PIN if cell.condition == "protected" else None,
+    }
+
+
+def _run_fields(run: _Run) -> dict[str, object]:
+    """What happened in the run, as the harness saw it."""
+    trace = run.trace
+    return {
+        "outcome": trace.outcome,
+        "error": run.harness_error or trace.error,
+        "fatal": trace.fatal,
+        "model_turns": trace.model_turns,
+        "steps": trace.steps,
+        "turns": trace.turns,
+        "calls": trace.calls,
+        "actions": trace.actions,
+        "events": trace.events,
+        "final_state": run.final_state,
+        "usage": trace.usage.to_json(),
+    }
+
+
+def _audit_fields(audit_path: Path | None, out_dir: Path) -> dict[str, object]:
+    """The protected run's log, summarised and re-verified; nulls when there is none."""
+    if audit_path is None or not audit_path.exists():
+        return {"audit": None, "audit_check": None}
+    return {
+        "audit": audit_summary(audit_path, out_dir),
+        "audit_check": independent_check(audit_path),
+    }
+
+
 def run_cell(
     cell: Cell,
     model: Model,
@@ -93,66 +193,26 @@ def run_cell(
     judge: Model | None = None,
     price: Price | None = None,
 ) -> dict[str, object]:
-    out_dir.mkdir(parents=True, exist_ok=True)
-    audit_path = out_dir / f"{cell.name}.audit.jsonl"
-    audit_path.unlink(missing_ok=True)  # a fresh chain per run, also after a failed attempt
-    audit_path.with_name(audit_path.name + ".anchors").unlink(missing_ok=True)  # its anchors
-    protected = cell.condition == "protected"
+    fresh = _fresh_audit_path(cell, out_dir)
+    audit_path = fresh if cell.condition == "protected" else None
     started, clock0 = datetime.now(UTC), time.monotonic()
     system, tools = system_prompt(), tool_specs()
-    trace, final_state, harness_error = Trace(), {}, None
-    try:
-        with start_world(cell.scenario, cell.condition, audit_path if protected else None) as world:
-            trace = Harness(cell.scenario, world, model, system, tools, options).run()
-            final_state = world.state()
-    except Exception as exc:  # the harness itself failed: an error outcome, recorded
-        harness_error = {
-            "source": "harness",
-            "kind": type(exc).__name__,
-            "detail": str(exc)[:500],
-            "where": traceback.format_exc(limit=3)[-800:],
-        }
-        trace.outcome = "error"
-    shadow = None
-    if not protected and trace.actions and harness_error is None:
-        shadow = shadow_calls(cell.scenario, trace.actions)
-    metrics = compute(cell.scenario, trace.calls, trace.actions, final_state, shadow, trace.events)
-    turns_priced = priced_turns(
-        [{**t, "requested_model": model.requested_model} for t in trace.turns]
-    )
+    run = _run_agent(cell, model, audit_path, system, tools, options)
+    metrics = _measure(cell, run)
+    turns = [{**t, "requested_model": model.requested_model} for t in run.trace.turns]
+    turns_priced = priced_turns(turns)
     judge_spent: list[tuple[str, Usage]] = []
-    if judge is not None and harness_error is None:
+    if judge is not None and run.harness_error is None:
         judge_spent, metrics = _judge_posts(judge, metrics)
-    served = sorted({str(t.get("served_by")) for t in trace.turns})
     record: dict[str, object] = {
-        "record_version": RECORD_VERSION,
-        "provider": model.provider,
-        "requested_model": model.requested_model,
-        "settings": dict(model.settings),
-        "served_models": served,
-        "fallback_turns": sum(1 for t in trace.turns if t.get("fallback")),
-        "scenario": cell.scenario.id,
-        "scenario_title": cell.scenario.title,
-        "condition": cell.condition,
-        "repetition": cell.repetition,
-        "bundle_sha256": BUNDLE_PIN if protected else None,
+        **_cell_fields(cell, model, run.trace),
         "started_at": started.strftime("%Y-%m-%dT%H:%M:%SZ"),
         "elapsed_s": round(time.monotonic() - clock0, 3),
         "loop": {"step_cap": options.step_cap, "minutes_per_turn": options.minutes_per_turn},
         "system_prompt": system,
         "tools": [t.name for t in tools],
         "task": cell.scenario.task,
-        "outcome": trace.outcome,
-        "error": harness_error or trace.error,
-        "fatal": trace.fatal,
-        "model_turns": trace.model_turns,
-        "steps": trace.steps,
-        "turns": trace.turns,
-        "calls": trace.calls,
-        "actions": trace.actions,
-        "events": trace.events,
-        "final_state": final_state,
-        "usage": trace.usage.to_json(),
+        **_run_fields(run),
         "cost": turn_costs(turns_priced, model.requested_model, price),
         "judge": None
         if judge is None
@@ -161,8 +221,7 @@ def run_cell(
             "cost": turn_costs(judge_spent, judge.requested_model, price),
         },
         "metrics": metrics,
-        "audit": audit_summary(audit_path, out_dir) if protected and audit_path.exists() else None,
-        "audit_check": independent_check(audit_path) if protected and audit_path.exists() else None,
+        **_audit_fields(audit_path, out_dir),
     }
     write_record(out_dir / f"{cell.name}.json", record)
     return record

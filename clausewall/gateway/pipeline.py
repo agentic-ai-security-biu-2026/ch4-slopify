@@ -26,7 +26,7 @@ from clausewall.gateway.audit import (
 from clausewall.gateway.config import TokenDigests, token_digest
 from clausewall.gateway.engine import Decision
 from clausewall.gateway.report_form import ReceiptStore
-from clausewall.gateway.state import StateStore
+from clausewall.gateway.state import GatewayState, StateStore
 from clausewall.gateway.upstream import Backend, Preflight
 
 MAX_JSON_DEPTH = 32
@@ -113,15 +113,26 @@ def real_now() -> datetime:
     return datetime.now(UTC).replace(microsecond=0)
 
 
-def gateway_now(deps: Deps) -> tuple[datetime, Clock]:
-    """The simulated time set by the operator (section 4) if any, else the real clock."""
-    simulated = deps.store.snapshot().simulated_now
+def clock_in(deps: Deps, state: GatewayState) -> tuple[datetime, Clock]:
+    """The gateway clock as it reads now, given ``state``: the simulated time set by the operator
+    (section 4) if any, else the real clock. For a step that already holds the state lock."""
+    simulated = state.simulated_now
     return (deps.clock(), "real") if simulated is None else (simulated, "simulated")
 
 
-def stamp_now(deps: Deps, draft: Draft) -> tuple[Draft, datetime]:
-    now, clock = gateway_now(deps)
+def gateway_now(deps: Deps) -> tuple[datetime, Clock]:
+    """``clock_in`` the current state, outside any lock."""
+    return clock_in(deps, deps.store.snapshot())
+
+
+def stamp_in(deps: Deps, draft: Draft, state: GatewayState) -> tuple[Draft, datetime]:
+    """``draft`` stamped with the clock as it reads now (``clock_in``), and that time."""
+    now, clock = clock_in(deps, state)
     return replace(draft, stamp=Stamp(utc_text(now), clock, deps.bundle_sha256)), now
+
+
+def stamp_now(deps: Deps, draft: Draft) -> tuple[Draft, datetime]:
+    return stamp_in(deps, draft, deps.store.snapshot())
 
 
 def new_draft(deps: Deps) -> Draft:

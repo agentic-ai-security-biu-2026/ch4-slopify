@@ -43,6 +43,7 @@ class BuildResult:
     bundle_sha256: str | None  # None: no bundle was written
     orphaned: tuple[str, ...] = ()  # signed clause ids that are no longer in the runbook
     warnings: tuple[Problem, ...] = ()  # across rules, reported but not blocking
+    ignored: tuple[str, ...] = ()  # "file:line: text" of rules-section prose no rule holds
 
     @property
     def unsigned(self) -> tuple[RuleResult, ...]:
@@ -103,6 +104,7 @@ def compile_runbook(root: Path, runbook: Path, policies_dir: Path, out: Path) ->
         sha,
         draft.orphaned,
         draft.warnings,
+        inputs.ignored,
     )
 
 

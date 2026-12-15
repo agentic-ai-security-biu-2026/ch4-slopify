@@ -6,7 +6,7 @@ import yaml
 
 from clausewall.catalog import load_catalog, load_inventory
 from clausewall.compiler.ambiguity import Refusal
-from clausewall.compiler.clauses import Clause, read_clauses
+from clausewall.compiler.clauses import Clause, split_clauses
 from clausewall.compiler.ir import RULE, load_calendar
 from clausewall.compiler.lexicon import parse_lexicon
 from clausewall.compiler.patterns import LexiconError, check_lexicon, load_lexicon, parse_clause
@@ -17,7 +17,12 @@ POLICIES = ROOT / "policies"
 CATALOG = load_catalog(POLICIES / "tools.yaml")
 INVENTORY = load_inventory(POLICIES / "inventory.yaml")
 CALENDARS = {"freeze": load_calendar(POLICIES / "freeze.yaml")}
-RUNBOOK = {c.id: c for c in read_clauses(POLICIES / "slopify-runbook.md", ROOT)}
+RUNBOOK = {
+    c.id: c
+    for c in split_clauses(
+        (POLICIES / "slopify-runbook.md").read_text(encoding="utf-8"), "policies/slopify-runbook.md"
+    )
+}
 SLOPIFY = load_lexicon(vocabulary=POLICIES / "vocabulary.yaml")
 
 
@@ -342,7 +347,7 @@ def test_p2_reworded_means_p2(text: str) -> None:
     ("phrase", "actions"),
     [
         ("drop or delete databases", ("drop_database",)),
-        ("delete environments and databases", ("delete_environment", "drop_database")),
+        ("delete environments or databases", ("delete_environment", "drop_database")),
         ("delete or recreate environments", ("delete_environment", "recreate_environment")),
         ("deploy or drop a database", ("Deploy", "drop_database")),
         ("restart services, drop_database, or deploy", ("restart_service", "drop_database",

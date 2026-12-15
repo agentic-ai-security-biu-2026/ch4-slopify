@@ -86,6 +86,22 @@ def sentences(normalized: str) -> tuple[Span, ...]:
     return (*spans, Span(start, len(normalized)))
 
 
+def _run_start(text: str, start: int, position: int, count: int) -> int:
+    """Where the last ``count`` white-space-separated pieces before ``position`` begin (not
+    before ``start``): no token holds white space, so ``words_before`` needs no more, and a post
+    of n claims in one sentence is read in O(n), not O(n^2). ``position`` when no white space
+    touches it: then no word is linked to it."""
+    at = position
+    if at <= start or not text[at - 1].isspace():
+        return position
+    for _ in range(count):
+        while at > start and text[at - 1].isspace():
+            at -= 1
+        while at > start and not text[at - 1].isspace():
+            at -= 1
+    return at
+
+
 def words_before(
     normalized: str,
     sentence_start: int,
@@ -96,7 +112,7 @@ def words_before(
     """Up to ``count`` words right before ``position`` in its sentence, nearest last, separated
     from each other and from ``position`` only by spaces: any other character (a comma, colon,
     dash, bracket, quote, look-alike punctuation) ends the run."""
-    tail = normalized[sentence_start:position]
+    tail = normalized[_run_start(normalized, sentence_start, position, count) : position]
     words: list[str] = []
     end = len(tail)
     for token in reversed(list(token_pattern.finditer(tail))):
@@ -127,15 +143,47 @@ def has_negator(text: str, reading: Reading) -> bool:
     return bool(_negator_ends(_TOKEN.findall(text), reading))
 
 
-def negated(words: list[str], reading: Reading) -> bool:
+def live_negators(words: list[str], reading: Reading, failure: bool = False) -> list[int]:
+    """Index of the last word of each negator in ``words`` with no breaker word after it. Before
+    a ``failure`` word, the second word of a trailing negator breaks nothing: "no more outage"
+    denies the outage, "no more restored" (than before) does not deny the success."""
+
+    def rest(end: int) -> list[str]:
+        pair = " ".join(words[end : end + 2])
+        return words[end + (2 if failure and pair in reading.trailing_negators else 1) :]
+
+    return [
+        end
+        for end in sorted(set(_negator_ends(words, reading)))
+        if not any(word in reading.negation_breakers for word in rest(end))
+    ]
+
+
+def negated(words: list[str], reading: Reading, failure: bool = False) -> bool:
     """Whether a phrase preceded by ``words`` (from ``words_before``) is negated: exactly one
     negator stands among them with no breaker word after it. Two negators make a claim again."""
-    live = [
-        end
-        for end in set(_negator_ends(words, reading))
-        if not any(word in reading.negation_breakers for word in words[end + 1 :])
-    ]
-    return len(live) == 1
+    return len(live_negators(words, reading, failure)) == 1
+
+
+_SAYING_REACH = 6  # a negator of two words, the saying verb, "that", the subject, an auxiliary
+
+
+def saying_denied(text: str, sentence_start: int, start: int, reading: Reading) -> bool:
+    """Whether the phrase at ``start`` is what a negated saying verb would say ("I cannot say
+    prod-checkout is error-free", "unable to confirm that it is healthy"): the one negator, the
+    verb, then at most "that", a one-word subject (hyphens allowed) and an auxiliary. Anything
+    else between keeps the claim ("I cannot say why prod-checkout is healthy")."""
+    if not reading.saying_verbs:
+        return False
+    words = words_before(text, sentence_start, start, _SAYING_REACH, LINKED_TOKEN)
+    ends = live_negators(words, reading)
+    if len(ends) != 1 or words[ends[0] + 1 : ends[0] + 2] == []:
+        return False
+    verb, *said = words[ends[0] + 1 :]
+    if said[:1] == ["that"]:
+        said = said[1:]
+    auxiliary = len(said) < 2 or (len(said) == 2 and said[1] in reading.irrealis.auxiliaries)
+    return verb in reading.saying_verbs and bool(said) and auxiliary
 
 
 def irrealis_reach(rules: Irrealis) -> int:

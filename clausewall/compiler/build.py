@@ -37,7 +37,7 @@ from clausewall.canonical import sha256_hex, utc_text
 from clausewall.catalog import Catalog, Inventory
 from clausewall.claim_table import ClaimTable, ClaimTableError, load_claim_table
 from clausewall.compiler.ambiguity import Refusal
-from clausewall.compiler.clauses import Clause, split_clauses
+from clausewall.compiler.clauses import Clause, split_runbook
 from clausewall.compiler.emit_cedar import (
     emit_entities,
     emit_policies,
@@ -140,6 +140,7 @@ class Inputs:
     keys: EngineerKeys | None  # engineers.pub.yaml of the set; None: no sign-off verifies
     # the sign-off of the shared definitions (definitions.signoff.json), if any
     definitions: Signoff | None = None
+    ignored: tuple[str, ...] = ()  # "file:line: text" of rules-section prose no rule holds
 
 
 @dataclass(frozen=True)
@@ -208,12 +209,13 @@ def check_baseline(text: str) -> frozenset[str]:
     return frozenset(ids)
 
 
-def load_inputs(root: Path, runbook: Path, policies_dir: Path) -> Inputs:
+def load_inputs(root: Path, runbook: Path | None, policies_dir: Path) -> Inputs:
     """Read every data file exactly once; ``sources`` pins each one by the hash of its bytes.
 
     The calendars read are those the set's vocabulary names and that exist beside it; a rule
     naming a calendar that has no file is refused (``unknown_calendar``), never guessed. The
-    claims table is read if the set has one; a claims rule without it cannot be built.
+    claims table is read if the set has one; a claims rule without it cannot be built. With no
+    ``runbook`` there are no clauses: the grammar of the set alone, to read one sentence with.
     """
     core_bytes = LEXICON_PATH.read_bytes()
     vocabulary_path = policies_dir / VOCABULARY_NAME
@@ -226,7 +228,7 @@ def load_inputs(root: Path, runbook: Path, policies_dir: Path) -> Inputs:
     files = _data_files(policies_dir, calendars)
     raw = {name: (policies_dir / name).read_bytes() for name in files}
     raw[VOCABULARY_NAME] = vocabulary_bytes
-    runbook_bytes = runbook.read_bytes()
+    runbook_bytes = runbook.read_bytes() if runbook else b""
     catalog = Catalog.model_validate(yaml.safe_load(raw[TOOLS]))
     inventory = Inventory.model_validate(yaml.safe_load(raw[INVENTORY_NAME]))
     try:
@@ -236,10 +238,10 @@ def load_inputs(root: Path, runbook: Path, policies_dir: Path) -> Inputs:
     claims_yaml = raw.get(CLAIMS)
     claims = _claim_table(claims_yaml, catalog)  # refused before the runbook is split
     keys = _keys(raw.get(KEYS_FILE), inventory)
+    file = _relative(runbook, root) if runbook else ""
+    split = split_runbook(runbook_bytes.decode("utf-8"), file, verb_words(lexicon))
     return Inputs(
-        clauses=split_clauses(
-            runbook_bytes.decode("utf-8"), _relative(runbook, root), verb_words(lexicon)
-        ),
+        clauses=split.clauses,
         catalog=catalog,
         inventory=inventory,
         calendars=_read_calendars(raw, calendars),
@@ -251,6 +253,7 @@ def load_inputs(root: Path, runbook: Path, policies_dir: Path) -> Inputs:
         sources=_source_hashes(root, runbook, runbook_bytes, policies_dir, raw, core_bytes),
         keys=keys,
         definitions=_definitions_signoff(policies_dir),
+        ignored=tuple(f"{file}:{line}: {text}" for line, text in split.ignored),
     )
 
 
@@ -282,7 +285,7 @@ def _claim_table(claims_yaml: bytes | None, catalog: Catalog) -> ClaimTable | No
 
 def _source_hashes(
     root: Path,
-    runbook: Path,
+    runbook: Path | None,
     runbook_bytes: bytes,
     policies_dir: Path,
     raw: Mapping[str, bytes],
@@ -290,7 +293,7 @@ def _source_hashes(
 ) -> dict[str, str]:
     """The sha256 of every input read, keyed by its POSIX path (relative to ``root``; the
     packaged core lexicon's relative to the package root), sorted by path."""
-    sources = {_relative(runbook, root): sha256_hex(runbook_bytes)}
+    sources = {_relative(runbook, root): sha256_hex(runbook_bytes)} if runbook else {}
     sources |= {_relative(policies_dir / n, root): sha256_hex(data) for n, data in raw.items()}
     sources[LEXICON_PATH.relative_to(_PACKAGE_ROOT).as_posix()] = sha256_hex(core_bytes)
     return dict(sorted(sources.items()))
@@ -442,6 +445,17 @@ def parse(inputs: Inputs, clause: Clause) -> AnyRule | Refusal:
     )
 
 
+def read_sentence(sentence: str, policies_dir: Path) -> str | Refusal:
+    """One rule sentence read as a runbook bullet would be: its back-translation, or the
+    refusal. Nothing is written, and no runbook or sign-off is read."""
+    inputs = load_inputs(policies_dir, None, policies_dir)
+    split = split_runbook(f"- **T1** — {sentence}\n", "sentence", verb_words(inputs.lexicon))
+    if len(split.clauses) != 1:
+        raise BuildError("not exactly one rule sentence")
+    rule = parse(inputs, split.clauses[0])
+    return rule if isinstance(rule, Refusal) else _parts(rule, inputs).text
+
+
 def parse_all(inputs: Inputs) -> list[AnyRule | Refusal]:
     """Every clause of the runbook, parsed or refused, in order."""
     return [parse(inputs, c) for c in inputs.clauses]
@@ -511,9 +525,9 @@ def elevation_age_problems(rules: list[AnyRule], claims: ClaimTable | None) -> t
 
 def compile_preview(
     root: Path, runbook: Path, policies_dir: Path, clause_id: str
-) -> tuple[Clause, RuleResult]:
-    """One clause as the build sees it today: the clause as written, and its text, statement
-    and sign-off problem."""
+) -> tuple[Clause, RuleResult, tuple[str, ...]]:
+    """One clause as the build sees it today: the clause as written; its text, statement and
+    sign-off problem; and the runbook's prose that no rule holds (``Inputs.ignored``)."""
     inputs = load_inputs(root, runbook, policies_dir)
     clause = next((c for c in inputs.clauses if c.id == clause_id), None)
     if clause is None:
@@ -521,7 +535,7 @@ def compile_preview(
     rule = parse(inputs, clause)
     if isinstance(rule, Refusal):
         raise BuildError(f"clause {clause_id} does not parse:\n{rule.render()}")
-    return clause, _result(rule, load_signoffs(policies_dir / STORE_NAME), inputs)
+    return clause, _result(rule, load_signoffs(policies_dir / STORE_NAME), inputs), inputs.ignored
 
 
 @dataclass(frozen=True)
@@ -529,6 +543,7 @@ class Signed:
     clause: Clause
     text: str  # the whole back-translation
     statement: str  # what was signed: its head, and the detail by hash
+    ignored: tuple[str, ...] = ()  # the runbook's prose that no rule holds (``Inputs.ignored``)
 
 
 def sign_clause(
@@ -568,7 +583,7 @@ def sign_clause(
         update={"statement_sha256": digest, "signature": signature_record(record)}
     )
     record_signoff(policies_dir / STORE_NAME, clause_id, signoff)
-    return Signed(clause, parts.text, statement)
+    return Signed(clause, parts.text, statement, inputs.ignored)
 
 
 def definitions_preview(root: Path, runbook: Path, policies_dir: Path) -> tuple[str, str | None]:

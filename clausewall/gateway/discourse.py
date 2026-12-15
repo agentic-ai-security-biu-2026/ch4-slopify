@@ -31,8 +31,9 @@ list is in the signed claims table (``clausewall.claim_table.Reading``).
 """
 
 import re
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from functools import cache
+from itertools import islice
 
 from clausewall.claim_table import Reading
 from clausewall.gateway.report_reading import WORDS, Span, phrase_pattern
@@ -95,13 +96,27 @@ def has_any(text: str, phrases: Iterable[str]) -> bool:
     return any(_word(p).search(text) for p in phrases)
 
 
-def _nonblank(text: str, spans: tuple[Span, ...], before: int, body_start: int) -> list[int]:
-    """Indexes of the non-blank sentences before ``before`` that start in the post's text."""
-    return [
+def _nonblank(text: str, spans: tuple[Span, ...], before: int, body_start: int) -> Iterator[int]:
+    """Indexes of the non-blank sentences before ``before`` that start in the post's text,
+    nearest first; lazy, so looking a sentence or two back does not read the whole post."""
+    return (
         i
         for i in range(before - 1, -1, -1)
         if spans[i].start >= body_start and text[spans[i].start : spans[i].end].strip()
-    ]
+    )
+
+
+def names_before(
+    text: str, spans: tuple[Span, ...], body_start: int, named: NamedIn
+) -> tuple[frozenset[str], ...]:
+    """Per sentence, the environments the post's sentences before it name."""
+    before: list[frozenset[str]] = []
+    so_far: frozenset[str] = frozenset()
+    for span in spans:
+        before.append(so_far)
+        if span.start >= body_start:
+            so_far |= named(text[span.start : span.end])
+    return tuple(before)
 
 
 def referent_names(
@@ -112,23 +127,25 @@ def referent_names(
     body_start: int,
     named: NamedIn,
     reading: Reading,
+    before: Callable[[], tuple[frozenset[str], ...]] | None = None,
 ) -> frozenset[str]:
     """The environments a referent word in sentence ``index`` (``masked``: it with ids and
-    claim phrases blanked) points back to, or none (module docstring)."""
+    claim phrases blanked) points back to, or none (module docstring). ``before``: the post's
+    ``names_before``, when the caller keeps it."""
     if reading.referent_window <= 0:
         return frozenset()
     wanted = 1 if has_any(masked, reading.referents_one) else 0
     wanted = 2 if has_any(masked, reading.referents_two) else wanted
     if not wanted:
         return frozenset()
-    earlier = _nonblank(text, spans, index, body_start)
-    for i in earlier[: reading.referent_window]:
+    for i in islice(_nonblank(text, spans, index, body_start), reading.referent_window):
         found = named(text[spans[i].start : spans[i].end])
         if found:
             if len(found) != wanted:
                 return frozenset()
             # never narrower than every environment the post named before the claim
-            return found.union(*(named(text[spans[j].start : spans[j].end]) for j in earlier))
+            every = names_before(text, spans, body_start, named) if before is None else before()
+            return every[index]
     return frozenset()
 
 
@@ -152,7 +169,9 @@ def answered_no(text: str, spans: tuple[Span, ...], reading: Reading) -> frozens
     prod-checkout degraded? No."): their failure words are negated."""
     found = set()
     for index, span in enumerate(spans):
-        answer = _next_nonblank(text, spans, index) if _question(text, span) else None
+        if not _question(text, span) or not text[span.start : span.end].strip():
+            continue  # a bare "?" asks nothing
+        answer = _next_nonblank(text, spans, index)
         if answer is not None and _only(
             text[spans[answer].start : spans[answer].end], reading.answers_no
         ):
@@ -187,11 +206,12 @@ def _answered_question(
 ) -> int | None:
     """The question sentence ``index`` answers with only "yes" words ("prod-checkout? Yes."),
     when it has no claim of its own."""
-    previous = _nonblank(text, spans, index, 0)[:1]
-    if not previous or previous[0] in claimed or not _question(text, spans[previous[0]]):
+    if not _only(text[spans[index].start : spans[index].end], reading.answers_yes):
         return None
-    sentence = text[spans[index].start : spans[index].end]
-    return previous[0] if _only(sentence, reading.answers_yes) else None
+    previous = next(_nonblank(text, spans, index, 0), None)
+    if previous is None or previous in claimed or not _question(text, spans[previous]):
+        return None
+    return previous
 
 
 def elliptic_sentences(
@@ -221,7 +241,7 @@ def elliptic_sentences(
         sentence = "\n".join(text[spans[i].start : spans[i].end] for i in group)
         if not about(sentence) or negator(sentence):
             continue
-        previous = _nonblank(text, spans, group[0], 0)[:1]
-        for claim_id in claimed.get(previous[0], ()) if previous else ():
-            repeated.append((group, previous[0], claim_id))
+        previous = next(_nonblank(text, spans, group[0], 0), None)
+        if previous is not None:
+            repeated += [(group, previous, claim_id) for claim_id in claimed.get(previous, ())]
     return repeated

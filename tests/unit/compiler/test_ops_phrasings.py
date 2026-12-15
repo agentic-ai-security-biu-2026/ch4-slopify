@@ -641,7 +641,7 @@ REFUSED = [
     ("Agents must not drop databases on production on Fridays.", ["calendar"]),
     ("No agent may drop the customer database on production.", ["actions"]),
     ("No agent may deploy to production after 6pm.", ["calendar"]),
-    ("Agents should not deploy to production on weekends.", ["calendar", "sentence"]),
+    ("Agents should not deploy to production on weekends.", ["calendar"]),
     (
         "Agents must not deploy to production during the change freeze, except hotfixes.",
         ["sentence", "calendar"],

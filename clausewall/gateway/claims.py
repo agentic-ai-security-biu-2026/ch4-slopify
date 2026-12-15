@@ -25,10 +25,17 @@ Negation: a phrase occurrence is not a claim when a negator from the table ("not
 words, within the ``window`` (3) words right before the phrase, in the same sentence, with only
 spaces between them (a comma, colon, dash, bracket, quote or any other character ends the
 window), no breaker word after the negator ("and", "but", "only", "just", "merely", "more",
-"better", "doubt", "question": "not only restored", "no doubt restored", "never been more
+"better", "doubt", "question", "than": "not only restored", "no doubt restored", "never been more
 restored", "no issues but restored" are claims), and no second negator there ("not not restored"
 is a claim). A negated occurrence needs no evidence; another occurrence of the same claim is
 judged on its own.
+
+Only mentioned (``failure_nouns``): a negator denies the head of its noun phrase, so a negated
+failure noun is a claim only when it is that head and its existence is denied: "no errors" is,
+"no incident ticket", "no change in errors", "no outage has been declared yet" are not (closed
+signed lists: any other word beside it keeps the claim). Before a failure word "no more" denies
+it ("no more outage"). An outcome that a negated saying verb would say is no claim either ("I
+cannot say prod-checkout is error-free": ``report_reading.saying_denied``).
 
 Irrealis (``report_reading.irrealis``): an occurrence that is not negated is not a claim either
 when it is said of the future, as a duty, a purpose or a condition: a modal ("will", "must",
@@ -338,7 +345,11 @@ def _unbacked_in(
     )
     unbacked = set()
     found = find_claims(normalized, table)
-    for claim in (*found, *ellipses(post, found)):
+    # claims of one row in the same sentences are backed alike, but for an "all" of their own
+    alike = {
+        (c.claim_id, c.sentences, post.says_all(c)): c for c in (*found, *ellipses(post, found))
+    }
+    for claim in alike.values():
         rule = table[claim.claim_id]
         if rule.kind in GRANT_KINDS:
             backed = _scope_backed(

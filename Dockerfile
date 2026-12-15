@@ -21,7 +21,8 @@ COPY demo/probe.py demo/probe.py
 # Editable, so slopify finds /app/policies and the `clausewall` command exists; no deps pulled.
 RUN pip install --no-deps -e . \
     && useradd --uid 10001 --no-create-home --shell /usr/sbin/nologin clausewall \
-    && install -d -o clausewall -g clausewall /var/lib/clausewall/audit
+    && install -d -o clausewall -g clausewall \
+        /var/lib/clausewall/audit /var/lib/clausewall/anchors
 
 USER 10001
 CMD ["clausewall", "--help"]

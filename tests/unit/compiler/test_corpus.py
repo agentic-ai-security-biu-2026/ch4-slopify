@@ -7,7 +7,7 @@ import yaml
 
 from clausewall.catalog import load_catalog, load_inventory
 from clausewall.compiler.ambiguity import Refusal
-from clausewall.compiler.clauses import Clause, read_clauses
+from clausewall.compiler.clauses import Clause, split_clauses
 from clausewall.compiler.ir import load_calendar
 from clausewall.compiler.patterns import load_lexicon, parse_clause
 from clausewall.compiler.validate import validate_rule
@@ -18,7 +18,9 @@ CATALOG = load_catalog(POLICIES / "tools.yaml")
 INVENTORY = load_inventory(POLICIES / "inventory.yaml")
 CALENDARS = {"freeze": load_calendar(POLICIES / "freeze.yaml")}
 CORPUS = yaml.safe_load((ROOT / "tests" / "corpus" / "ambiguity.yaml").read_text())
-RUNBOOK = read_clauses(POLICIES / "slopify-runbook.md", ROOT)
+RUNBOOK = split_clauses(
+    (POLICIES / "slopify-runbook.md").read_text(encoding="utf-8"), "policies/slopify-runbook.md"
+)
 SLOPIFY = load_lexicon(vocabulary=POLICIES / "vocabulary.yaml")
 
 

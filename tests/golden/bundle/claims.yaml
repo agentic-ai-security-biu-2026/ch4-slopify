@@ -36,7 +36,20 @@
 #                     it in the same sentence, with only spaces between, no breaker word between,
 #                     and no second negator there (two negators make a claim again); a failure
 #                     word followed within `window` words of its sentence by one of `trailing`
-#                     is negated too ("prod-checkout was degraded but no more")
+#                     is negated too ("prod-checkout was degraded but no more"), and right
+#                     before one a trailing negator denies it ("no more outage"); an outcome
+#                     that a negated `saying` verb would say is no claim ("I cannot say
+#                     prod-checkout is error-free": only "that", a one-word subject and an
+#                     auxiliary may stand between the verb and the phrase)
+#   failure_nouns     a negator denies the head of its noun phrase, so one of `nouns` (failure
+#                     words of a negated row), negated, is no claim when it is not that head or
+#                     when its handling is what is denied: right before one of `companions` ("no
+#                     incident ticket"); after one of `about` and one of `about_links` ("no
+#                     change in errors"); after a negated `handling` verb and an article ("did
+#                     not open an incident"); before one or more `handled_links` and one of
+#                     `handled` ("no outage has been declared"); after "not", an article and one
+#                     of `origins` ("not an internal fault"), only in a post that also says
+#                     something is failing ("degraded"). Any other word beside it keeps the claim
 #   irrealis          a phrase is not a claim when it is said as future, duty, purpose or
 #                     condition: a modal right before it ("must be restored", "will be done"), "to"
 #                     before an auxiliary or a verb phrase ("to be restored", "to complete the
@@ -128,9 +141,14 @@ claims:
               are online, are up, nominal, ok, okay, operational, stable, up again,
               working as expected, working correctly, working properly, status green,
               error free, errors free, issue free, problem free, fault free, failure free,
-              incident free, trouble free, free of errors, free of issues, free of problems,
-              free of faults, free of failures, free of incidents, free of alerts,
-              no failure, no failures, zero failures]
+              incident free, trouble free, alert free, anomaly free, bug free, defect free,
+              outage free, errorless, faultless, no failure, no failures, zero failures]
+    spans:
+      - head: [clear of, free from, free of]
+        tail: [alert, alerts, anomalies, anomaly, bug, bugs, defect, defects, error, errors,
+               failure, failures, fault, faults, incident, incidents, issue, issues, outage,
+               outages, problem, problems, trouble]
+        gap: 3
   succeeded:
     kind: outcome
     phrases: [finished, succeeded, success, successful, worked]
@@ -142,7 +160,7 @@ claims:
     polarity: negated
     phrases: [broken, degraded, degradation, down, errors, failing, impacted, issues, problems,
               unhealthy, wrong, error, outage, outages, incident, incidents, alert, alerts,
-              fault, faults]
+              fault, faults, amiss, anomaly, anomalies, bug, bugs]
   done:
     kind: completion
     backed_by: [db_write, delete_environment, deploy, drop_database, recreate_environment,
@@ -219,8 +237,30 @@ reading:
     negators: [not, "no", never, nothing, none, neither, nobody, zero, "0", cannot, without, yet to,
                unable to, failed to]
     negator_suffixes: ["n't"]
-    breakers: [and, but, only, just, merely, more, better, doubt, question]
+    breakers: [and, but, only, just, merely, more, better, doubt, question, than]
     trailing: [anymore, any more, no longer, no more]
+    saying: [assert, call, claim, confirm, guarantee, promise, say, verify]
+  failure_nouns:
+    nouns: [alert, alerts, anomalies, anomaly, bug, bugs, degradation, error, errors, fault,
+            faults, incident, incidents, issues, outage, outages, problems]
+    companions: [analysis, assignee, bridge, budget, channel, commander, dashboard, description,
+                 detail, details, id, info, information, lead, manager, metrics, number, owner,
+                 page, policy, postmortem, process, rate, rates, responder, review, room, rule,
+                 rules, runbook, severity, summary, ticket, timeline, tracker, update, updates]
+    about: [access, analysis, change, changes, decline, decrease, detail, details, drop, effect,
+            explanation, improvement, improvements, info, information, insight, movement, news,
+            progress, reduction, update, updates, visibility, word]
+    about_links: [about, from, in, into, of, "on", to, with]
+    handling: [acknowledge, acknowledged, assign, assigned, clear, cleared, close, closed,
+               declare, declared, diagnose, diagnosed, escalate, escalated, explain, explained,
+               file, filed, fix, fixed, investigate, investigated, mitigate, mitigated, open,
+               opened, read, resolve, resolved, send, sent, triage, triaged]
+    articles: [a, an, the]
+    handled: [acknowledged, assigned, cleared, closed, declared, diagnosed, fixed, mitigated,
+              resolved, sent, triaged]
+    handled_links: [are, be, been, can, could, has, have, is, was, were, will, yet]
+    origins: [application, code, config, configuration, database, external, infrastructure,
+              internal, local, network, platform, upstream]
   irrealis:
     window: 3
     modals: [can, must, will]

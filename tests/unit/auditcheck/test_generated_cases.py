@@ -82,5 +82,5 @@ def test_refused_cases_logged_as_allowed_are_flagged(tmp_path: Path) -> None:
         "P3a flagged": 11,  # 8 before re-read cases
         "P3b flagged": 3,
         "P3b not mappable (config hash)": 2,
-        "P4 not mappable (post text)": 158,  # 113, then 128, before the reading rules widened
+        "P4 not mappable (post text)": 163,  # 113, then 128, before the reading rules widened
     }

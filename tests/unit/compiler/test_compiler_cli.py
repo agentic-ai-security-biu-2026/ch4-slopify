@@ -10,7 +10,7 @@ import pytest
 from clausewall.bundle import POLICIES, seal_bundle
 from clausewall.cli_compile import add_compiler_commands
 from clausewall.compiler import build
-from clausewall.compiler.clauses import read_clauses
+from clausewall.compiler.clauses import split_clauses
 from clausewall.signoff_text.backtranslate import STALE
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -43,7 +43,7 @@ def test_compile_prints_each_clause_and_the_bundle(repo: Path, capsys) -> None:
     assert "    Unless: at least 2 different engineers" in out
     assert out.count("sign-off: approved by carol at ") == 5
     assert out.splitlines()[-3:-1] == [
-        "cases: 483 passed, 0 failed, 0 skipped",
+        "cases: 498 passed, 0 failed, 0 skipped",
         "IR and cases: bundle.evidence",
     ]
     assert out.splitlines()[-1].startswith("bundle written: bundle, sha256 ")
@@ -120,7 +120,7 @@ def test_test_bundle_exit_codes(repo: Path, capsys) -> None:
     pin = capsys.readouterr().out.split("sha256 ")[-1].strip()
 
     assert run("test-bundle", "bundle", "--sha256", pin) == 0
-    assert capsys.readouterr().out.endswith("483 passed, 0 failed, 0 skipped\n")
+    assert capsys.readouterr().out.endswith("498 passed, 0 failed, 0 skipped\n")
     assert run("test-bundle", "bundle") == 0  # pinned by its own manifest
     capsys.readouterr()
 
@@ -186,7 +186,9 @@ def test_signoff_refuses_a_clause_that_does_not_parse(repo: Path, capsys) -> Non
 
 def test_a_conflict_names_itself_as_the_cause_not_refused_clauses(repo: Path, capsys) -> None:
     runbook = repo / RUNBOOK
-    p2 = next(c for c in read_clauses(runbook, repo) if c.id == "P2")
+    p2 = next(
+        c for c in split_clauses(runbook.read_text(encoding="utf-8"), RUNBOOK) if c.id == "P2"
+    )
     runbook.write_text(f"{runbook.read_text()}- **P9** — {p2.text}\n", encoding="utf-8")
 
     assert run("compile", "--out", "bundle") == 1

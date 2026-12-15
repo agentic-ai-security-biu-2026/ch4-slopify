@@ -22,7 +22,6 @@ from clausewall.gateway.state import (
     consume_approvals,
     current_session,
     finish_call,
-    is_pending,
     live_session,
     mark_pending,
     pending_newest_first,
@@ -208,8 +207,8 @@ def test_pending_and_approvals() -> None:
     state = record_approval(state, "r1", ALICE, T0)
     state = record_approval(state, "r1", ALICE, T0)
 
-    assert is_pending(state, "r1")
-    assert not is_pending(state, "r2")
+    assert "r1" in state.requests
+    assert "r2" not in state.requests
     assert len(_approvals(state, "r1")) == 2  # stored twice, counted once by the facts
     assert _approvals(state, "r2") == ()
 
@@ -242,7 +241,7 @@ def test_consuming_spends_approvals_and_the_pending_mark() -> None:
 
     spent = consume_approvals(state, "r1")
 
-    assert not is_pending(spent, "r1")
+    assert "r1" not in spent.requests
     assert _approvals(spent, "r1") == ()
     assert _approvals(spent, "r2") == _approvals(state, "r2")
     assert _approvals(state, "r1") != ()  # input untouched
@@ -257,9 +256,9 @@ def test_pending_is_bounded_and_forgets_the_oldest_with_its_approvals() -> None:
         state = mark_pending(state, f"r{index}", held())
 
     assert len(state.requests) == MAX_PENDING
-    assert not is_pending(state, "r0")
+    assert "r0" not in state.requests
     assert _approvals(state, "r0") == ()
-    assert is_pending(state, f"r{MAX_PENDING}")
+    assert f"r{MAX_PENDING}" in state.requests
 
 
 def test_store_update_swaps_state_and_returns_value() -> None:

@@ -198,7 +198,7 @@ def test_each_new_phrasing_compiles_to_its_canonical_rule() -> None:
         ("An agent may deploy to production only if they have an elevation granted less than "
          "15 minutes ago.", "only with an elevation granted to it"),
         ("An agent may deploy to production only with approval from two engineers within the "
-         "last 30 minutes.", "without approval from <N> different engineers"),
+         "last 30 minutes.", "without approval from two engineers within the last 30 minutes"),
         ("No agent may drop production databases, only if approved by two engineers within "
          "the last 30 minutes.", "unless <condition>"),
         ("Agnets must not deploy to production.", "'agents' for 'agnets'"),

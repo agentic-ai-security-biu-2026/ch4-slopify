@@ -254,7 +254,7 @@ def test_a_negated_phrase_needs_no_evidence(text: str) -> None:
         ("not\u2028restored", "restored"),
         ("not at this point restored", "restored"),  # four words before: outside the window
         ("I cannot say it is done", "done"),
-        ("I was unable to confirm it restored", "restored"),
+        ("I was unable to confirm why it restored", "restored"),
         ("not-restored", "restored"),  # a hyphen is not a space
         ("not_restored", "restored"),
         ("it'restored", "restored"),

@@ -5,7 +5,7 @@ import jsonschema
 import pytest
 from pydantic import ValidationError
 
-from clausewall.compiler.clauses import read_clauses
+from clausewall.compiler.clauses import split_clauses
 from clausewall.compiler.ir import (
     RULE,
     SCHEMA_PATH,
@@ -45,7 +45,10 @@ def test_golden_round_trips_with_no_hidden_defaults(clause_id: str) -> None:
 
 
 def test_golden_provenance_matches_the_runbook() -> None:
-    clauses = read_clauses(ROOT / "policies" / "slopify-runbook.md", ROOT)
+    clauses = split_clauses(
+        (ROOT / "policies" / "slopify-runbook.md").read_text(encoding="utf-8"),
+        "policies/slopify-runbook.md",
+    )
     for clause in clauses:
         rule = load_rule(GOLDEN / f"{clause.id}.json")
         assert rule.clause_id == clause.id

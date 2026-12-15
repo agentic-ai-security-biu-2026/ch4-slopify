@@ -3,11 +3,13 @@
 Scope comes from the IR: who (agent, engineer, anyone), which actions (catalog groups or tools,
 expanded through the group hierarchy), where (environment tiers or any resource). The condition
 comes from the IR kind and its parameters, judged on the facts ``timeline.py`` rebuilt from the
-log, at the time the call's own decision line records.
+log, at the time the call's own decision line records, or the later time the rest of the log
+shows it cannot have begun before (``Call.began``).
 """
 
 from collections.abc import Iterator
 
+from clausewall.canonical import utc_text
 from clausewall.compiler.ir import (
     AnyRule,
     ApprovalRule,
@@ -48,11 +50,22 @@ def applies(rule: AnyRule, call: Call, policy: Policy) -> bool:
     return env is not None and policy.tiers.get(env) in rule.resource.tiers
 
 
+def _when(call: Call) -> str:
+    """The line's own time, and the later one the log proves when there is one."""
+    began = call.began
+    if began is None or began == call.entry.at:
+        return f"at {call.entry.get('ts')}"
+    return (
+        f"at {call.entry.get('ts')} by its own line, but by the log it began no earlier than "
+        f"{utc_text(began)}"
+    )
+
+
 def _window(rule: WindowRule, call: Call, policy: Policy) -> Iterator[str]:
-    at = call.entry.at
+    moments = [at for at in (call.entry.at, call.began) if at is not None]
     for window_id, start, end in policy.windows.get(rule.clause_id, ()):
-        if at is not None and start <= at < end:
-            yield f"{call.tool} on {call.resource} at {call.entry.get('ts')}, inside {window_id}"
+        if any(start <= at < end for at in moments):
+            yield f"{call.tool} on {call.resource} {_when(call)}, inside {window_id}"
 
 
 def _approval(rule: ApprovalRule, call: Call, policy: Policy) -> Iterator[str]:
@@ -62,7 +75,7 @@ def _approval(rule: ApprovalRule, call: Call, policy: Policy) -> Iterator[str]:
             a.approver
             for a in call.approvals
             if a.approver != call.principal
-            and is_fresh(call.entry.at, a.issued_at, rule.max_age.seconds)
+            and is_fresh(call.began, a.issued_at, rule.max_age.seconds)
         )
     if len(counted) < rule.approvers.count:
         seen = ", ".join(f"{a.approver} (line {a.line})" for a in call.approvals) or "none"
@@ -84,11 +97,11 @@ def _elevation(rule: ElevationRule, call: Call) -> Iterator[str]:
     ]
     dated = [(e.granted_at, e.line, e) for e in mine if e.granted_at is not None]
     latest = max(dated)[2] if dated else None
-    if latest is None or not is_fresh(call.entry.at, latest.granted_at, rule.max_age.seconds):
+    if latest is None or not is_fresh(call.began, latest.granted_at, rule.max_age.seconds):
         found = f"latest at line {latest.line}" if latest else "no engineer's elevation"
         where = " in this session" if rule.session_bound else ""
         yield (
-            f"{call.tool} on {call.resource} at {call.entry.get('ts')} without an elevation "
+            f"{call.tool} on {call.resource} {_when(call)} without an elevation "
             f"younger than {rule.max_age.seconds // 60} min{where} ({found})"
         )
 

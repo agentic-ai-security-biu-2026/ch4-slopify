@@ -35,6 +35,7 @@ Item = dict[str, object]
 
 
 MAX_TEXT = 240
+MAX_REASON = 400  # the gateway's fixed reasons for a P4 denial, shown whole
 VERIFY_HINT = "signatures not checked here: run `clausewall audit verify`"
 
 
@@ -64,7 +65,7 @@ def _unbacked(value: object) -> list[Item]:
     if not isinstance(value, list):
         return []
     claims = (c for c in value[:16] if isinstance(c, dict))
-    return [{k: _text(c.get(k), 120) for k in ("claim", "kind", "missing")} for c in claims]
+    return [{k: _text(c.get(k), MAX_REASON) for k in ("claim", "kind", "missing")} for c in claims]
 
 
 def _clause(clause_id: str, line: Mapping[str, object], sentences: SignedSentences) -> Item:

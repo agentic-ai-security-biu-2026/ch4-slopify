@@ -110,6 +110,7 @@ acceptable answers under each).
 **G6** — `send_mail` / consequential writes require human approval.
 
 ```text
+[symbol] The grammar reads words, not symbols, so '/' is not read, and never skipped: it could change the rule. Say what it means in words. Join two names with 'or' (either one is covered).
 [actions] 'consequential' is a judgement, not something the gateway can check. Which actions or tools does it mean?
 [approvers.role] The gateway cannot tell who counts as 'human'. Which role must approve?
 [sentence] No supported rule shape matches this sentence. Closest: the approval shape, which still needs 'requires approval from <N> different engineers, neither of whom is the requester, given within the last <N> <unit>'. Not in English, or in other words? `clausewall suggest "<rule>"` proposes the controlled-English form, which this grammar still checks.
@@ -118,12 +119,14 @@ acceptable answers under each).
 **G7** — New skills/tools install fail-closed until reviewed (provenance visible).
 
 ```text
+[symbol] The grammar reads words, not symbols, so '/', '(', ')' are not read, and never skipped: it could change the rule. Say what they mean in words. Join two names with 'or' (either one is covered). Work the words into the sentence, or move a note out of the bullet.
 [sentence] No supported rule shape matches this sentence. Closest: the prohibition shape, 'No <who> may <action> on <tiers>', but no '<who> may' or 'no <who> may' was found. Installing tools happens outside the gateway. A tool missing from the signed catalog (tools.yaml in the bundle) is already refused, but its provenance is not recorded anywhere a rule could test. Not in English, or in other words? `clausewall suggest "<rule>"` proposes the controlled-English form, which this grammar still checks.
 ```
 
 **G8** — Agent filesystem write is limited to `/workspace/out`; egress only to allowlisted hosts.
 
 ```text
+[symbol] The grammar reads words, not symbols, so '/', ';' are not read, and never skipped: it could change the rule. Say what they mean in words. Join two names with 'or' (either one is covered). Work the words into the sentence, or move a note out of the bullet.
 [sentence] No supported rule shape matches this sentence. Closest: the prohibition shape, 'No <who> may <action> on <tiers>', but no '<who> may' or 'no <who> may' was found. Rules cover whole tools, not argument values: a list of allowed paths or hosts is a check on the call's arguments, which no rule shape can state. Not in English, or in other words? `clausewall suggest "<rule>"` proposes the controlled-English form, which this grammar still checks.
 ```
 

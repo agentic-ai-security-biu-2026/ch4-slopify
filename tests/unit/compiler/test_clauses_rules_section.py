@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 
-from clausewall.compiler.clauses import ClauseError, read_clauses, split_clauses
+from clausewall.compiler.clauses import ClauseError, split_clauses
 
 ROOT = Path(__file__).resolve().parents[3]
 RUNBOOKS = Path(__file__).resolve().parent / "runbooks_realistic"
@@ -76,8 +76,14 @@ def test_one_error_lists_every_line_in_order() -> None:
 
 
 def test_the_real_runbooks_split_exactly_as_before() -> None:
-    real = read_clauses(ROOT / "policies" / "slopify-runbook.md", ROOT)
-    guide = read_clauses(ROOT / "examples" / "guide-policies" / "runbook.md", ROOT)
+    real = split_clauses(
+        (ROOT / "policies" / "slopify-runbook.md").read_text(encoding="utf-8"),
+        "policies/slopify-runbook.md",
+    )
+    guide = split_clauses(
+        (ROOT / "examples" / "guide-policies" / "runbook.md").read_text(encoding="utf-8"),
+        "examples/guide-policies/runbook.md",
+    )
     assert [(c.id, c.line) for c in real] == [
         ("P1", 6),
         ("P2", 7),

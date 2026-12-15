@@ -56,7 +56,7 @@ def test_hebrew_input_gets_an_accepted_proposal(grammar: Grammar) -> None:
 
 def test_refusal_questions_are_fed_back_then_accepted(grammar: Grammar) -> None:
     result, model = _run(
-        grammar, ["<rule>Agents should not touch prod.</rule>", f"<rule>{GOOD}</rule>"]
+        grammar, ["<rule>Agents should avoid touching prod.</rule>", f"<rule>{GOOD}</rule>"]
     )
     assert result.accepted is not None and len(result.attempts) == 2
     assert (

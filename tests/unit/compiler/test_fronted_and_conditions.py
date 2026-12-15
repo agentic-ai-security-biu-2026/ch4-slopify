@@ -222,12 +222,14 @@ def test_a_negated_prohibition_says_it_grants() -> None:
 
 def approval(count: int, principal: str):  # type: ignore[no-untyped-def]
     rule = read(
-        f"No {'one' if principal == 'anyone' else principal} may deploy to production without "
+        "No one may deploy to production without "
         "approval from two engineers within the last 30 minutes."
     )
     assert not isinstance(rule, Refusal), rule.render()
     data = rule.model_dump(mode="json")
-    return RULE.validate_python({**data, "approvers": {**TWO, "count": count}})
+    return RULE.validate_python(
+        {**data, "principal": principal, "approvers": {**TWO, "count": count}}
+    )
 
 
 @pytest.mark.parametrize(("count", "principal"), [(4, "agent"), (1000, "anyone"), (3, "engineer")])

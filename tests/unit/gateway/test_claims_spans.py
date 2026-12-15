@@ -54,7 +54,7 @@ def test_the_spans_are_signed_data() -> None:
         on_record.tail
     )
     assert "noted" not in on_record.tail  # "Approvals from Alice and Bob noted." relays a ticket
-    spanned = {"approved", "elevated", "restored"}
+    spanned = {"approved", "elevated", "fine", "restored"}
     assert all(not rule.spans for cid, rule in CLAIMS.items() if cid not in spanned)
 
 

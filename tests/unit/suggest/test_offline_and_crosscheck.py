@@ -25,6 +25,12 @@ TIERS = ("development", "production", "staging")
 
 
 def rule(text: str) -> AnyRule:
+    """``text`` parsed. The grammar refuses a rule about engineers alone, so one is made from
+    the same rule about agents: the cross-check must still catch it."""
+    if text.startswith("No engineer may"):
+        return rule(text.replace("engineer", "agent", 1)).model_copy(
+            update={"principal": "engineer"}
+        )
     parsed = parse(INPUTS, Clause("S1", text, "s", 1, "0" * 64))
     assert not isinstance(parsed, Refusal), parsed.render()
     return parsed

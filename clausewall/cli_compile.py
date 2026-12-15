@@ -1,14 +1,15 @@
-"""`clausewall compile`, `signoff` and `test-bundle`, registered on the main parser's subcommands.
+"""`clausewall compile`, `try`, `signoff` and `test-bundle`, for the main parser.
 
 Exit codes of `compile`: 0 bundle written, 1 a clause is refused or the input is unusable,
 2 a rule is not signed off over its current back-translation, or a signed clause is no longer in
 the runbook (until `signoff --remove` retires it), 3 a generated case failed against
 the staged bundle (nothing is written). `test-bundle`: 0 every case passed, 1 the bundle or its
-inputs are unusable, 3 a case failed.
+inputs are unusable, 3 a case failed. `try`: 0 the sentence reads as a rule, 1 it is refused.
 """
 
 import argparse
 import json
+from collections.abc import Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -16,10 +17,12 @@ from clausewall.bundle import MANIFEST, BundleError
 from clausewall.canonical import utc_text
 from clausewall.cases import render_results
 from clausewall.cases.gate import BuildResult, check_bundle, compile_runbook, evidence_dir
+from clausewall.compiler.ambiguity import Refusal
 from clausewall.compiler.build import (
     RuleResult,
     compile_preview,
     definitions_preview,
+    read_sentence,
     remove_signoff,
     sign_clause,
     sign_definitions,
@@ -37,6 +40,15 @@ CASES_FAILED = 3
 
 def _indent(text: str) -> str:
     return "\n".join(f"    {line}" for line in text.rstrip("\n").splitlines())
+
+
+def _ignored(ignored: Sequence[str]) -> list[str]:
+    """One warning per paragraph of the rules section that belongs to no rule."""
+    return [
+        f"warning [ignored text] {text}\n    This text is in no rule, so nothing enforces it. If "
+        "it limits or suspends a rule, write it in that rule's bullet."
+        for text in ignored
+    ]
 
 
 def _status(rule: RuleResult) -> str:
@@ -99,7 +111,7 @@ def _compile(args: argparse.Namespace) -> int:
         return 1
     summary, code = _summary(result, args.out)
     warnings = [f"warning [{w.slot}] {w.message}" for w in result.warnings]
-    print("\n".join([*_report(result), *warnings, *summary]))
+    print("\n".join([*_report(result), *_ignored(result.ignored), *warnings, *summary]))
     return code
 
 
@@ -129,7 +141,7 @@ def _remove(args: argparse.Namespace) -> int:
 def _show(args: argparse.Namespace) -> int:
     """Print what ``signoff`` would sign, signing nothing."""
     try:
-        clause, result = compile_preview(
+        clause, result, ignored = compile_preview(
             Path.cwd(), args.runbook, args.policies_dir, args.clause_id
         )
     except _INPUT_ERRORS as exc:
@@ -139,7 +151,7 @@ def _show(args: argparse.Namespace) -> int:
     if args.full:
         print(f"Back-translation, whole:\n{_indent(result.text)}")
     print(f"Statement to sign:\n{_indent(result.statement)}")
-    print(f"Sign-off now: {_status(result)}")
+    print("\n".join([f"Sign-off now: {_status(result)}", *_ignored(ignored)]))
     return 0
 
 
@@ -200,6 +212,8 @@ def _signoff(args: argparse.Namespace) -> int:
         f"Signed by {args.signer} at {signed_at} with Ed25519 (exactly the statement above; "
         "the detail is bound by its sha256)."
     )
+    if signed.ignored:
+        print("\n".join(_ignored(signed.ignored)))
     return 0
 
 
@@ -235,6 +249,26 @@ def _test_bundle(args: argparse.Namespace) -> int:
     return 0 if all(result.passed for result in results) else CASES_FAILED
 
 
+def _try(args: argparse.Namespace) -> int:
+    """Read one sentence as a runbook bullet would be read; write and sign nothing."""
+    sentence = args.sentence.strip()
+    if not sentence or len(sentence.splitlines()) != 1:
+        print("NOT TRIED: give exactly one rule sentence, on one line")
+        return 1
+    try:
+        read = read_sentence(sentence, args.policies_dir)
+    except _INPUT_ERRORS as exc:
+        print(f"NOT TRIED: {exc}")
+        return 1
+    if isinstance(read, Refusal):
+        print(f"Refused: {sentence}")
+        print("\n".join(read.render().splitlines()[1:]))
+        return 1
+    print(f"Reads as a rule: {sentence}\n{_indent(read)}")
+    print("This is the read-back an engineer would sign. Nothing was written or signed.")
+    return 0
+
+
 def _inputs(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--runbook", type=Path, default=DEFAULT_RUNBOOK)
     parser.add_argument("--policies-dir", type=Path, default=DEFAULT_POLICIES)
@@ -246,6 +280,12 @@ def add_compiler_commands(commands: "argparse._SubParsersAction[argparse.Argumen
     _inputs(build)
     build.add_argument("--out", type=Path, default=DEFAULT_OUT)
     build.set_defaults(run=_compile)
+    attempt = commands.add_parser(
+        "try", help="read one rule sentence: its read-back, or the question; writes nothing"
+    )
+    attempt.add_argument("sentence", help="one rule sentence, in quotes")
+    attempt.add_argument("--policies-dir", type=Path, default=DEFAULT_POLICIES)
+    attempt.set_defaults(run=_try)
     sign = commands.add_parser("signoff", help="sign a clause's current back-translation")
     sign.add_argument("clause_id", nargs="?")
     sign.add_argument(

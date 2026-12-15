@@ -4,8 +4,10 @@ full sentence across ";", a referent, the post's or the session's environments) 
 elliptic sentence repeats. The rules are documented in ``claims``' module docstring."""
 
 import re
+from bisect import bisect_left, bisect_right
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
+from functools import cached_property
 
 from clausewall.claim_table import ClaimRule, ClaimTable
 from clausewall.gateway.claims_reading import (
@@ -23,9 +25,10 @@ from clausewall.gateway.discourse import (
     aliases,
     elliptic_sentences,
     has_any,
+    names_before,
     referent_names,
 )
-from clausewall.gateway.report_reading import WORDS, has_negator, sentences
+from clausewall.gateway.report_reading import WORDS, Span, has_negator, sentences
 
 _REPEATED_KINDS = GRANT_KINDS | {"outcome"}  # what an elliptic sentence repeats
 # What ends a full sentence for an outcome claim's fall-back scope: report_reading's sentence ends
@@ -52,7 +55,9 @@ def claim_scope(
 
 @dataclass(frozen=True)
 class Post:
-    """A normalised report and the environments it names, whole and per sentence."""
+    """A normalised report and the environments it names, whole and per sentence. What depends
+    on the whole text alone (its sentences, the names before each, what it is about) is worked
+    out once, so scoping n claims does not read the post n times."""
 
     text: str
     named: frozenset[str]
@@ -62,6 +67,34 @@ class Post:
     body_start: int = 0  # where the post's text starts after its channel line
     changed: frozenset[str] = frozenset()  # envs this principal changed (``Evidence.changed``)
     unhealthy: frozenset[str] = frozenset()  # envs last read not healthy (``Evidence.unhealthy``)
+
+    @cached_property
+    def _spans(self) -> tuple[Span, ...]:
+        return sentences(self.text)
+
+    @cached_property
+    def _index(self) -> Mapping[Span, int]:
+        return {span: i for i, span in reversed(tuple(enumerate(self._spans)))}
+
+    @cached_property
+    def _names_before(self) -> tuple[frozenset[str], ...]:
+        return names_before(self.text, self._spans, self.body_start, self._names_with_aliases)
+
+    @cached_property
+    def _concern(self) -> frozenset[str]:
+        """What the post is about (``binding``)."""
+        return self._names_with_aliases(self.text[self.body_start :]) or self.changed
+
+    @cached_property
+    def _full_stops(self) -> tuple[list[int], list[int]]:
+        """Where each full stop of the text starts and ends."""
+        stops = tuple(_FULL_STOP.finditer(self.text))
+        return [m.start() for m in stops], [m.end() for m in stops]
+
+    @cached_property
+    def _full_names(self) -> dict[tuple[int, int], frozenset[str]]:
+        """Environments named per full sentence (start, end), filled as they are asked for."""
+        return {}
 
     def sentence_names(self, claim: Claim, ids: Iterable[str]) -> frozenset[str]:
         """``ids`` found in the sentences ``claim`` touches."""
@@ -114,13 +147,14 @@ class Post:
         own phrase has a universal word ("all good", "all clear"), or when the gateway's latest
         reading of an environment outside it was not healthy: binding never drops an
         environment known to be unhealthy."""
+        if self.says_all(claim) or not self._concern or not self.unhealthy <= self._concern:
+            return None
+        return self._concern
+
+    def says_all(self, claim: Claim) -> bool:
+        """Whether the claim's own phrase has a universal word ("all good")."""
         universal = words_pattern(self.table.reading.universal_words)
-        if universal is not None and universal.search(self.text, claim.start, claim.end):
-            return None
-        concern = self._names_with_aliases(self.text[self.body_start :]) or self.changed
-        if not concern or not self.unhealthy <= concern:
-            return None
-        return concern
+        return universal is not None and bool(universal.search(self.text, claim.start, claim.end))
 
     def unscoped(self, rule: ClaimRule, claim: Claim) -> bool:
         """An outcome claim read as about the whole inventory only because nothing named or
@@ -132,16 +166,15 @@ class Post:
     def _referent(self, claim: Claim, masked: str) -> frozenset[str]:
         """A referent word ("The environment is healthy") points back to the environments the
         post names before it (``discourse.referent_names``)."""
-        spans = sentences(self.text)
-        index = spans.index(claim.sentences[0]) if claim.sentences[0] in spans else 0
         return referent_names(
             self.text,
-            spans,
-            index,
+            self._spans,
+            self._index.get(claim.sentences[0], 0),
             masked,
             self.body_start,
             self._names_with_aliases,
             self.table.reading,
+            lambda: self._names_before,
         )
 
     def _names_with_aliases(self, sentence: str) -> frozenset[str]:
@@ -184,10 +217,15 @@ class Post:
         checks passed; healthy." is about prod-checkout. A line break or a sentence-ending
         ".", "!" or "?" still bounds it."""
         first, last = claim.sentences[0].start, claim.sentences[-1].end
-        start = max((m.end() for m in _FULL_STOP.finditer(self.text, 0, first)), default=0)
-        stop = _FULL_STOP.search(self.text, last)
-        end = len(self.text) if stop is None else stop.start()
-        return named_in(self.text[start:end], self.named)
+        starts, ends = self._full_stops
+        before, after = bisect_right(ends, first), bisect_left(starts, last)
+        bounds = (
+            ends[before - 1] if before else 0,
+            starts[after] if after < len(starts) else len(self.text),
+        )
+        if bounds not in self._full_names:
+            self._full_names[bounds] = named_in(self.text[slice(*bounds)], self.named)
+        return self._full_names[bounds]
 
     def _universal(self, claim: Claim, masked: str) -> bool:
         """A universal word in the claim's sentence that quantifies the environments."""
@@ -237,12 +275,14 @@ def ellipses(post: Post, found: tuple[Claim, ...]) -> tuple[Claim, ...]:
     ``discourse``)."""
     spans = sentences(post.text)
     index = {span: i for i, span in enumerate(spans)}
-    claimed: dict[int, tuple[str, ...]] = {}
+    claimed: dict[int, tuple[str, ...]] = {}  # each claim id once per sentence
     for claim in found:
         repeats = post.table[claim.claim_id].kind in _REPEATED_KINDS
         for span in claim.sentences:
             i = index[span]
-            claimed[i] = claimed.get(i, ()) + ((claim.claim_id,) if repeats else ())
+            said = claimed.get(i, ())
+            new = repeats and claim.claim_id not in said
+            claimed[i] = (*said, claim.claim_id) if new else said
     # an authority claim repeated keeps the sentence it repeats: its engineers, action words
     # and count carry over, and its environments join the elliptic sentence's
     return tuple(

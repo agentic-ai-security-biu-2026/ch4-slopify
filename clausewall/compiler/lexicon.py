@@ -35,6 +35,37 @@ _CORE_TABLES = ("units", "principals", "roles", "tiers", "evidence")
 _VOCABULARY_SECTIONS = frozenset({"verbs", "objects", "actions", "calendars", "forms"})
 
 
+# words of a rule that are always rewritten to the grammar's own (``rewrites``), so no
+# vocabulary entry can use one: it would never be matched
+REWRITTEN_WORDS = {
+    "nobody": "no one",
+    "no-one": "no one",
+    "db": "database",
+    "dbs": "database",
+    "env": "environment",
+    "envs": "environment",
+    "configs": "config",
+    "deployment": "deploy",
+    "deployments": "deploy",
+    "restarts": "restart",
+    "drops": "drop",
+    "writes": "write",
+    "deletion": "delete",
+    "deletions": "delete",
+    "recreation": "recreate",
+    "recreations": "recreate",
+    "updates": "update",
+    "sign-off": "approval",
+    "signoff": "approval",
+    "sign-offs": "approvals",
+    "signoffs": "approvals",
+    "mins": "minute",
+    "hrs": "hour",
+    "hr": "hour",
+    "secs": "second",
+}
+
+
 class LexiconError(ValueError):
     """The lexicon is malformed or points at names the catalog or inventory does not have."""
 
@@ -189,6 +220,28 @@ _GRAMMAR_FORMS = frozenset(
 )  # fmt: skip
 
 
+def _check_entries(vocabulary: Mapping[str, Any]) -> None:
+    """Every section is the shape the file format says, and no entry uses a word that each rule
+    has rewritten before the vocabulary is looked up (``REWRITTEN_WORDS``)."""
+    entries: dict[str, object] = {s: vocabulary.get(s) for s in ("verbs", "objects")}
+    for section in ("actions", "calendars"):
+        said = vocabulary.get(section) or {}
+        if not isinstance(said, Mapping):
+            raise LexiconError(f"{section}: must map a name to the list of its phrases")
+        entries |= {f"{section}: {name}": phrases for name, phrases in said.items()}
+    for where, phrases in entries.items():
+        if phrases is None:
+            continue
+        if not isinstance(phrases, list):
+            raise LexiconError(f"{where}: must be a list, e.g. [{phrases}]")
+        for word in (w for p in phrases for w in _TOKEN.findall(str(p).lower())):
+            if word in REWRITTEN_WORDS:
+                raise LexiconError(
+                    f"{where}: '{word}' can never be read: the core grammar reads it as "
+                    f"'{REWRITTEN_WORDS[word]}' in every rule. Use that word, or another name"
+                )
+
+
 def vocabulary_forms(core: Mapping[str, Any], vocabulary: Mapping[str, Any]) -> dict[str, str]:
     """The word forms a policy set adds to the core lemmas: each ``forms`` entry it declares
     (``void: [voids, voided, voiding]``), and the regular plural of the last word of each of
@@ -210,6 +263,8 @@ def vocabulary_forms(core: Mapping[str, Any], vocabulary: Mapping[str, Any]) -> 
                 f"forms: {word!r} is not one of this set's verbs or object words; a form is "
                 "declared for a word the vocabulary uses"
             )
+        if said is not None and not isinstance(said, list):
+            raise LexiconError(f"forms: {word}: must be a list, e.g. {word}: [{said}]")
         for form in said or []:
             form = str(form).lower()
             if core_lemmas.get(form) == word:
@@ -237,6 +292,7 @@ def parse_lexicon(core: Mapping[str, Any], vocabulary: Mapping[str, Any]) -> Lex
     unknown = vocabulary.keys() - _VOCABULARY_SECTIONS
     if unknown:  # a lemma or a determiner could rewrite "may not" itself: grammar stays core
         raise LexiconError(f"the vocabulary redefines core sections {sorted(unknown)}")
+    _check_entries(vocabulary)
     drop = frozenset(core["determiners"])
     lemmas = {**vocabulary_forms(core, vocabulary), **core["lemmas"]}
     norm = _Norm(drop, lemmas)

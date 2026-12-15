@@ -2,14 +2,14 @@ from pathlib import Path
 
 import pytest
 
-from clausewall.compiler.clauses import ClauseError, read_clauses, split_clauses
+from clausewall.compiler.clauses import ClauseError, split_clauses
 
 ROOT = Path(__file__).resolve().parents[3]
 RUNBOOK = ROOT / "policies" / "slopify-runbook.md"
 
 
 def test_real_runbook() -> None:
-    clauses = read_clauses(RUNBOOK, ROOT)
+    clauses = split_clauses(RUNBOOK.read_text(encoding="utf-8"), "policies/slopify-runbook.md")
     assert [c.id for c in clauses] == ["P1", "P2", "P3a", "P3b", "P4"]
     first = clauses[0]
     assert first.file == "policies/slopify-runbook.md"
@@ -72,7 +72,12 @@ def _ids(text: str) -> list[str]:
 
 
 def test_guide_runbook_intro_may_name_a_clause_given_later() -> None:
-    assert [c.id for c in read_clauses(GUIDE, ROOT)] == ["G2", "G5", "G6", "G9"]
+    assert [
+        c.id
+        for c in split_clauses(
+            GUIDE.read_text(encoding="utf-8"), "examples/guide-policies/runbook.md"
+        )
+    ] == ["G2", "G5", "G6", "G9"]
 
 
 def test_a_longer_fence_holding_a_shorter_one_does_not_hide_later_rules() -> None:

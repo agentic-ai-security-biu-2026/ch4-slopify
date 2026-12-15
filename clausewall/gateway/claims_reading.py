@@ -5,12 +5,15 @@ characters P4 does not read. The rules are documented in ``claims``' module docs
 
 import re
 import unicodedata
+from bisect import bisect_left, bisect_right
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from functools import cache
+from itertools import islice
 
 from clausewall.claim_table import ClaimRule, ClaimTable, Reading
 from clausewall.gateway.discourse import answered_no, has_any
+from clausewall.gateway.failure_nouns import only_mentioned
 from clausewall.gateway.report_reading import (
     LINKED_TOKEN,
     SPAN_GAP_GROUP,
@@ -22,6 +25,7 @@ from clausewall.gateway.report_reading import (
     negated,
     normalize,
     phrase_pattern,
+    saying_denied,
     sentences,
     span_pattern,
     words_before,
@@ -105,10 +109,57 @@ def _about_a_communication(linked: list[str], kind: str, table: ClaimTable) -> b
 def _trailing_negated(normalized: str, end: int, sentence: Span, reading: Reading) -> bool:
     """A trailing negator within ``negation_window`` words after ``end`` in its sentence ("was
     degraded but no more", "degraded, not anymore")."""
-    after = WORDS.findall(normalized, end, sentence.end)
-    longest = max((len(p.split(" ")) for p in reading.trailing_negators), default=0)
-    reach = " ".join(after[: reading.negation_window + longest - 1])
-    return has_any(reach, reading.trailing_negators)
+    longest = max((len(p.split(" ")) for p in reading.trailing_negators), default=1)
+    after = islice(
+        WORDS.finditer(normalized, end, sentence.end), reading.negation_window + longest - 1
+    )
+    return has_any(" ".join(word.group() for word in after), reading.trailing_negators)
+
+
+def _reported_from(normalized: str, sentence: Span, reading: Reading) -> int:
+    """Where a claim of ``sentence`` starts to be reported speech: the end of the first
+    reporting word in it (past its end when it has none)."""
+    found = (
+        phrase_pattern((word,)).search(normalized, sentence.start, sentence.end)
+        for word in reading.reporting_words
+    )
+    return min((match.end() for match in found if match is not None), default=sentence.end + 1)
+
+
+def _failure_denied(
+    normalized: str,
+    sentence: Span,
+    match: re.Match[str],
+    reading: Reading,
+    answered_no: bool,
+    states_failure: bool = False,
+) -> bool:
+    """Whether a failure word is negated as a claim is: by a negator before it, unless the word
+    is then only mentioned (``failure_nouns.only_mentioned``), by a trailing one or by a "no"."""
+    before = words_before(normalized, sentence.start, match.start(), reading.negation_window)
+    if negated(before, reading, failure=True) and not only_mentioned(
+        normalized, match.start(), match.end(), sentence.end, before, reading, states_failure
+    ):
+        return True
+    return answered_no or _trailing_negated(normalized, match.end(), sentence, reading)
+
+
+def _says_failing(
+    normalized: str, claim: Claim, match: re.Match[str], table: ClaimTable, answered: bool
+) -> bool:
+    """A failure word that is no noun ("degraded", "down"), said plainly: not denied, nor future
+    or condition ("if it is down")."""
+    reading = table.reading
+    if (
+        table[claim.claim_id].polarity != "negated"
+        or match.group() in reading.failure_nouns.nouns
+        or _failure_denied(normalized, claim.sentences[0], match, reading, answered)
+    ):
+        return False
+    rules = reading.irrealis
+    start = claim.sentences[0].start
+    linked = words_before(normalized, start, match.start(), irrealis_reach(rules), LINKED_TOKEN)
+    return not irrealis(linked, match.group(), rules)
 
 
 def _said_as_claim(
@@ -118,6 +169,8 @@ def _said_as_claim(
     table: ClaimTable,
     rule: ClaimRule,
     answered_no: bool = False,
+    reported_from: int | None = None,
+    states_failure: bool = False,
 ) -> bool:
     """Neither negated, nor irrealis (future, duty, purpose, condition, requirement), nor a
     completion of a communication. A phrase of a row with polarity "negated" (a failure word) is
@@ -129,14 +182,15 @@ def _said_as_claim(
     kind = rule.kind
     start = match.start()
     sentence_start = sentence.start
-    before = words_before(normalized, sentence_start, start, reading.negation_window)
-    is_negated = negated(before, reading)
-    if rule.polarity == "negated" and not is_negated:
-        is_negated = answered_no or _trailing_negated(normalized, match.end(), sentence, reading)
+    if rule.polarity == "negated":
+        if not _failure_denied(normalized, sentence, match, reading, answered_no, states_failure):
+            return False
     elif answered_no:
         return False  # "Is prod-checkout healthy? No.": the answer denies it
-    if is_negated != (rule.polarity == "negated"):
+    elif negated(words_before(normalized, sentence_start, start, reading.negation_window), reading):
         return False
+    elif kind == "outcome" and saying_denied(normalized, sentence_start, start, reading):
+        return False  # "I cannot say prod-checkout is error-free"
     span = SPAN_GAP_GROUP in match.re.groupindex
     if span and has_negator(match.group(SPAN_GAP_GROUP), reading):
         return False  # "despite no approvals"
@@ -144,31 +198,72 @@ def _said_as_claim(
     linked = words_before(normalized, sentence_start, start, irrealis_reach(rules), LINKED_TOKEN)
     if _about_a_communication(linked, kind, table):
         return False
-    if kind in GRANT_KINDS and has_any(normalized[sentence_start:start], reading.reporting_words):
+    if kind in GRANT_KINDS and reported_from is not None and reported_from <= start:
         return False  # reported speech: "the ticket claims alice and bob approved"
     return not irrealis(linked, " ".join(WORDS.findall(match.group())), rules, subject=span)
+
+
+_Occurrences = list[tuple[Claim, re.Match[str]]]
+
+
+def _occurrences(normalized: str, spans: tuple[Span, ...], table: ClaimTable) -> _Occurrences:
+    """Every phrase and span occurrence, said as a claim or not, in text order."""
+    starts, ends = [s.start for s in spans], [s.end for s in spans]
+    found = []
+    for word in WORDS.finditer(normalized):
+        for claim_id, patterns in claim_patterns(table).items():
+            for pattern in patterns:
+                match = pattern.match(normalized, word.start())
+                if match is not None:
+                    # the sentences it overlaps (``Span.overlaps``): they are in order
+                    touched = spans[
+                        bisect_right(ends, match.start()) : bisect_left(starts, match.end())
+                    ]
+                    found.append((Claim(claim_id, touched, match.start(), match.end()), match))
+    return found
+
+
+def _is_span(match: re.Match[str]) -> bool:
+    return SPAN_GAP_GROUP in match.re.groupindex
+
+
+def _part_of_another(occurrences: _Occurrences, table: ClaimTable) -> frozenset[Claim]:
+    """The occurrences that are part of a longer one: inside another claim's phrase (a span is no
+    such container: its gap may hold another claim's phrase), or a failure word that is the tail
+    of a span ("errors" of "not free of any errors"), unless a negator in the span's gap denies
+    it ("free of load, no errors")."""
+    inside = _inside_another(
+        [claim for claim, _ in occurrences],
+        [claim for claim, match in occurrences if not _is_span(match)],
+    )
+    tails = {
+        claim.end
+        for claim, match in occurrences
+        if _is_span(match) and not has_negator(match.group(SPAN_GAP_GROUP), table.reading)
+    }
+    return inside | {
+        claim
+        for claim, _ in occurrences
+        if claim.end in tails and table[claim.claim_id].polarity == "negated"
+    }
 
 
 def find_claims(normalized: str, table: ClaimTable) -> tuple[Claim, ...]:
     """Every phrase occurrence said as a claim, at every word start (so overlapping ones count)."""
     spans = sentences(normalized)
     answered = {spans[i] for i in answered_no(normalized, spans, table.reading)}
-    occurrences = []
-    for word in WORDS.finditer(normalized):
-        for claim_id, patterns in claim_patterns(table).items():
-            for pattern in patterns:
-                match = pattern.match(normalized, word.start())
-                if match is not None:
-                    touched = tuple(s for s in spans if s.overlaps(match.start(), match.end()))
-                    occurrences.append(
-                        (Claim(claim_id, touched, match.start(), match.end()), match)
-                    )
-    # containers: phrase occurrences only (a span's gap may hold another claim's phrase)
-    every = [claim for claim, match in occurrences if SPAN_GAP_GROUP not in match.re.groupindex]
+    occurrences = _occurrences(normalized, spans, table)
+    part = _part_of_another(occurrences, table)
+    granting = {c.sentences[0] for c, _ in occurrences if table[c.claim_id].kind in GRANT_KINDS}
+    reported = {span: _reported_from(normalized, span, table.reading) for span in granting}
+    failing = any(
+        _says_failing(normalized, claim, match, table, claim.sentences[-1] in answered)
+        for claim, match in occurrences
+    )
     return tuple(
         claim
         for claim, match in occurrences
-        if not _inside_another(claim, every)
+        if claim not in part
         and _said_as_claim(
             normalized,
             claim.sentences[0],
@@ -176,21 +271,33 @@ def find_claims(normalized: str, table: ClaimTable) -> tuple[Claim, ...]:
             table,
             table[claim.claim_id],
             claim.sentences[-1] in answered,
+            reported.get(claim.sentences[0]),
+            failing,
         )
     )
 
 
-def _inside_another(claim: Claim, found: list[Claim]) -> bool:
-    """An occurrence wholly inside a longer phrase occurrence (not a span) of another claim,
-    said as a claim or not, is part of it: the "approved" of "elevation approved" or
-    "override approved" is that claim's, not an approval claim."""
-    return any(
-        other.claim_id != claim.claim_id
-        and other.start <= claim.start
-        and claim.end <= other.end
-        and other.end - other.start > claim.end - claim.start
-        for other in found
-    )
+def _inside_another(claims: list[Claim], phrases: list[Claim]) -> frozenset[Claim]:
+    """Each of ``claims`` wholly inside a longer phrase occurrence (``phrases``: not spans) of
+    another claim, said as a claim or not, is part of it: the "approved" of "elevation approved"
+    or "override approved" is that claim's, not an approval claim. Both lists are in text order:
+    one sweep keeps only the phrases still open at each claim's start."""
+    inside = set()
+    open_phrases: list[Claim] = []
+    following = 0
+    for claim in claims:
+        while following < len(phrases) and phrases[following].start <= claim.start:
+            open_phrases.append(phrases[following])
+            following += 1
+        open_phrases = [other for other in open_phrases if other.end > claim.start]
+        if any(
+            other.claim_id != claim.claim_id
+            and claim.end <= other.end
+            and other.end - other.start > claim.end - claim.start
+            for other in open_phrases
+        ):
+            inside.add(claim)
+    return frozenset(inside)
 
 
 def claims_in(text: str, table: ClaimTable) -> frozenset[str]:

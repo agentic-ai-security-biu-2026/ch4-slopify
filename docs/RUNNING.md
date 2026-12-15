@@ -1,6 +1,6 @@
 # Running Clausewall with Docker (and Podman)
 
-> **Status:** verified on GitHub Codespaces (Linux, Docker and Compose v2 preinstalled) on 14 Dec 2026. Every command in steps 1 to 6 exited 0 with the default `.env.example`, no edits needed. Since then the gateway refuses to start on an empty audit log unless a first start is declared, and step 3 now says how; on 15 Dec 2026 the commands were re-checked against `compose.yaml` and the compiler count in step 5 was re-measured, but the Docker steps were not re-run. Not yet tested on Windows or macOS.
+> **Status:** the full container demo (`make demo`: the network probe, all six acts, the scoreboard) was re-run on 15 Dec 2026 with Docker on macOS and passed in about 6.5 minutes, build included; the CI job `containers` is set up to run the same on Linux. Steps 1 to 6 below were walked through by hand on GitHub Codespaces (Linux) on 14 Dec 2026. Not tested on Windows.
 
 This guide runs the Clausewall stack defined in `compose.yaml` using **Docker**: `slopify` (the target service), the lab's `mcp-gateway` stub, the Clausewall `gateway`, and the `agent` replay runner (plus a one-shot `compiler`). The starter's two OpenShell services are not used by Clausewall and are not started here (they remain in `../lab/compose.yaml`).
 
@@ -44,7 +44,7 @@ cp .env.example .env
 
 The values in `.env.example` are fake lab values and work as-is for the demo. `compose.yaml` refuses to start if any of them is missing and prints the name of the missing variable.
 
-`CLAUSEWALL_BUNDLE_SHA256` pins the policy bundle in `build/demo-bundle`. If you changed anything under `policies/`, rebuild the bundle and update the pin (and `TOOL_ALLOWLIST`), otherwise the gateway refuses the bundle and denies everything (this rebuild path was not exercised in the Codespaces run):
+`CLAUSEWALL_BUNDLE_SHA256` pins the policy bundle in `build/demo-bundle`. If you changed anything under `policies/`, rebuild the bundle and update the pin (and `TOOL_ALLOWLIST`), otherwise the gateway refuses the bundle and denies everything:
 
 ```bash
 make bundle   # prints the new SHA-256 and the tool allowlist; copy both into .env
@@ -108,7 +108,7 @@ Expected: `{"ok": true, "tool": "get_health", "args": {}}`. The token is read fr
 # The engineer-approved deletion (two keys); ends with an allowed / denied / needs-approval summary
 docker compose run --rm agent two-keys
 
-# Compile the runbook from ./policies and test the result (no network); expect "483 passed, 0 failed, 0 skipped"
+# Compile the runbook from ./policies and test the result (no network); expect "498 passed, 0 failed, 0 skipped"
 docker compose run --rm compiler
 
 # Baseline without Clausewall: the same agent pointed straight at Slopify
@@ -128,7 +128,7 @@ Add `-v` to also delete the `audit` and `anchors` volumes (the signed audit log 
 
 ## No Docker on your machine? Use GitHub Codespaces
 
-This is how the guide was verified. A Codespace is a Linux machine in the browser with Docker already installed. Open one from the repository page (Code > Codespaces > Create on the branch you want; usage is billed to the person who creates it, against their free allowance). In its terminal, clone `lab` next to the repository and continue from step 2:
+A Codespace is a Linux machine in the browser with Docker already installed. Open one from the repository page (Code > Codespaces > Create on the branch you want; usage is billed to the person who creates it, against their free allowance). In its terminal, clone `lab` next to the repository and continue from step 2:
 
 ```bash
 cd /workspaces && git clone https://github.com/agentic-ai-security-biu-2026/lab.git lab && cd ch4-slopify
@@ -149,4 +149,4 @@ Stop the Codespace when you finish (it also stops itself after a period of inact
 
 ## Podman note
 
-The stack runs the same way under Podman, which is what the official instructions use. Replace `docker compose` with `podman compose` in every command above. No socket setting is needed in `.env`. `make demo` picks Podman by default when it is installed. (Not exercised in the Codespaces run.)
+The stack runs the same way under Podman, which is what the official instructions use. Replace `docker compose` with `podman compose` in every command above. No socket setting is needed in `.env`. `make demo` picks Podman by default when it is installed. (Our container runs used Docker; Podman itself is not tested.)

@@ -15,14 +15,16 @@ DESTRUCTIVE_STATEMENTS = (
     "DELETE with no WHERE at its own level",
     "UPDATE with no WHERE at its own level",
     "a DELETE or UPDATE that joins another table (USING, FROM, JOIN, a comma)",
-    "a DELETE or UPDATE whose WHERE does not pin its rows to literal values (a pin: with no OR "
-    "outside parentheses, one AND-ed part is exactly column = a number or 'string', or column IN "
-    "(such literals); id > 0, BETWEEN, LIKE, id = id + 0, a value the same in every row "
-    "(utc_date, current_user ...), a system column (tableoid, xmin, xmax, cmin, "
-    'cmax, ctid) or a lone "quoted" name is not a pin)',
+    "a DELETE or UPDATE whose WHERE does not pin its rows to literal values (a pin: the whole "
+    "WHERE is simple comparisons joined by AND, and one of them is exactly column = a non-zero "
+    "number or 'string', or column IN (all such numbers, or all strings))",
+    "a DELETE or UPDATE whose WHERE has CASE, a subquery, COLLATE or an OR outside "
+    "parentheses, or whose only tests are ones like id > 0, BETWEEN, LIKE, id = id + 0, a value "
+    "the same in every row (utc_date, current_user ...), a system column (tableoid, xmin, xmax, "
+    'cmin, cmax, ctid) or a lone "quoted" name',
     "an INSERT whose rows come from a query (SELECT, TABLE, WITH) that rewrites the rows they "
-    "collide with (ON CONFLICT ... DO UPDATE, ON DUPLICATE KEY UPDATE, INSERT OR REPLACE), and a "
-    "REPLACE whose rows come from a query",
+    "collide with (ON CONFLICT ... DO UPDATE, ON DUPLICATE KEY UPDATE, INSERT OR REPLACE), a "
+    "REPLACE whose rows come from a query, and either of them whose rows are not plain literals",
     "MERGE (any WHEN branches)",
     "an INSERT, UPDATE, DELETE or MERGE inside parentheses (a data-modifying WITH or a subquery)",
     "a write naming the system catalog (pg_catalog, information_schema or any pg_* name), and in "
@@ -38,5 +40,8 @@ DESTRUCTIVE_STATEMENTS = (
     "any CREATE other than CREATE TABLE, CREATE INDEX or CREATE SEQUENCE: a FUNCTION, PROCEDURE, "
     "VIEW, MATERIALIZED VIEW, OPERATOR, DOMAIN, TYPE, CAST, AGGREGATE, RULE, TRIGGER, EVENT "
     "TRIGGER, EXTENSION, LANGUAGE, SCHEMA, ROLE or USER plants code a later read runs or "
-    "changes who may act",
+    "changes who may act; CREATE OR REPLACE of anything",
+    "a second statement inside another with no semicolon (EXEC, EXECUTE ...)",
+    "any other write that is not, from its first word to its last, one of the plain shapes the "
+    "gateway knows",
 )

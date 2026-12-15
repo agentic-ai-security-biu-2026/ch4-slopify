@@ -9,9 +9,9 @@ is the receipt id the gateway returned for a ``get_health`` call. The gateway ke
 from its current session, of the same environment, younger than the signed window
 (``claims.yaml`` ``report.evidence_max_age_seconds``), with no change to the environment since,
 and its reading is the ``state`` given and no later reading of it, in any session, said otherwise.
-The note and the channel stay free text: rule P4 reads them like any post (residual R4 remains
-for free text), and the note is forwarded marked as the agent's unverified words
-(``channel_text``): the headline is the only verified line on the channel.
+The note is free text and the channel a plain name the agent picks: rule P4 reads both like any
+post (residual R4 remains for free text), and the note is forwarded marked as the agent's
+unverified words (``channel_text``): the headline is the only verified line on the channel.
 
 Each refusal is a fixed reason code, never the agent's words.
 """

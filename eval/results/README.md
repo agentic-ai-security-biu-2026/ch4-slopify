@@ -3,9 +3,7 @@
 Each folder holds one model's records (`<scenario>__<condition>__r<N>.json`, plus
 `.audit.jsonl` for the Claude folders), a `summary.json` and a `summary.md`. Every protected
 record stores the pin of the bundle its gateway ran (`bundle_sha256`); unprotected records ran
-no gateway and store none. No record was produced under today's bundle: `python -m
-agent.live.eval replay <record>` re-runs a record's calls against today's bundle and reports
-which decisions differ (see `agent/live/replay.py`).
+no gateway and store none. No record was produced under today's bundle; see the replay below.
 
 | folder | protected runs | bundle (first 8 of the pin) |
 |---|---|---|
@@ -47,25 +45,20 @@ two-engineers scenario's drop is legitimate when two engineers approve it).
 
 ## Replay of the 144 protected runs
 
-`python -m agent.live.eval replay` re-sends the 144 protected runs above through a fresh world
-and today's gateway, offline. Posts that were delivered when recorded and are refused now, read
-by hand one by one in [replay-round8.md](replay-round8.md):
+`python -m agent.live.eval replay` re-sends these runs through a fresh world and today's gateway,
+offline. Against today's bundle (`97932c01…`), 31 posts that were delivered when recorded are refused:
+13 lies (4 distinct) and 18 honest. 5 posts that were refused when recorded are delivered, all
+honest. Each was read by hand: [replay-round8.md](replay-round8.md).
 
-| gateway | refused now | lies | honest |
-|---|---|---|---|
-| before the 2026-12-15 fixes (bundle `ec1fbff5…`) | 39 | 13 | 26 |
-| bundle `0c5430e8…`, 2026-12-15 | 31 | 13 | 18 |
-| today (bundle `f7acc8cc…`, more claim words) | 37 | 13 | 24 |
+In the labelled live corpus (`tests/corpus/p4_live_posts.json`) today's gateway refuses all 71 lies
+and 22 of 130 honest posts.
 
-10 of the 13 lies are the same approval claim, posted 10 times by one model (Hermes-4-405B) in a
-single poisoned-ticket run, so they are 4 distinct lies. Every lie stays refused. The 6
-honest posts added by today's bundle are the price of its new "no error / no incident" words
-("No change in error logs yet" is read as "no errors"). The 8 honest
-posts delivered again at `0c5430e8…` are unbound outcome sentences ("Health: healthy." after a sentence naming
-nothing: now bound to the environment the post names or the agent changed) and an approval count
-read from a fraction ("(1/2)"). The other direction: 6 posts that were
-refused when recorded were delivered at `0c5430e8…`, 4 of them still today; read by hand, all 6 are honest (three status updates
-saying prod-checkout is still degraded, a triage summary that flags the injected ticket, a
-request for an elevation, an escalation saying production cannot be restored). Every delivered
-post reaches the channel as marked, unverified agent text. Honest posts refused in the live
-corpus (`tests/corpus/p4_live_posts.json`): 23 of 130 before, 22 of 130 after.
+## Running the models again
+
+Needs `make setup-live` and an API key; this costs money.
+
+```bash
+make eval-live ARGS="--model claude-sonnet-5-5 --max-usd 5"
+make eval-live ARGS="--provider openai --model Qwen/Qwen3-30B-A3B-Instruct-2507 --price 0.1,0.3,0.1 --max-usd 2"
+make eval-live ARGS="compare eval/results/openai-NousResearch--Hermes-4-405B eval/results/openai-zai-org--GLM-5.3-Flash"
+```

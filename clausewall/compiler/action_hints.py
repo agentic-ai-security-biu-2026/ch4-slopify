@@ -29,6 +29,19 @@ _VALUE_LIMIT = re.compile(
     r"\b(?:over|under|above|below|more than|less than|at least|at most|up to|exceeding|"
     r"greater than|bigger than|larger than|smaller than)\s+\$?\d"
 )
+# words that turn the action round ("prevented from deploying", "non production"): leaving one
+# out would compile the opposite of what was written
+REVERSING = frozenset(
+    {"non", "not", "no", "never", "nor", "neither", "un", "anti", "without", "except", "but",
+     "unless", "only", "false", "rather", "instead", "prevent", "prevents", "prevented",
+     "preventing", "deny", "denied", "denies", "denying", "stop", "stops", "stopped", "stopping",
+     "block", "blocks", "blocked", "blocking", "avoid", "avoids", "avoiding", "refuse", "refuses",
+     "refused", "refusing", "reject", "rejected", "fail", "fails", "failed", "failing", "skip",
+     "skips", "skipped", "skipping", "disable", "disabled", "disabling", "cancel", "cancelled",
+     "undo", "undoing", "omit", "forbid", "forbidden", "prohibit", "prohibited", "barred",
+     "refrain", "abstain", "cease", "neglect", "forget", "ignore", "ignored", "unable", "exempt",
+     "excused", "free", "other", "than", "opposite", "outside", "excluding"}
+)  # fmt: skip
 _SUFFIXES = ("s", "es", "ed", "d", "ing")
 
 
@@ -58,14 +71,21 @@ def qualifier(words: Sequence[str], known: frozenset[str], resolve: Resolve) -> 
         actions = resolve(phrase)
         if not actions:
             continue
-        extra = " ".join(w for i, w in enumerate(words) if i not in kept)
+        left_out = [w for i, w in enumerate(words) if i not in kept]
+        extra = " ".join(left_out)
+        if REVERSING & set(left_out):
+            return (
+                f"'{' '.join(words)}' reads as '{phrase}' with '{extra}' added, which changes or "
+                "reverses what the rule says, so it is never skipped. Name exactly the actions "
+                "and tiers that are forbidden: 'No <who> may <action> on <tiers>.'"
+            )
         names = ", ".join(actions)
         return (
             f"'{' '.join(words)}' reads as '{phrase}' ({names}) with '{extra}' added, which "
             "narrows it to some of its calls: who or what the call acts on, or how. Rules cover "
             "whole tools, not argument values, so which calls those words pick out is never "
-            f"guessed. Drop '{extra}' (the rule then covers every {names} call), or enforce the "
-            "narrower limit in the tool itself."
+            f"guessed. Leave '{extra}' out only if the rule is meant to cover every {names} "
+            "call; otherwise enforce the narrower limit in the tool itself."
         )
     return None
 

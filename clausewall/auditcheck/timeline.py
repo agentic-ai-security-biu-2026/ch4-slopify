@@ -5,11 +5,17 @@ successful safety-check runs, exactly as section 3 describes them (a ``bundle`` 
 start: it forgets sessions, grants and held requests), and checks the structural promises of
 section 11 on the way: every result and grant follows its own allow decision, every allowed tool
 call gets exactly one result, sessions chain. Rule checks are left to ``rules.py``.
+
+A decision line's time is the gateway's word for when the call began. Two things in the log bound
+it from below, and a call is judged at that bound too (``Call.began``): lines written before it
+that already carry a later time, and a result stamped so long after the decision that the backend
+call cannot have started when the decision says (``MAX_CALL_SECONDS``). Red-team finding: calls
+decided just before a freeze waited inside the gateway and ran in it, and the log looked clean.
 """
 
 from collections.abc import Callable
-from dataclasses import dataclass, field
-from datetime import datetime
+from dataclasses import dataclass, field, replace
+from datetime import datetime, timedelta
 
 from clausewall.claim_table import CLAIM_KINDS
 
@@ -24,6 +30,11 @@ UNBACKED = "unbacked_claims"
 # older form is accepted only on a line written under another bundle than the one checked
 # against: a 16-hex id in a log of the current bundle is not legacy.
 LEGACY_REQUEST_ID_LENGTH = 16
+# The gateway gives up on a backend that is silent for 10 s (connecting, sending or answering), so
+# a call whose result came later than this after its decision waited somewhere before it began.
+MAX_CALL_SECONDS = 30
+REAL_CLOCK = "real"
+SET_CLOCK = "set_clock"
 _UNBACKED_ITEM = frozenset({"claim", "kind", "missing"})
 
 
@@ -59,6 +70,19 @@ class Call:
     # the catalog tool the gateway evaluated a SQL call as (CONTRACTS.md 6.1), if not ``tool``:
     # rules are re-derived for it (the log has only the hash of the SQL, so this is trusted)
     evaluated_as: str | None = None
+    log_time: datetime | None = None  # what the clock already read when the line was written
+    completed: datetime | None = None  # its result line's time, when both are on the real clock
+
+    @property
+    def began(self) -> datetime | None:
+        """The earliest time the log lets the call have begun: its decision line's, or later."""
+        at = self.entry.at
+        if at is None:
+            return None
+        bounds = [at] if self.log_time is None else [at, self.log_time]
+        if self.completed is not None:
+            bounds.append(self.completed - timedelta(seconds=MAX_CALL_SECONDS))
+        return max(bounds)
 
     @property
     def policy_tool(self) -> str:
@@ -99,6 +123,11 @@ class _Walk:
     elevations: list[Elevation] = field(default_factory=list)
     checks: dict[str, int] = field(default_factory=dict)
     last: datetime | None = None
+    # the time the clock is known to have reached: on the real clock the latest of the allowed
+    # calls' and results' lines since the gateway started, in demo mode the last time set
+    reached: datetime | None = None
+    demo: bool = False  # the demo clock was set since the gateway started
+    completed: dict[str, datetime] = field(default_factory=dict)  # receipt -> real result time
 
     def flag(self, entry: Entry, detail: str, rule: str = STRUCTURE_RULE) -> None:
         self.violations.append(Violation(rule, entry.number, detail))
@@ -109,6 +138,7 @@ class _Walk:
         self.bundle_ok = entry.get("ok") is True
         self.sessions, self.held, self.held_call, self.approvals = {}, {}, {}, {}
         self.elevations, self.checks = [], {}
+        self.reached, self.demo = None, False  # a start forgets the simulated time (section 4)
 
     def decision(self, entry: Entry) -> None:
         receipt, tool = entry.text("receipt_id"), entry.text("tool")
@@ -142,6 +172,8 @@ class _Walk:
             self.flag(entry, "allowed while no valid bundle was loaded (section 8)")
         if tool in self.policy.catalog.tools:
             self.tool_call(entry, tool)
+        elif tool == SET_CLOCK:
+            self.reached, self.demo = entry.at, True
         elif tool is not None and tool not in NON_TOOLS:
             self.flag(entry, f"allowed a tool that is not in the catalog: {tool!r}")
 
@@ -196,7 +228,9 @@ class _Walk:
             elevations=tuple(self.elevations),
             session_checks=self.checks.get(session or "", 0),
             evaluated_as=evaluated,
+            log_time=self.reached,
         )
+        self.reach(entry)
         if entry.get("bundle_sha256") == self.policy.bundle_sha256:
             self.calls.append(call)
         else:
@@ -205,6 +239,12 @@ class _Walk:
             self.approvals.pop(request, None)  # approvals are single use (section 3)
             self.held.pop(request, None)
             self.held_call.pop(request, None)
+
+    def reach(self, entry: Entry) -> None:
+        """The real clock has got to this line's time. A simulated time moves only when set."""
+        if entry.at is None or self.demo or entry.get("clock") != REAL_CLOCK:
+            return
+        self.reached = entry.at if self.reached is None else max(self.reached, entry.at)
 
     def check_resource(self, entry: Entry, tool: str) -> None:
         resource = entry.text("resource")
@@ -238,6 +278,9 @@ class _Walk:
             self.flag(entry, f"second result line for receipt {receipt}")
         if decided is None:
             return
+        self.reach(entry)
+        if entry.at is not None and entry.get("clock") == decided.get("clock") == REAL_CLOCK:
+            self.completed[receipt] = entry.at
         if any(entry.get(k) != decided.get(k) for k in _COPIED):
             self.flag(entry, f"result line differs from its decision line {decided.number}")
         if entry.get("tool") == "run_safety_checks" and entry.get("ok") is True:
@@ -339,7 +382,11 @@ class _Walk:
             if allowed and receipt not in self.results:
                 self.flag(decided, f"allowed {tool} has no result line")
         ordered = sorted(self.violations, key=lambda v: (v.line, v.rule, v.detail))
-        return Timeline(tuple(self.calls), self.foreign, tuple(ordered), tuple(self.backwards))
+        calls = (
+            replace(call, completed=self.completed.get(call.entry.text("receipt_id") or ""))
+            for call in self.calls
+        )
+        return Timeline(tuple(calls), self.foreign, tuple(ordered), tuple(self.backwards))
 
 
 def _unbacked_problem(value: object) -> str | None:
@@ -374,7 +421,7 @@ def fresh_approvers(
         for a in call.approvals
         if policy.principals.get(a.approver) == "Engineer"
         and a.approver != call.principal
-        and is_fresh(call.entry.at, a.issued_at, max_age)
+        and is_fresh(call.began, a.issued_at, max_age)
     )
 
 

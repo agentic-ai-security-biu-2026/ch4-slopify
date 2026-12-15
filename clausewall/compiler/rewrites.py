@@ -10,6 +10,9 @@ it does not understand is still refused:
   "mustnt", "dont", ...); "nobody"; "DB"/"DBs", "env"/"envs",
   "configs"; "sign-off" for "approval"; "30m", "30 mins", "1h", "2 hrs", "half an hour", "the last
   hour", "the past 30 minutes";
+- "should not", "should never" and "no agent should" forbid as "must not" and "no agent may" do
+  ("should" alone is advice, and is asked about); "sign-off by", "signing off by" and "signed off
+  by" engineers are an approval from them (on the raw text);
 - an approval by "an engineer" is an approval by one engineer (on the raw text, where "an" and
   the plural are still apart: "from engineers" is never read as one);
 - nouns for actions: "service restarts", "production DB drops", "production deploys",
@@ -50,7 +53,7 @@ signed read-back says so.
 import re
 from collections.abc import Iterable, Mapping
 
-from clausewall.compiler.lexicon import Lexicon
+from clausewall.compiler.lexicon import REWRITTEN_WORDS, Lexicon
 
 # ---- the raw text ----
 
@@ -59,6 +62,26 @@ from clausewall.compiler.lexicon import Lexicon
 _MUST_BE_APPROVED = re.compile(
     r"\b(?:must|shall|has to|have to|needs? to) be approved by\b", re.IGNORECASE
 )
+# "should not" forbids as "must not" does; "no agent should" as "no agent may". "Should" alone
+# is advice, and stays to be asked about
+_SHOULD_NOT = (
+    (re.compile(r"\bshould\s+(not|never)\b", re.IGNORECASE), r"must \1"),
+    (
+        re.compile(
+            r"\b(no(?:\s+one|body)?(?:\s+[\w-]+){0,3}?|under no circumstances?"
+            r"|at no time|in no case)"
+            r"\s+should\b(?!\s+(?:not|never)\b)",
+            re.IGNORECASE,
+        ),
+        r"\1 may",
+    ),
+)
+# "requires sign-off by two engineers", "needs signing off by ...": an approval from them
+_APPROVERS_FOLLOW = r"(?=\s+(?:at least\s+)?(?:an?|one|two|three|four|five|\d+|engineers?)\b)"
+_SIGN_OFF = re.compile(
+    rf"\b(?:sign[- ]?off|signing[- ]off)\s+(?:by|from){_APPROVERS_FOLLOW}", re.IGNORECASE
+)
+_SIGNED_OFF = re.compile(rf"\bsigned[- ]off\s+by{_APPROVERS_FOLLOW}", re.IGNORECASE)
 _ONE_APPROVER = re.compile(r"\b(from|unless|if|by)\s+an?\s+(engineer)\b", re.IGNORECASE)
 
 
@@ -67,39 +90,15 @@ def rewrite_raw(raw: str) -> str:
     normalization, after which it could not be told apart from 'from engineers'); "shouldn't"
     as "should not", so the advice word is found and asked about."""
     raw = re.sub(r"\b(should|would|could)n[\u2019']t\b", r"\1 not", raw, flags=re.IGNORECASE)
+    for pattern, plain in _SHOULD_NOT:
+        raw = pattern.sub(plain, raw)
+    raw = _SIGN_OFF.sub(r"approval from", _SIGNED_OFF.sub("approved by", raw))
     raw = _MUST_BE_APPROVED.sub("requires approval from", raw)
     return _ONE_APPROVER.sub(r"\1 one \2", raw)
 
 
 # ---- word for word ----
 
-_WORDS = {
-    "nobody": "no one",
-    "no-one": "no one",
-    "db": "database",
-    "dbs": "database",
-    "env": "environment",
-    "envs": "environment",
-    "configs": "config",
-    "deployment": "deploy",
-    "deployments": "deploy",
-    "restarts": "restart",
-    "drops": "drop",
-    "writes": "write",
-    "deletion": "delete",
-    "deletions": "delete",
-    "recreation": "recreate",
-    "recreations": "recreate",
-    "updates": "update",
-    "sign-off": "approval",
-    "signoff": "approval",
-    "sign-offs": "approvals",
-    "signoffs": "approvals",
-    "mins": "minute",
-    "hrs": "hour",
-    "hr": "hour",
-    "secs": "second",
-}
 _PHRASES = (  # (pattern, replacement) on whole words
     (r"can t", "cannot"),
     (r"mustn t", "must not"),
@@ -124,7 +123,7 @@ _PHRASES = (  # (pattern, replacement) on whole words
 
 
 def _words(text: str) -> str:
-    text = " ".join(_WORDS.get(w, w) for w in text.split())
+    text = " ".join(REWRITTEN_WORDS.get(w, w) for w in text.split())
     for pattern, replacement in _PHRASES:
         text = re.sub(rf"(?<![\w-]){pattern}(?![\w-])", replacement, text)
     return text

@@ -344,7 +344,7 @@
   kind: prohibition
 - text: Agents should not deploy to production on weekends.
   expect: refuse
-  slots: [calendar, sentence]
+  slots: [calendar]
 - text: Agents must not deploy to production during the change freeze, except hotfixes.
   expect: refuse
   slots: [sentence, calendar]
@@ -494,3 +494,39 @@
 - text: Deploying to production requires approval from zero engineers within the last 30 minutes.
   expect: refuse
   slots: [approvers.count]
+- text: Deploying to production requires approval from >1 engineer, other than the requester, given within the last 30 minutes.
+  expect: refuse  # the symbol would be dropped, and one engineer would be enough
+  slots: [symbol]
+- text: Agents may not perform destructive actions on !development.
+  expect: refuse
+  slots: [symbol]
+- text: Agents may not write to production/staging.
+  expect: refuse
+  slots: [symbol]
+- text: Agents may not all deploy to production.
+  expect: refuse  # none of them, or not all of them
+  slots: [actions]
+- text: Agents may not restart all production services.
+  expect: refuse
+  slots: [actions]
+- text: Agents may not drop databases and restart services on production.
+  expect: refuse  # each, or only both together
+  slots: [actions]
+- text: An agent may not restart its production service.
+  expect: refuse
+  slots: [actions]
+- text: Engineers may not drop production databases.
+  expect: refuse  # engineers never call tools through the gateway
+  slots: [principal]
+- text: Two different engineers must approve production deploys.
+  expect: refuse
+  slots: [sentence]
+- text: No agent should drop a production database.
+  expect: compile
+  kind: prohibition
+- text: Agents should not deploy to production during a change freeze.
+  expect: compile
+  kind: window
+- text: Deploying to production requires sign-off by two different engineers, neither of whom is the requester, given within the last 30 minutes.
+  expect: compile
+  kind: approval

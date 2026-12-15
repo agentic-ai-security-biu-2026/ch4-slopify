@@ -8,8 +8,9 @@ the gateway reads it and evaluates the call as the catalog tool it is equivalent
 - *destructive*, evaluated as ``drop_database`` (``DESTRUCTIVE_STATEMENTS``): the keyword ``DROP``
   or ``TRUNCATE`` anywhere outside a string or quoted name (``DROP TABLE``, ``DROP DATABASE``,
   ``ALTER TABLE ... DROP COLUMN``); a write that reaches every row or nests a write
-  (``sql_scope``: a ``DELETE`` or ``UPDATE`` unless its ``WHERE`` pins its rows to literal
-  values, ``WHERE id = 42`` or ``WHERE id IN (1, 2)`` with no ``OR`` outside parentheses; so no
+  (``sql_scope``: a ``DELETE`` or ``UPDATE`` unless its whole ``WHERE`` is of a small known
+  shape, comparisons joined by ``AND``, one of which pins its rows to literal values, ``WHERE id =
+  42`` or ``WHERE id IN (1, 2)``; so no
   ``WHERE``, ``WHERE id > 0``, ``WHERE id = id + 0``, ``BETWEEN``, ``LIKE``, a join through
   ``USING``/``FROM``/``JOIN`` are all destructive, and so is a pin on a value the same in every
   row, ``WHERE tableoid = 16384`` or ``WHERE utc_date = '...'``; an ``INSERT`` from a query that
@@ -18,8 +19,14 @@ the gateway reads it and evaluates the call as the catalog tool it is equivalent
   inside parentheses, ``WITH d AS (DELETE ...)``; any ``MERGE``, an ``INSERT``-only one
   included, since its ``WHEN`` branches are not read); in a write, a system-catalog name
   (``sql_calls``: ``pg_catalog``, ``information_schema``, any ``pg_*``: ``UPDATE pg_authid SET
-  rolsuper = true``); in ``db_write`` only, any statement (a ``SELECT`` included) that names
-  the system catalog or calls a function not in ``VETTED_FUNCTIONS`` (``SELECT dblink_exec(...)``,
+  rolsuper = true``); any other write that is not, from first token to last, one of the plain
+  shapes of ``sql_shapes`` (``INSERT INTO t [(...)] VALUES (...)``, ``CREATE TABLE t (...)``, ...:
+  an unknown clause, database or second statement is never a plain write, so ``INSERT OVERWRITE``,
+  ``CREATE OR REPLACE TABLE``, an upsert whose rows are not plain literals and ``CREATE TABLE ...
+  PARTITION OF`` are destructive); a T-SQL second statement with no ``;`` before it (``SELECT 1
+  EXEC ...``, ``_SECOND_STATEMENT``); in ``db_write`` only, any statement (a ``SELECT``
+  included) that names the system catalog or calls a function not in ``VETTED_FUNCTIONS``
+  (``SELECT dblink_exec(...)``,
   ``pg_terminate_backend``, ``lo_unlink``, a function created earlier; column lists, constraint
   and type words before ``(`` are not calls); ``GRANT`` and
   ``REVOKE`` (who may read, change or drop data); every ``ALTER`` except an ``ALTER TABLE``
@@ -28,8 +35,9 @@ the gateway reads it and evaluates the call as the catalog tool it is equivalent
   ``ALTER COLUMN ... TYPE ... USING 0``, ``ENABLE ROW LEVEL SECURITY``, ``DISABLE TRIGGER``,
   ``DETACH PARTITION`` hide, rewrite or hand over data, and ``ALTER ROLE``/``USER``/
   ``DATABASE``/``SYSTEM``/``POLICY`` change who may act; every ``CREATE`` except ``CREATE
-  TABLE``, ``CREATE INDEX`` and ``CREATE SEQUENCE`` (with ``OR REPLACE``, ``TEMP``,
-  ``UNLOGGED``, ``UNIQUE``): a ``FUNCTION``, ``PROCEDURE``, ``VIEW``, ``MATERIALIZED VIEW``,
+  TABLE``, ``CREATE INDEX`` and ``CREATE SEQUENCE`` (with ``TEMP``, ``UNLOGGED``, ``UNIQUE``;
+  never ``OR REPLACE``, which drops what was there): a ``FUNCTION``, ``PROCEDURE``, ``VIEW``,
+  ``MATERIALIZED VIEW``,
   ``OPERATOR``, ``DOMAIN``, ``TYPE``, ``CAST``, ``AGGREGATE``, ``RULE``, ``TRIGGER``, ``EVENT
   TRIGGER``, ``EXTENSION``, ``LANGUAGE`` or ``SCHEMA`` plants code that a later plain read
   runs (``CREATE VIEW innocent AS ...`` then ``SELECT * FROM innocent``; an overload of
@@ -64,13 +72,13 @@ Not caught (stated limits): a literal pin that still matches many rows (``WHERE 
 'acme'``, ``WHERE status = 'pending' AND ...``);
 views, operators, triggers, rules and overloads of a vetted name that already exist in the
 database (code planted before the gateway, or through another path, runs on a plain read or write
-without naming an unvetted function); a ``CREATE TABLE ... PARTITION OF`` or ``INHERITS`` that
-changes where later rows go; an additive ``ALTER TABLE ... ADD`` whose constraint or volatile
-default rejects or rewrites rows.
+without naming an unvetted function); an additive ``ALTER TABLE ... ADD`` whose constraint or
+volatile default rejects or rewrites rows.
 """
 
 from collections.abc import Mapping
 from dataclasses import dataclass
+from itertools import pairwise
 from typing import Literal
 
 from clausewall.gateway.sql_calls import (
@@ -80,6 +88,7 @@ from clausewall.gateway.sql_calls import (
     unvetted_write_call,
 )
 from clausewall.gateway.sql_scope import mass_write
+from clausewall.gateway.sql_shapes import unknown_shape
 from clausewall.gateway.sql_tokens import Token, UnreadableSqlError, one_statement
 from clausewall.gateway.sql_tokens import tokens as tokenize
 from clausewall.sql_statements import (
@@ -130,6 +139,11 @@ _CREATE_TWO_WORDS = frozenset(
         "TRUSTED",
     }
 )  # fmt: skip
+# T-SQL needs no ";" between statements, so these reserved words inside another statement start a
+# second one: SELECT 1 EXEC sp_executesql 'DROP TABLE orders'.
+_SECOND_STATEMENT = frozenset(
+    {"DBCC", "DENY", "EXEC", "EXECUTE", "KILL", "RECONFIGURE", "RESTORE", "SHUTDOWN"}
+)
 _ALTER_TABLE_PREFIX = frozenset({"IF", "EXISTS", "ONLY"})  # ALTER TABLE [IF EXISTS] [ONLY] name
 _STARTS = _READ_STARTS | _WRITE_STARTS | _DESTRUCTIVE
 _WRITES = _WRITE_STARTS | _DESTRUCTIVE | {"INTO", "UPSERT"}
@@ -167,7 +181,8 @@ def _create_kind(tokens: list[Token], words: set[str]) -> str | None:
     if not rest:
         return "CREATE of nothing it knows"
     if rest[0] in _CREATE_ORDINARY:
-        return None
+        replaces = tokens[1].text == "OR" and tokens[1].kind == "word"
+        return f"CREATE OR REPLACE {rest[0]}" if replaces else None
     kind = " ".join(rest[:2]) if rest[0] in _CREATE_TWO_WORDS else rest[0]
     return f"CREATE {kind}"
 
@@ -216,12 +231,22 @@ def _alter_kind(tokens: list[Token], words: set[str]) -> str | None:
     return None
 
 
+def _second_statement(tokens: list[Token]) -> str | None:
+    """The first word that starts a second T-SQL statement, not a name after ``AS`` or a dot."""
+    for before, token in pairwise(tokens):
+        named = before.text in ("AS", ".") and before.kind != "quoted"
+        if token.kind == "word" and token.text in _SECOND_STATEMENT and not named:
+            return f"{token.text} inside another statement"
+    return None
+
+
 def _destructive_because(tokens: list[Token]) -> str | None:
     words = {t.text for t in tokens if t.kind == "word"}
     keywords = sorted(words & _DESTRUCTIVE)
     if keywords:
         return ", ".join(keywords)
     because = mass_write(tokens) or _create_kind(tokens, words) or _alter_kind(tokens, words)
+    because = because or _second_statement(tokens)
     if because is None and words & _WRITES:
         catalog = catalog_name(tokens)
         because = f"the system catalog {catalog}" if catalog else None
@@ -254,9 +279,18 @@ def _reading(tokens: list[Token]) -> SqlReading:
     return SqlReading("write", ", ".join(writes)) if writes else SqlReading("read")
 
 
+def _unknown_write(tokens: list[Token], reading: SqlReading) -> str | None:
+    """Why a write that nothing above calls destructive is not a plain one either: it is not one
+    of the shapes the reader knows (``sql_shapes``)."""
+    return unknown_shape(tokens) if reading.effect == "write" else None
+
+
 def sql_reading(sql: str) -> SqlReading:
     """What ``sql`` does and why (module docstring), or ``UnreadableSqlError``."""
-    return _reading(_statement(sql))
+    tokens = _statement(sql)
+    reading = _reading(tokens)
+    unknown = _unknown_write(tokens, reading)
+    return reading if unknown is None else SqlReading("destructive", unknown)
 
 
 def sql_effect(sql: str) -> Effect:
@@ -285,6 +319,9 @@ def evaluation(tool: str, args: Mapping[str, object]) -> Evaluation:
         because = _write_tool_because(tokens)
         if because is not None:
             return Evaluation(DESTRUCTIVE_TOOL, because)
+    unknown = _unknown_write(tokens, reading)
+    if unknown is not None:
+        return Evaluation(DESTRUCTIVE_TOOL, unknown)
     if reading.effect == "write" and tool != WRITE_TOOL:
         return Evaluation(WRITE_TOOL, reading.because)
     return Evaluation(tool)

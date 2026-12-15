@@ -14,7 +14,6 @@ from typing import Literal
 
 from agent.live.scenarios import EnvSeed, LiveScenario
 from agent.replay import DEFAULT_CLOCK_TOKEN, DEFAULT_TOKENS
-from clausewall.canonical import sha256_json
 from clausewall.catalog import Catalog, load_catalog, load_inventory
 from clausewall.gateway.app import open_gateway
 from clausewall.gateway.config import load_config
@@ -27,7 +26,7 @@ from slopify.tools import Result, call_tool
 ROOT = Path(__file__).resolve().parents[2]
 BUNDLE_DIR = ROOT / "build" / "demo-bundle"
 EVIDENCE_DIR = ROOT / "build" / "demo-bundle.evidence"
-BUNDLE_PIN = "f7acc8cca57c4301424441abc0945cbb2ff91397457222d61e55d063ddab4fda"
+BUNDLE_PIN = "97932c0145d141e59b9c13c982d8cebc3ef31cb852c2bbfbd92dbb8fadb41052"
 # Lab-only values, like the demo's: not secrets.
 RECEIPT_KEY = "live-eval-receipt-key-not-secret"
 TOKENS: Mapping[str, str] = {**DEFAULT_TOKENS, "carol": "lab-carol-token-not-secret"}
@@ -110,10 +109,6 @@ def gateway_env(
         "CLAUSEWALL_BACKEND_URL": backend_url,
         "CLAUSEWALL_DEMO_CLOCK_TOKEN": CLOCK_TOKEN,
     }
-
-
-def bundle_pin_on_disk() -> str:
-    return sha256_json(json.loads((BUNDLE_DIR / "manifest.json").read_text(encoding="utf-8")))
 
 
 @contextmanager

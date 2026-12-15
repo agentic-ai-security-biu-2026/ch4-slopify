@@ -1,5 +1,6 @@
-# Lint and tests on every push and pull request to main.
-# No secrets, no LLM calls, no network access beyond installing packages.
+# Lint, tests and the containers' network layout on every push and pull request to main.
+# No secrets (the containers use the fake lab values in .env.example), no LLM calls, no network
+# access beyond fetching the code, packages and base images.
 name: CI
 
 on:
@@ -38,12 +39,29 @@ jobs:
         run: make lint
 
       - name: Tests
-        run: |
-          set +e
-          .venv/bin/pytest -q
-          code=$?
-          if [ "$code" -eq 5 ]; then
-            echo "No tests collected; skipping."
-            exit 0
-          fi
-          exit "$code"
+        run: .venv/bin/pytest -v
+
+  # The whole demo in containers. Act 0 is demo/probe.py, run in the agent's own container: the
+  # gateway must answer, Slopify and the lab stub must not. A failed probe or act fails the job.
+  containers:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      # Side by side, because compose.yaml builds the lab's stub from ../lab.
+      - uses: actions/checkout@v4
+        with:
+          path: ch4-slopify
+          persist-credentials: false
+
+      - uses: actions/checkout@v4
+        with:
+          repository: agentic-ai-security-biu-2026/lab
+          ref: 42ca117bd7bc2cead67d78319d9761584f57f5d9
+          path: lab
+          persist-credentials: false
+
+      - name: Build the stack, probe the network, play the six acts
+        working-directory: ch4-slopify
+        env:
+          CONTAINER_ENGINE: docker # the runner also has podman, which the script would prefer
+        run: make demo ARGS=--fast

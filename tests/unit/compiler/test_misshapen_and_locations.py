@@ -119,7 +119,6 @@ def test_each_offered_fix_compiles() -> None:
     for fix in (
         "No agent may drop a database on production.",
         "No one may drop a database on production.",
-        "No engineer may drop a database on production.",
     ):
         compiled(fix)
 

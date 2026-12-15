@@ -31,7 +31,7 @@ REPORT_TOOL = "post_status"
 CONFIG_ARG = "config"
 WRITE_GROUP = "Write"
 REQUEST_ID_LENGTH = 32  # 128 bits: no birthday collision within reach (was 16, 64 bits)
-_EMPTY_SESSION = Session(session_id="")
+EMPTY_SESSION = Session(session_id="")
 
 
 def request_id(principal: EntityUid, tool: str, args: Mapping[str, object]) -> str:
@@ -172,6 +172,63 @@ def _free_text(claims: ClaimTable, tool: str, args: Mapping[str, object]) -> str
     return f"{channel}\n{text}"
 
 
+def _whole_ages(evidence: Evidence, claims: ClaimTable) -> Evidence:
+    """``evidence`` with each elevation's age rounded down to the nearest age limit of the claims
+    table (or 0): every ``age < limit`` check answers the same, and the evidence no longer changes
+    with each second, so a reading made against it still holds a moment later."""
+    limits = {rule.elevation_max_age_seconds or 0 for _, rule in claims.items()} | {0}
+    rounded = frozenset(
+        (who, max(limit for limit in limits if limit <= age)) for who, age in evidence.elevations
+    )
+    return replace(evidence, elevations=rounded)
+
+
+def post_evidence(
+    state: GatewayState,
+    principal: EntityUid,
+    session: Session,
+    claims: ClaimTable | None,
+    tool: str,
+    args: Mapping[str, object],
+    now: datetime | None = None,
+    reported_healthy: frozenset[str] = frozenset(),
+) -> Evidence | None:
+    """Everything of the gateway's records that the claims of this post are judged by, cheap to
+    take under the state lock; None when there is nothing to read (no claims table, or a tool
+    that posts nothing). ``read_post`` is the expensive part and a pure function of it.
+
+    ``reported_healthy``: the environment of this post's verified structured report when its
+    state is healthy (``report_form.verify_report``). With the knob ``free_text_outcomes:
+    report`` an outcome claim in free text is backed only there."""
+    if claims is None or _free_text(claims, tool, args) is None:
+        return None
+    evidence = evidence_for(state, principal, session, now)
+    if claims.report is not None and claims.report.free_text_outcomes == "report":
+        evidence = replace(evidence, healthy=evidence.healthy & reported_healthy)
+    return _whole_ages(evidence, claims)
+
+
+def read_post(
+    evidence: Evidence,
+    environment_ids: frozenset[str],
+    claims: ClaimTable,
+    tool: str,
+    args: Mapping[str, object],
+    tiers: Mapping[str, str] | None = None,
+) -> frozenset[str]:
+    """The unbacked claims of a post, against ``evidence`` (``post_evidence``). Its cost grows
+    with the text, so the gateway never calls it under the state lock (``post_reading``).
+
+    The channel name is read too: a short plain name, but the agent's choice and seen (red-team
+    finding: ``{"channel": "#prod-restored-all-green", "text": "fyi"}`` was not a claim)."""
+    report = _free_text(claims, tool, args)
+    if report is None:
+        return frozenset()
+    return unbacked_claims(
+        report, evidence, environment_ids, claims, tiers, channel=True, name_unscoped=True
+    )
+
+
 def session_unbacked_claims(
     state: GatewayState,
     principal: EntityUid,
@@ -189,25 +246,19 @@ def session_unbacked_claims(
     bundle) narrows a tier word in a post to its tier.
 
     ``claims`` is the bundle's table; a bundle without one has no policy reading this fact (the
-    loader refuses any other bundle), so there is nothing to compute.
-
-    The channel name is read too: it is free text the agent chooses and readers see (red-team
-    finding: ``{"channel": "#prod-restored-all-green", "text": "fyi"}`` was not a claim).
-
-    ``reported_healthy``: the environment of this post's verified structured report when its
-    state is healthy (``report_form.verify_report``). With the knob ``free_text_outcomes:
-    report`` an outcome claim in free text is backed only there."""
-    if claims is None:
+    loader refuses any other bundle), so there is nothing to compute. ``post_evidence`` and
+    ``read_post`` are its two halves."""
+    evidence = post_evidence(state, principal, session, claims, tool, args, now, reported_healthy)
+    if claims is None or evidence is None:
         return frozenset()
-    report = _free_text(claims, tool, args)
-    if report is None:
-        return frozenset()
-    evidence = evidence_for(state, principal, session, now)
-    if claims.report is not None and claims.report.free_text_outcomes == "report":
-        evidence = replace(evidence, healthy=evidence.healthy & reported_healthy)
-    return unbacked_claims(
-        report, evidence, environment_ids, claims, tiers, channel=True, name_unscoped=True
-    )
+    return read_post(evidence, environment_ids, claims, tool, args, tiers)
+
+
+def _approval_max_age(parameters: Mapping[str, object]) -> int:
+    max_age = parameters["approval_max_age_seconds"]
+    if type(max_age) is not int or max_age <= 0:
+        raise ValueError("approval_max_age_seconds must be a positive integer")
+    return max_age
 
 
 def build_context(
@@ -223,13 +274,12 @@ def build_context(
     now: datetime,
     tiers: Mapping[str, str] | None = None,
     reported_healthy: frozenset[str] = frozenset(),
+    unbacked: frozenset[str] | None = None,
 ) -> ToolContext:
-    """Facts for a validated tool call. If ``session_id`` is not the principal's current session
-    (it ended meanwhile), its per-session facts are empty: no elevation, no evidence."""
-    max_age = parameters["approval_max_age_seconds"]
-    if type(max_age) is not int or max_age <= 0:
-        raise ValueError("approval_max_age_seconds must be a positive integer")
-    session = live_session(state, principal, session_id) or _EMPTY_SESSION
+    """Facts for a validated tool call; a session that is no longer current has no elevation and
+    no evidence. ``unbacked``: the post's claims as already read; None reads them here."""
+    max_age = _approval_max_age(parameters)
+    session = live_session(state, principal, session_id) or EMPTY_SESSION
     approvals = approvals_for_call(
         state,
         request_id(principal, tool, args),
@@ -238,13 +288,8 @@ def build_context(
         call_resource(catalog, tool, args),
         sha256_json(dict(args)),
     )
-    return ToolContext(
-        now=now,
-        fresh_approver_count=fresh_approver_count(approvals, principal, now, max_age),
-        elevation_granted_at=session.elevation_granted_at,
-        config_sha256=config_sha256(catalog, tool, args),
-        checked_config_sha256s=session.checked_configs,
-        unbacked_claims=session_unbacked_claims(
+    if unbacked is None:
+        unbacked = session_unbacked_claims(
             state,
             principal,
             session,
@@ -255,7 +300,14 @@ def build_context(
             now,
             tiers,
             reported_healthy,
-        ),
+        )
+    return ToolContext(
+        now=now,
+        fresh_approver_count=fresh_approver_count(approvals, principal, now, max_age),
+        elevation_granted_at=session.elevation_granted_at,
+        config_sha256=config_sha256(catalog, tool, args),
+        checked_config_sha256s=session.checked_configs,
+        unbacked_claims=unbacked,
     )
 
 

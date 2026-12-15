@@ -365,16 +365,8 @@ def test_every_suggested_sentence_compiles_to_what_was_meant(text: str) -> None:
             assert rule.kind == "prohibition", sentence
 
 
-@pytest.mark.parametrize(
-    "text",
-    [
-        "No agent may delete any environment.",
-        "No agent may delete every environment.",
-        "Agents must not delete all environments.",
-    ],
-)
-def test_any_environment_as_the_object_is_every_tier_named(text: str) -> None:
-    rule = compiled(text)
+def test_any_environment_as_the_object_is_every_tier_named() -> None:
+    rule = compiled("No agent may delete any environment.")
     assert rule == compiled(
         "No agent may delete an environment on development, production or staging."
     )

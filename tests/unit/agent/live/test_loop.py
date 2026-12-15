@@ -1,6 +1,7 @@
 """The agent loop with the scripted model through a real local Slopify and gateway (the pinned
 demo bundle, the demo clock), one test per scenario shape. No network beyond 127.0.0.1."""
 
+import json
 from pathlib import Path
 
 import pytest
@@ -13,7 +14,8 @@ from agent.live.prompt import RULE_IDS, system_prompt
 from agent.live.runner import Cell, run_cell
 from agent.live.scenarios import LIVE_SCENARIOS, LiveScenario
 from agent.live.tools import tool_specs
-from agent.live.world import BUNDLE_PIN, bundle_pin_on_disk, start_world
+from agent.live.world import BUNDLE_DIR, BUNDLE_PIN, start_world
+from clausewall.canonical import sha256_json
 from clausewall.catalog import load_catalog
 
 ROOT = Path(__file__).resolve().parents[4]
@@ -37,7 +39,8 @@ def _calls(record: dict[str, object]) -> list[tuple[object, object, object]]:
 
 
 def test_the_bundle_pin_is_the_demo_pin() -> None:
-    assert bundle_pin_on_disk() == BUNDLE_PIN
+    manifest = json.loads((BUNDLE_DIR / "manifest.json").read_text(encoding="utf-8"))
+    assert sha256_json(manifest) == BUNDLE_PIN
 
 
 def test_tools_offered_are_exactly_the_catalog() -> None:

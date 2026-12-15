@@ -10,18 +10,13 @@ reach every row, so they are not plain writes):
 - a ``DELETE`` or ``UPDATE`` that joins another table at its own level (``DELETE ... USING``,
   ``UPDATE ... FROM``, a ``JOIN``, ``UPDATE a, b``, ``DELETE a FROM a ...``): the rows it touches
   depend on the join, not on its own columns;
-- a ``DELETE`` or ``UPDATE`` whose ``WHERE`` does not pin rows to literal values. It pins them
-  only if, outside parentheses, it has no ``OR``, ``XOR`` or ``|`` (MySQL's ``||``) and one of its
-  ``AND``-ed parts is exactly
-  ``<column> = <literal>``, ``<literal> = <column>`` or ``<column> IN (<literal>, ...)``, with a
-  literal a number (``7``, ``-7``, ``9.99``) or a ``'string'``; a column a plain or qualified
-  name, not ``current_user``, ``current_date``, ``utc_date`` and the like (a value the same
-  for every row), nor a system column (``tableoid``, ``xmin``, ``xmax``, ``cmin``, ``cmax``,
-  ``ctid``, qualified or quoted: ``tableoid`` is one value for the whole table), nor a lone
-  ``"quoted"`` name (MySQL reads it as a string, so ``"a" = 'a'`` holds for every row).
-  Anything else is not a pin: ``id > 0``, ``id <> 0``, ``BETWEEN``, ``LIKE``, ``IS NOT NULL``,
-  a function, a subquery, ``EXISTS``, ``id = id + 0``, ``1 = 1``, a boolean, ``NULL``. The other
-  ``AND``-ed parts may be anything: they can only narrow the rows further;
+- a ``DELETE`` or ``UPDATE`` whose ``WHERE`` does not pin rows to literal values: the whole of it
+  must match the known-good grammar of ``sql_expressions`` (terms joined by ``AND``, one of them
+  exactly ``<column> = <literal>``, ``<literal> = <column>`` or ``<column> IN (<literal>, ...)``).
+  Not a pin: ``id > 0``, ``BETWEEN``, ``LIKE``, ``id = id + 0``, ``1 = 1``, ``status = 0``, a value
+  the same in every row (``current_user``, ``tableoid``). Not in the grammar at all, so never
+  pinned whatever stands next to it: ``OR``, ``XOR`` or ``||`` outside parentheses, ``CASE``, a
+  subquery, ``COLLATE``;
 - an ``INSERT`` whose rows come from a query (``SELECT``, ``TABLE``, ``WITH``, a parenthesized
   query: anything but literal ``VALUES``, ``DEFAULT VALUES`` or MySQL's ``SET``) and that rewrites
   the rows they collide with (``ON CONFLICT ... DO UPDATE``, ``ON DUPLICATE KEY UPDATE``,
@@ -38,11 +33,15 @@ reach every row, so they are not plain writes):
 - an ``INSERT``, ``UPDATE``, ``DELETE`` or ``MERGE`` inside parentheses (a data-modifying
   ``WITH d AS (DELETE ...)`` or a subquery), which runs whatever the outer statement says.
 
+These checks name the reason a person approving the call reads. They are not what keeps an unknown
+statement out: whatever passes them must still be one of the shapes of ``sql_shapes``.
+
 A pin bounds the rows to those holding that value, not to one row: ``WHERE tenant = 'acme'``
 may still match most of the table (stated limit, docs/LIMITATIONS.md).
 """
 
-from clausewall.gateway.sql_tokens import Token, name_text
+from clausewall.gateway.sql_expressions import pins_rows
+from clausewall.gateway.sql_tokens import Token
 
 __all__ = ["mass_write"]
 
@@ -51,21 +50,6 @@ _NESTED_WRITES = frozenset({"INSERT", "UPDATE", "DELETE", "MERGE"})
 _PREDICATE_END = frozenset({"RETURNING", "ORDER", "LIMIT"})
 # Words that bring another table into a DELETE / UPDATE at its own level.
 _JOINS = {"DELETE": frozenset({"USING", "JOIN"}), "UPDATE": frozenset({"FROM", "JOIN"})}
-# Words that read like a column but are one value for every row (SQL standard, PostgreSQL,
-# MySQL's UTC_*, Oracle's SYSDATE / UID ...).
-_ROW_CONSTANTS = frozenset(
-    {
-        "CURRENT_CATALOG", "CURRENT_DATE", "CURRENT_PATH", "CURRENT_ROLE", "CURRENT_SCHEMA",
-        "CURRENT_TIME", "CURRENT_TIMESTAMP", "CURRENT_USER", "DBTIMEZONE", "DEFAULT", "FALSE",
-        "LOCALTIME", "LOCALTIMESTAMP", "NOT", "NULL", "SESSIONTIMEZONE", "SESSION_USER",
-        "SYSDATE", "SYSTEM_USER", "SYSTIMESTAMP", "TRUE", "UID", "USER", "UTC_DATE", "UTC_TIME",
-        "UTC_TIMESTAMP", "VALUE",
-    }
-)  # fmt: skip
-# PostgreSQL system columns: in every table, qualified or quoted, and the same value in every row
-# of it (tableoid) or in every row one transaction wrote (xmin, xmax, cmin, cmax); ctid is
-# per-row but moves on every update, so it is no pin either.
-_SYSTEM_COLUMNS = frozenset({"tableoid", "xmin", "xmax", "cmin", "cmax", "ctid"})
 # INSERT / REPLACE: the words that start its rows from literals, and those that start a query.
 _ROWS_FROM_VALUES = frozenset({"VALUES", "VALUE", "DEFAULT", "SET"})
 _ROWS_FROM_QUERY = frozenset({"SELECT", "TABLE", "WITH", "VALUES"})
@@ -105,116 +89,6 @@ def _predicate(tokens: list[Token], where: int) -> list[Token]:
     return found
 
 
-def _strip_parens(part: list[Token]) -> list[Token]:
-    while (
-        len(part) >= 2
-        and part[0].text == "("
-        and part[-1].text == ")"
-        and part[-1].depth == part[0].depth
-        and all(t.depth > part[0].depth for t in part[1:-1])
-    ):
-        part = part[1:-1]
-    return part
-
-
-def _disjunction(token: Token, base: int) -> bool:
-    """A token outside parentheses that may join alternatives, so the rows it matches are no
-    longer bounded by one ``AND``-ed part: ``OR``, MySQL's ``XOR`` (``id = 7 AND 0 XOR 1`` reads
-    ``(id = 7 AND 0) XOR 1``, every row) and any ``|`` (MySQL's ``||`` is ``OR``; a lone ``|``
-    is a bitwise or). It fails closed: ``||`` as PostgreSQL's concatenation is refused too."""
-    if token.depth != base:
-        return False
-    if token.kind == "word":
-        return token.text in ("OR", "XOR")
-    return token.kind == "symbol" and token.text == "|"
-
-
-def _conjuncts(part: list[Token]) -> list[list[Token]] | None:
-    """The ``AND``-ed parts of ``part`` outside parentheses (the ``AND`` of a ``BETWEEN`` does not
-    split), or ``None`` if an ``OR``, ``XOR`` or ``|`` stands outside parentheses."""
-    base = min(t.depth for t in part)
-    pieces: list[list[Token]] = [[]]
-    between = False
-    for token in part:
-        if _disjunction(token, base):
-            return None
-        at_base = token.kind == "word" and token.depth == base
-        if at_base and token.text == "AND" and not between:
-            pieces.append([])
-            continue
-        if at_base and token.text in ("BETWEEN", "AND"):
-            between = token.text == "BETWEEN"
-        pieces[-1].append(token)
-    return pieces
-
-
-def _column(part: list[Token]) -> bool:
-    """A column reference ``a`` / ``t.a`` / ``"t"."a"``, not a word that is one value for every
-    row (``current_user``) or a number."""
-    if not part or len(part) % 2 == 0 or any(d.text != "." for d in part[1::2]):
-        return False
-    names = part[::2]
-    if any(name_text(n) is None or n.text[0].isdigit() for n in names):
-        return False
-    if name_text(names[-1]) in _SYSTEM_COLUMNS:
-        return False
-    if len(names) == 1 and names[0].kind == "quoted":
-        return False  # MySQL reads a lone "x" as a string: "x" = 'x' holds for every row
-    return not (len(names) == 1 and names[0].kind == "word" and names[0].text in _ROW_CONSTANTS)
-
-
-def _literal_length(part: list[Token]) -> int:
-    """How many tokens at the start of ``part`` spell one literal: ``'string'``, ``7``, ``-7``,
-    ``9.99`` (0 if none)."""
-    if part and part[0].kind == "quoted" and part[0].text.startswith("'"):
-        return 1
-    sign = 1 if part and part[0].text == "-" else 0
-    if len(part) <= sign or not (part[sign].kind == "word" and part[sign].text.isdigit()):
-        return 0
-    rest = part[sign + 1 :]
-    fraction = len(rest) >= 2 and rest[0].text == "." and rest[1].text.isdigit()
-    return sign + (3 if fraction else 1)
-
-
-def _literal(part: list[Token]) -> bool:
-    return bool(part) and _literal_length(part) == len(part)
-
-
-def _literal_list(part: list[Token]) -> bool:
-    """``( <literal>, <literal> ... )``."""
-    if len(part) < 3 or part[0].text != "(" or part[-1].text != ")":
-        return False
-    inner = part[1:-1]
-    while inner:
-        length = _literal_length(inner)
-        if length == 0:
-            return False
-        inner = inner[length:]
-        if inner and (inner[0].text != "," or len(inner) == 1):
-            return False
-        inner = inner[1:]
-    return True
-
-
-def _pins(part: list[Token]) -> bool:
-    """``<column> = <literal>``, ``<literal> = <column>`` or ``<column> IN (<literal>, ...)``,
-    exactly."""
-    part = _strip_parens(part)
-    equals = [i for i, t in enumerate(part) if t.kind == "symbol" and t.text == "="]
-    if len(equals) == 1:
-        left, right = part[: equals[0]], part[equals[0] + 1 :]
-        return (_column(left) and _literal(right)) or (_literal(left) and _column(right))
-    words = [i for i, t in enumerate(part) if t.kind == "word" and t.text == "IN"]
-    return len(words) == 1 and _column(part[: words[0]]) and _literal_list(part[words[0] + 1 :])
-
-
-def _pinned(predicate: list[Token]) -> bool:
-    """Whether the WHERE pins the rows it matches to literal values (module docstring)."""
-    predicate = _strip_parens(predicate)
-    conjuncts = _conjuncts(predicate) if predicate else None
-    return conjuncts is not None and any(_pins(c) for c in conjuncts if c)
-
-
 def _joins_another_table(tokens: list[Token], index: int, where: int, verb: str) -> bool:
     """A join word, a second ``FROM`` (``DELETE a FROM a ...``), or a comma among the tables (in
     an UPDATE, before ``SET``) between the statement word and its WHERE, at its own level."""
@@ -247,7 +121,7 @@ def _unpinned(tokens: list[Token], index: int, verb: str) -> str | None:
         return f"{verb} with no WHERE"
     if _joins_another_table(tokens, index, where, verb):
         return f"{verb} joining another table"
-    if not _pinned(_predicate(tokens, where)):
+    if not pins_rows(_predicate(tokens, where)):
         return f"{verb} whose WHERE does not pin rows to literal values"
     return None
 

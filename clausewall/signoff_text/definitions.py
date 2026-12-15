@@ -1,7 +1,7 @@
 """The shared definitions: signed once per bundle, bound by hash into each rule that uses them.
 
-Every rule that reaches a SQL tool used to repeat a ~250-word paragraph on how the gateway reads
-SQL. That text is the same for every rule, so it is now one block, signed once by an engineer
+How the gateway reads SQL is the same for every rule that reaches a SQL tool, so it is one block,
+signed once by an engineer
 (``clausewall signoff --definitions``), stored beside the clause sign-offs in
 ``definitions.signoff.json``. A rule that uses it says so in one short detail line and binds its
 sha256 in its signed statement (``clausewall.signoff_text.statement``), so changing one word of the

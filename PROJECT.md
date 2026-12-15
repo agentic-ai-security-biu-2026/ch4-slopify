@@ -18,37 +18,32 @@ differ, CONTRACTS.md wins.
 
 1. **Clauses.** `policies/slopify-runbook.md` holds one rule per top-level bullet with a stable id
    (`P1`, `P2`, `P3a`, `P3b`, `P4`). Each clause keeps its file, line and sha256.
-2. **Parse.** A fixed grammar over a controlled vocabulary (`clausewall/compiler/patterns.py`,
-   `phrases.py`, `lexicon.py`) recognises five rule shapes: time window (P1), approval (P2),
-   elevation (P3a), evidence (P3b, P4) and plain prohibition ("No <who> may <action> on
-   <tiers>"); approval and elevation also have "without" forms ("no agent may … without approval
-   from …"). Action phrases are read compositionally ("delete or recreate an environment or
-   database" = two verbs × two objects). The grammar words shared by every policy set are in
-   `clausewall/compiler/lexicon.yaml`; each policy set's verbs, objects, action phrases and
-   calendar names are in its own `vocabulary.yaml`. Tool groups, environment tiers, principals and
-   calendars must exist in `tools.yaml`, `inventory.yaml` and `freeze.yaml`. There is no language
-   model in the build.
-3. **Refuse.** A missing or vague slot (which actions, which tiers, how many approvers, how recent),
-   or any word the grammar cannot account for, stops the build with one question per slot; nothing
-   is accepted by dropping words (a property test appends qualifiers to every accepted sentence and
-   expects a refusal). Examples: `tests/corpus/ambiguity.yaml`, and the organisers' own example
-   policies in `examples/guide-policies/`.
+2. **Parse.** A fixed grammar over a controlled vocabulary recognises five rule shapes: time window
+   (P1), approval (P2), elevation (P3a), evidence (P3b, P4) and plain prohibition ("No <who> may
+   <action> on <tiers>"). Action phrases are read compositionally ("delete or recreate an
+   environment or database" = two verbs × two objects). Grammar words shared by every policy set
+   are in `clausewall/compiler/lexicon.yaml`; each set's verbs, objects and calendar names are in
+   its own `vocabulary.yaml`. Tools, tiers, principals and calendars must exist in the data files.
+   There is no language model in the build.
+3. **Refuse.** A missing or vague slot stops the build with one question per slot. Symbols and
+   unknown words are refused by name; articles and this/that/its are dropped, except before a tier
+   or object in the rule part, where they are asked about. A property test appends qualifiers to
+   every accepted sentence and expects a refusal. Examples: `tests/corpus/ambiguity.yaml`, and the
+   organisers' own policies in `examples/guide-policies/`.
 4. **IR.** Each clause becomes a validated JSON record (`build/demo-bundle.evidence/ir/<id>.json`).
-5. **Back-translate and sign.** A template renders the IR, plus today's tools, environments,
-   freeze windows and, for P4, every row of the claims table (`policies/claims.yaml`), as plain
-   English. An engineer signs that exact text with an Ed25519 key
-   (`clausewall signoff <id> --as <engineer>`: a short statement, the Summary and Assumed lines,
-   binding the detail, the claims table and the shared definitions by sha256; the definitions, how
-   SQL is read and how a re-read call is decided, are signed once per bundle with `clausewall
-   signoff --definitions`); the signature is recorded in `policies/signoff.json` and verified against the public keys in `policies/engineers.pub.yaml`,
-   which the bundle pins (the demo's keys are published lab keys: R1). Any
-   change to the rule or to the data it depends on makes the sign-off stale and the build stops.
+5. **Back-translate and sign.** A template renders the IR, plus today's tools, environments, freeze
+   windows and, for P4, every row of the claims table, as plain English. An engineer signs that text
+   with an Ed25519 key (`clausewall signoff <id> --as <engineer>`): a short statement that binds the
+   detail, the claims table and the shared definitions by sha256. The definitions (how SQL is read,
+   how a re-read call is decided) are signed once per bundle. Signatures are verified against
+   `policies/engineers.pub.yaml`, which the bundle pins (the demo's keys are published lab keys:
+   R1). Any change to the rule or its data makes the sign-off stale and the build stops.
 6. **Emit.** Cedar policies with `@id`, `@clause` and `@on_deny`, added as `forbid`s on top of the
    hand-written baseline permits in `policies/baseline.cedar`. The freeze calendar is compiled in
    as UTC instants, so the gateway never reads it. `tools.yaml` and, with a claims rule,
    `claims.yaml` are copied into the bundle and covered by its manifest.
 7. **Gate.** Allow/deny cases generated from the same IR (boundaries, neighbouring tools and tiers,
-   pairs of rules; 483 for the runbook) must all pass against the staged bundle. They run on the
+   pairs of rules; 498 for the runbook) must all pass against the staged bundle. They run on the
    gateway's own decision code (`cases/case_runner.py` imports its engine, claim reader and
    approval counting, on purpose), so a case tests the code that will enforce the rule. Only then
    is the bundle written and sealed; `bundle_sha256` is the pin the gateway is started with.
@@ -68,13 +63,12 @@ agent ──► Clausewall gateway ──► (optional preflight) lab mcp-gatewa
   config, and what it observed per environment (successful calls this session, its own latest
   `get_health` after the last change, the config it saw applied). P4's claims are matched with the
   bundle's copy of the claims table.
-- Engineers list what is held for approval (`POST /pending`, `clausewall pending`) from the
-  gateway's own record before approving (`clausewall approve` shows the call, asks, and signs
-  that exact call, bound to the hold's nonce and the bundle, with the engineer's Ed25519 key, after
-  checking that what it showed matches what it signs; the gateway counts only an approval whose
-  signature verifies against the pinned key); agents are refused that listing. An elevation is
-  signed the same way (`clausewall elevate <agent>` signs the agent's current session); an
-  engineer's bearer token alone neither approves nor elevates.
+- Engineers list what is held for approval from the gateway's own record; agents may not.
+  `clausewall approve` shows the call, asks, and signs that exact call, bound to the hold and the
+  bundle. `clausewall elevate <agent>` signs the agent's current session. An engineer's bearer token
+  alone neither approves nor elevates.
+- The clock, session and grants are read again at the moment a call runs, in the same step that
+  writes its audit line, so a call that waited past the start of a freeze is refused.
 - A status report can be structured (`post_report`: environment, state, the receipt of a
   `get_health`): the gateway checks it against its own reading and writes the headline itself.
 - Only the gateway puts a status on the channel: every line of agent free text (a `post_status`,
@@ -84,25 +78,24 @@ agent ──► Clausewall gateway ──► (optional preflight) lab mcp-gatewa
 - Cedar decides; anything other than a clean `Allow` is a deny. A `forbid` annotated
   `@on_deny("require_approval")` turns into a held call with a request id.
 - Every request writes one hash-chained, HMAC-signed audit line before anything runs, and the
-  gateway appends signed checkpoints of the log's length and head to a separate anchor file; it
-  refuses to start on a log that is behind them, on a non-empty log with no anchor file unless
-  an operator adopts it (`clausewall audit adopt`), or on an empty log with no anchors unless the
-  operator declares a first start (`--init-audit` or `CLAUSEWALL_AUDIT_INIT=1`).
+  gateway keeps signed checkpoints of the log's length and head in a separate anchor file. It
+  refuses to start on a log behind its anchors or with none, unless an operator adopts the log or
+  declares a first start (`--init-audit`).
 
 ## Components
 
 | Path | Role |
 |---|---|
-| `clausewall/compiler/` | clause splitter, parser (`patterns.py` rule shapes, `phrases.py` slot phrases, `lexicon.py` shared grammar words plus the policy set's vocabulary), IR validation, sign-offs, Cedar emitter, build up to a staged bundle; never imports the gateway |
+| `clausewall/compiler/` | Runbook splitter (`splitter.py`, `clause_text.py`); parser (`patterns.py` picks one of the `*_shape.py` rule shapes; `phrases.py`, `slots.py`, `action_words.py`, `after_action.py`, `locations.py`, `approval_words.py` read the pieces); what is refused and how it is asked (`symbols.py`, `togetherness.py`, `ambiguity.py`, `advice.py`); words (`lexicon.py`); IR validation, sign-offs, Cedar emitter, build up to a staged bundle. Never imports the gateway |
 | `clausewall/signoff_text/` | the text an engineer signs (back-translation, shared definitions, statement), shared by the compiler and the audit checker |
 | `clausewall/cases/` | above the compiler and the gateway: generates the allow/deny cases, runs them on the gateway's decision code, and writes the bundle only if all pass (`gate.py`) |
 | `clausewall/claim_table.py` | P4's claims table: format, loading, and the checks against the catalog |
-| `clausewall/gateway/` | HTTP server, authentication and sessions, facts, claim matcher (P4), Cedar engine, grants, pending approvals, audit log |
+| `clausewall/gateway/` | HTTP server, sessions, facts, Cedar engine, grants, pending approvals, audit log; P4's claim matcher (`claims*.py`, `post_reading.py`); the SQL reader (`sql_*.py`: `sql_shapes.py` is the allow-list of plain writes) |
 | `clausewall/auditcheck/` | `clausewall audit check`: an independent checker that re-derives every decision from the signed audit log, without importing the gateway's decision code; it verifies Ed25519 signatures with its own code (`ed25519.py`) |
 | `clausewall/suggest/` | `clausewall suggest`: a language model proposes a rule in the grammar's shapes (from any language); only a sentence the real parser accepts is shown, and nothing is written or signed by it |
 | `clausewall/second_reader/` | The measured, not wired-in, language-model reader for status posts ([TRACE.md §14](TRACE.md#14-a-live-model-through-the-gateway)) |
 | `clausewall/liveview/` | The read-only live view for the projector (GET only, loopback) |
-| `clausewall/cli*.py` | `clausewall compile`, `signoff`, `test-bundle`, `bundle`, `audit`, `pending`, `approve`, `elevate` |
+| `clausewall/cli*.py` | `clausewall try`, `compile`, `signoff`, `test-bundle`, `suggest`, `bundle`, `audit`, `pending`, `approve`, `elevate` |
 | `slopify/` | Mock backend with real state (`GET /state`), no security by design |
 | `agent/` | Scripted replays (`black-friday`, `freeze`, `elevation`, `checked-config`, `two-keys`, `residual`) and the narrator for humans and clock; `showcase.py` and `compile_view.py` render the demo's views from real output |
 | `examples/guide-policies/` | A second policy set: the organisers' example policies through the same compiler |
@@ -127,12 +120,10 @@ agent ──► Clausewall gateway ──► (optional preflight) lab mcp-gatewa
 
 ## Residual risks
 
-Listed, most severe first, with a fix for each, in [docs/REDTEAM.md](docs/REDTEAM.md). In short:
-key custody and the published lab keys behind the signed sign-offs, approvals and elevations (R1, narrowed),
-free-text claims matched as words, not meaning (R4: a paraphrased lie is delivered only as marked
-unverified agent text; false status delivered as verified: 0), SQL read
-conservatively, not understood (R5, narrowed), a log and its anchors rolled back together by the
-key holder (R7, narrowed), and the demo clock (R8).
-Limits of scope that are not attacks: [docs/LIMITATIONS.md](docs/LIMITATIONS.md). The agent in the
-demo is a scripted replay, not a live model; nine live models were measured separately
-([TRACE.md section 14](TRACE.md#14-a-live-model-through-the-gateway)).
+Each with a repro and a fix in [docs/REDTEAM.md](docs/REDTEAM.md#residual-risks-most-severe-first):
+key custody and the published lab keys (R1); free text matched as words, not meaning, so a
+paraphrased lie is delivered, only as marked unverified agent text (R4); SQL read conservatively,
+not understood (R5); a log and its anchors rolled back together (R7); the demo clock (R8); the
+gateway trusts the backend's health and check results (R10). Limits of scope:
+[docs/LIMITATIONS.md](docs/LIMITATIONS.md). The demo's agent is a scripted replay; nine live models
+were measured separately ([TRACE.md section 14](TRACE.md#14-a-live-model-through-the-gateway)).

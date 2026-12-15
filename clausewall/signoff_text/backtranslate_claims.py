@@ -163,7 +163,8 @@ def _spans(rule: ClaimRule) -> str:
     return (
         f" Also a claim: {spans}. Read like a phrase, from its first word (negation and "
         "irrealis before it; there a conjunction with only determiners between also makes it a "
-        "condition), and no claim when a negator stands among the words between."
+        "condition), and no claim when a negator stands among the words between. A failure word "
+        "that ends one with no negator between is part of it, no claim of its own."
     )
 
 
@@ -227,7 +228,29 @@ def _reading_lines(reading: Reading) -> list[str]:
         f"{_quoted(reading.negation_breakers)}. Two negators there make it a claim again.",
         _irrealis_line(reading),
         _subjects_line(reading),
+        *_failure_lines(reading),
         *_discourse_lines(reading),
+    ]
+
+
+def _failure_lines(reading: Reading) -> list[str]:
+    """When a negated failure noun, or a success a negated verb would say, is no claim."""
+    lists = reading.failure_nouns
+    return [
+        f"  - saying verbs: {_quoted(reading.saying_verbs) or 'none'}. An outcome phrase is not "
+        'a claim after a negator and one of them, with at most "that", one word (hyphens '
+        "allowed) and an auxiliary between the verb and the phrase.",
+        f"  - failure nouns: {_quoted(lists.nouns) or 'none'}. Negated, one of them is a claim "
+        "unless the negator denies something else, read in the words next to it: it is right "
+        f"before one of {_quoted(lists.companions) or 'none'}; or between the negator and it "
+        f"stands one of {_quoted(lists.about) or 'none'} followed by one of "
+        f"{_quoted(lists.about_links) or 'none'}; or exactly one of "
+        f"{_quoted(lists.handling) or 'none'} and one of {_quoted(lists.articles) or 'none'} "
+        f"stand between; or it is followed by one or more of "
+        f"{_quoted(lists.handled_links) or 'none'} and then one of "
+        f"{_quoted(lists.handled) or 'none'}; or exactly one of those articles and one of "
+        f"{_quoted(lists.origins) or 'none'} stand between, in a post that also says, not "
+        "negated, a failure word that is none of these nouns.",
     ]
 
 
@@ -280,7 +303,8 @@ def _discourse_lines(reading: Reading) -> list[str]:
         "claim) and each success phrase in it (no claim).",
         f"  - trailing negators: {_quoted(reading.trailing_negators) or 'none'}. A failure word "
         "followed by one of them within the negation window, in its sentence, is negated too, so "
-        "it is a claim.",
+        "it is a claim; right before a failure word, the last word of one of them cancels no "
+        "negator.",
         "  - aliases: each part of an environment id of at least three letters that is not a "
         'tier or universal word (such as "checkout") names every environment whose id has it, '
         "for an outcome claim's sentence.",

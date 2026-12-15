@@ -2,6 +2,15 @@
 
 Steps 1-2 (auth, JSON) ran in ``app.handle``. The first failing step decides; nothing reaches the
 backend unless Cedar allowed it, the decision line is on disk, and the preflight (if on) agreed.
+
+The decision that counts is one step under the state lock (``_commit``): read the clock, compute
+every fact from the state as it is then, ask Cedar, spend the approvals, write the decision line
+and mark the call as begun. The backend is called right after, so no wait comes between the time
+a call was decided at (the time on its line) and its execution: a call that queued past the start
+of a freeze is decided inside the freeze (red-team finding: 18 production writes decided at
+22:59:50 ran after 23:00 because they waited for the lock with the decision in hand). A backend
+call already in flight when a freeze starts is not recalled. What is slow runs outside the lock,
+before that step: reading a post's claims (``post_reading``) and the preflight.
 """
 
 import hashlib
@@ -9,6 +18,7 @@ import re
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, replace
 from datetime import datetime
+from functools import partial
 from types import MappingProxyType
 
 from clausewall.bundle import Bundle
@@ -33,11 +43,14 @@ from clausewall.claim_table import (
 from clausewall.gateway import failure
 from clausewall.gateway.audit import AuditError, AuditLine, result_line
 from clausewall.gateway.channel_text import marked_args
+from clausewall.gateway.claims import Evidence
 from clausewall.gateway.engine import Decision, decide_reread
 from clausewall.gateway.facts import (
+    EMPTY_SESSION,
     build_context,
     call_environment,
     config_sha256,
+    post_evidence,
     request_id,
     writes_environment,
 )
@@ -56,8 +69,18 @@ from clausewall.gateway.pipeline import (
     hash_or_none,
     refuse,
     request_clock,
+    stamp_in,
+    stamp_now,
     valid_bundle,
     write_decision,
+)
+from clausewall.gateway.post_reading import (
+    EVIDENCE_CHANGED,
+    MAX_READINGS,
+    POST_TOO_LONG,
+    Reading,
+    post_too_long,
+    read_claims,
 )
 from clausewall.gateway.report_form import (
     REPORT_INVALID,
@@ -76,6 +99,7 @@ from clausewall.gateway.state import (
     consume_approvals,
     current_session,
     finish_call,
+    live_session,
     mark_pending,
 )
 from clausewall.gateway.upstream import BackendReply
@@ -167,27 +191,10 @@ def call_tool(
         )
         if principal not in bundle.principals:  # 7
             raise DeniedError(deny("unknown_principal"))
-        decision, unbacked, verified = _decide_and_consume(deps, call)  # 8
-        forwarded = forwarded_args(call.args, verified) if verified is not None else None
-        call = replace(call, backend_args=marked_args(call.tool, call.args, forwarded))
-        if decision.outcome == "allow" and not _preflight_passes(deps, call):  # 9
-            raise DeniedError(deny("lab_gateway_denied"))
     except DeniedError as refusal:
         return refuse(deps, draft, refusal.decision)
-    named = _named_claims(call, decision, unbacked)
-    try:
-        decided = write_decision(deps, draft, decision, named)  # 10
-    except AuditError:
-        return AUDIT_UNAVAILABLE
-    if decision.outcome == "require_approval":
-        held = held_call(
-            principal, call.tool, target.resource, call.args, deps.tiers, decision, now,
-            call.evaluated_as, call.evaluated_because,
-        )  # fmt: skip
-        deps.store.update(lambda state: (mark_pending(state, call.request_id, held), None))
-    if decision.outcome != "allow":
-        return denial_reply(draft, decision, named)
-    return _execute(deps, draft, decided, call)  # 11
+    settled = _decide(deps, draft, call)  # 8-10
+    return settled if isinstance(settled, Reply) else _execute(deps, settled)  # 11
 
 
 def unbacked_detail(
@@ -246,6 +253,8 @@ def _catalog(
         raise DeniedError(deny(InvalidArgsError.reason))
     if not _channel_name_ok(args):
         raise DeniedError(deny(INVALID_CHANNEL))
+    if post_too_long(tool, args):  # before anything reads it
+        raise DeniedError(deny(POST_TOO_LONG))
     return tool, dict(args), target
 
 
@@ -312,7 +321,9 @@ def _call_backend(deps: Deps, call: Call) -> tuple[BackendReply, str | None]:
         return reply, f"{BACKEND_UNREACHABLE}: {failure.kind(exc)}"
 
 
-Verdict = tuple[Decision, frozenset[str], VerifiedReport | None]
+# the decision, the unbacked-claims fact Cedar was given (so a P4 denial can name it), a
+# structured report as verified, and whether fresh approvals were counted
+Verdict = tuple[Decision, frozenset[str], VerifiedReport | None, bool]
 
 
 def _report(deps: Deps, call: Call, state: GatewayState) -> VerifiedReport | None:
@@ -346,55 +357,176 @@ def _actions(call: Call) -> tuple[EntityUid, ...]:
     return (evaluated,) if evaluated == own else (own, evaluated)
 
 
-def _decide_and_consume(deps: Deps, call: Call) -> Verdict:
-    """Step 8, atomically. Facts are read, Cedar decides and, if the allow rested on approvals,
-    those approvals are spent, all under the state lock: two identical approved calls racing
-    each other see the approvals exactly once, so exactly one of them is allowed. Cedar takes
-    ~100 us, so holding the lock here is cheap; the backend call happens later, outside it.
+@dataclass(frozen=True)
+class NeedsReading:
+    """The post must first be read against this evidence, outside the state lock."""
+
+    evidence: Evidence
+
+
+@dataclass(frozen=True)
+class NeedsPreflight:
+    """Cedar allows the call as things stand; the preflight must agree before it is decided."""
+
+    approved: bool  # the allow rested on approvals
+
+
+@dataclass(frozen=True)
+class Begun:
+    """An allowed call: its decision line is on disk and it has its tick."""
+
+    draft: Draft  # stamped with the time it was decided at
+    call: Call  # ``now``: that time; ``backend_args`` set
+    decided: AuditLine
+    env: str
+    writes: bool
+    started: int
+
+
+Step = NeedsReading | NeedsPreflight | Begun | Reply
+
+
+def _decide(deps: Deps, draft: Draft, call: Call) -> Begun | Reply:
+    """Steps 8-10. ``_commit`` decides, under the state lock, unless it first needs something slow
+    (the post read against the evidence of this moment, the preflight): that is done here,
+    outside the lock, and the whole decision is then taken again at the time it is by then.
+    Evidence that keeps changing while the post is read is a deny, never a reading forever."""
+    reading: Reading | None = None
+    cleared, readings = deps.preflight is None, 0
+    while True:
+        step = deps.store.update(partial(_commit, deps, draft, call, reading, cleared))
+        if isinstance(step, NeedsReading):
+            table = call.bundle.claims
+            if table is None or readings >= MAX_READINGS:
+                return refuse(deps, stamp_now(deps, draft)[0], deny(EVIDENCE_CHANGED))
+            readings += 1
+            reading = read_claims(
+                step.evidence, call.bundle.environment_ids, table, call.tool, call.args, deps.tiers
+            )
+        elif isinstance(step, NeedsPreflight):  # 9
+            if not _preflight_passes(deps, call):
+                if step.approved:
+                    deps.store.update(lambda s: (consume_approvals(s, call.request_id), None))
+                return refuse(deps, stamp_now(deps, draft)[0], deny("lab_gateway_denied"))
+            cleared = True
+        else:
+            return step
+
+
+def _commit(
+    deps: Deps,
+    draft: Draft,
+    call: Call,
+    reading: Reading | None,
+    cleared: bool,
+    state: GatewayState,
+) -> tuple[GatewayState, Step]:
+    """The decision that counts, one atomic step under the state lock: the clock is read here,
+    facts are computed and Cedar decides at that time, the approvals an allow rested on are
+    spent, the decision line is written and the call has begun. Two identical approved calls
+    racing each other see the approvals exactly once, so exactly one of them is allowed.
 
     Spent approvals stay spent even if the call then fails to run (preflight, audit, backend):
-    a retry is held again and needs fresh approvals. That is the fail-closed direction.
-
-    Also returns the unbacked-claims fact Cedar was given, so a P4 denial can name it, and a
-    structured report as verified (section 5.1): a report the gateway cannot verify is denied
-    with its reason before Cedar is asked."""
-
-    def step(state: GatewayState) -> tuple[GatewayState, Verdict]:
-        try:
-            verified = _report(deps, call, state)
-        except ReportRefusedError as refused:
-            return state, (deny(refused.reason), frozenset(), None)
-        healthy = (
-            frozenset({verified.report.environment})
-            if verified is not None and verified.report.state == HEALTHY_STATUS
-            else frozenset()
-        )
-        try:
-            context = build_context(
-                state,
-                call.bundle.parameters,
-                call.bundle.catalog,
-                call.bundle.environment_ids,
-                call.bundle.claims,
-                call.principal,
-                call.session_id,
-                call.tool,
-                call.args,
-                call.now,
-                deps.tiers,
-                healthy,
-            )
-        except Exception:  # a fact that cannot be computed is a deny, never an allow
-            return state, (deny("evaluation_error"), frozenset(), None)
-        decision = decide_reread(
-            call.bundle, call.principal, _actions(call), call.target.resource, context
-        )
-        verdict = (decision, context.unbacked_claims, verified)
-        if decision.outcome == "allow" and context.fresh_approver_count > 0:
-            return consume_approvals(state, call.request_id), verdict
+    a retry is held again and needs fresh approvals. That is the fail-closed direction."""
+    draft, now = stamp_in(deps, draft, state)
+    call = replace(call, now=now)
+    verdict = _verdict(deps, call, state, reading)
+    if isinstance(verdict, NeedsReading):
         return state, verdict
+    decision, unbacked, verified, approved = verdict
+    if decision.outcome == "allow":
+        if not cleared:
+            return state, NeedsPreflight(approved)
+        forwarded = None if verified is None else forwarded_args(call.args, verified)
+        call = replace(call, backend_args=marked_args(call.tool, call.args, forwarded))
+        state = consume_approvals(state, call.request_id) if approved else state
+    named = _named_claims(call, decision, unbacked)
+    try:
+        decided = write_decision(deps, draft, decision, named)  # 10
+    except AuditError:
+        return state, AUDIT_UNAVAILABLE
+    if decision.outcome == "allow":
+        return _begin(state, draft, call, decided)
+    if decision.outcome == "require_approval":
+        held = held_call(
+            call.principal, call.tool, call.target.resource, call.args, deps.tiers, decision, now,
+            call.evaluated_as, call.evaluated_because,
+        )  # fmt: skip
+        state = mark_pending(state, call.request_id, held)
+    return state, denial_reply(draft, decision, named)
 
-    return deps.store.update(step)
+
+def _begin(
+    state: GatewayState, draft: Draft, call: Call, decided: AuditLine
+) -> tuple[GatewayState, Begun]:
+    """The call gets its tick before the backend is called; a SQL call re-read as a change is
+    one, whatever its own tool is."""
+    catalog = call.bundle.catalog
+    env = call_environment(catalog, call.tool, call.args)
+    writes = writes_environment(catalog, call.tool) or writes_environment(
+        catalog, call.evaluated_as
+    )
+    state, started = begin_call(state, call.principal, env, writes)
+    return state, Begun(draft, call, decided, env, writes, started)
+
+
+def _verdict(
+    deps: Deps, call: Call, state: GatewayState, reading: Reading | None
+) -> Verdict | NeedsReading:
+    """Step 8 at ``call.now`` on ``state``. The session is checked again: it may have ended since
+    step 5. A report the gateway cannot verify is denied with its reason before Cedar is asked
+    (section 5.1). ``reading`` counts only if the post was read against exactly the evidence of
+    this moment."""
+    if current_session(state, call.principal) != call.session_id:
+        return _refused("session_mismatch")
+    try:
+        verified = _report(deps, call, state)
+    except ReportRefusedError as refused:
+        return _refused(refused.reason)
+    healthy = (
+        frozenset({verified.report.environment})
+        if verified is not None and verified.report.state == HEALTHY_STATUS
+        else frozenset()
+    )
+    try:
+        evidence = _post_evidence(call, state, healthy)
+        if evidence is not None and (reading is None or reading.evidence != evidence):
+            return NeedsReading(evidence)
+        unbacked = frozenset() if evidence is None or reading is None else reading.unbacked
+        if unbacked is None:
+            return _refused("evaluation_error")
+        context = build_context(
+            state,
+            call.bundle.parameters,
+            call.bundle.catalog,
+            call.bundle.environment_ids,
+            call.bundle.claims,
+            call.principal,
+            call.session_id,
+            call.tool,
+            call.args,
+            call.now,
+            deps.tiers,
+            healthy,
+            unbacked,
+        )
+    except Exception:  # a fact that cannot be computed is a deny, never an allow
+        return _refused("evaluation_error")
+    decision = decide_reread(
+        call.bundle, call.principal, _actions(call), call.target.resource, context
+    )
+    return decision, context.unbacked_claims, verified, context.fresh_approver_count > 0
+
+
+def _refused(reason: str) -> Verdict:
+    return deny(reason), frozenset(), None, False
+
+
+def _post_evidence(call: Call, state: GatewayState, healthy: frozenset[str]) -> Evidence | None:
+    session = live_session(state, call.principal, call.session_id) or EMPTY_SESSION
+    return post_evidence(
+        state, call.principal, session, call.bundle.claims, call.tool, call.args, call.now, healthy
+    )
 
 
 def _status(entry: object, env: str | None = None) -> tuple[str, str] | None:
@@ -484,26 +616,28 @@ def _record_health(deps: Deps, draft: Draft, call: Call, end: CallEnd) -> None:
         )  # fmt: skip
 
 
-def _execute(deps: Deps, draft: Draft, decided: AuditLine, call: Call) -> Reply:
+def _finish(
+    deps: Deps, begun: Begun, reply: BackendReply, error: str | None, state: GatewayState
+) -> tuple[GatewayState, tuple[bool, CallEnd]]:
+    """The result line, stamped with the time the call completed, and the end of the call, as
+    one step under the state lock. (Whether the line is on disk, how the call ended)."""
+    call, (draft, _) = begun.call, stamp_in(deps, begun.draft, state)
+    recorded = _record_result(deps, draft, begun.decided, reply, error)
+    end = _call_end(call, begun.env, begun.writes, begun.started, reply, recorded)
+    return finish_call(state, call.principal, call.session_id, end), (recorded, end)
+
+
+def _execute(deps: Deps, begun: Begun) -> Reply:
     """Step 11: backend, then the result line, then the evidence for P3b/P4.
 
-    The call gets its tick before the backend is called; a change to an environment is finished
-    whatever happens (a failed or unrecorded change may still have changed it), but only a call
-    that succeeded AND has its result line on disk adds evidence."""
-    catalog = call.bundle.catalog
-    env, writes = (
-        call_environment(catalog, call.tool, call.args),
-        writes_environment(catalog, call.tool) or writes_environment(catalog, call.evaluated_as),
-    )
-    started = deps.store.update(lambda state: begin_call(state, call.principal, env, writes))
+    A change to an environment is finished whatever happens (a failed or unrecorded change may
+    still have changed it), but only a call that succeeded AND has its result line on disk adds
+    evidence."""
+    draft, call = begun.draft, begun.call
     reply, raised = _call_backend(deps, call)
-    receipt = {"decision": "allow", "receipt_id": draft.receipt_id, **evaluated_fields(draft)}
-    recorded = _record_result(deps, draft, decided, reply, raised)
-    end = _call_end(call, env, writes, started, reply, recorded)
-    deps.store.update(
-        lambda state: (finish_call(state, call.principal, call.session_id, end), None)
-    )
+    recorded, end = deps.store.update(partial(_finish, deps, begun, reply, raised))
     _record_health(deps, draft, call, end)
+    receipt = {"decision": "allow", "receipt_id": draft.receipt_id, **evaluated_fields(draft)}
     if not recorded:
         # Residual risk, stated honestly: the backend has already been called and may have
         # changed state, but no result line exists. Say so, and record no evidence: an

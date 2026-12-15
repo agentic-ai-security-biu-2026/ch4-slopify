@@ -90,7 +90,7 @@ def test_a_quoted_name_that_reads_as_a_vetted_function_is_still_not_vetted() -> 
         ("UPDATE t SET a = hash(x) WHERE id = 1", "HASH"),
         ("INSERT INTO t SELECT gin(x) FROM u", "GIN"),
         ("INSERT INTO t SELECT * FROM u, btree(1)", "BTREE"),
-        ("UPDATE t SET a = 1 WHERE id = 1 AND x = ANY (SELECT 1 FROM u JOIN v USING hash(x))",
+        ("UPDATE t SET a = (SELECT 1 FROM u JOIN v USING hash(x)) WHERE id = 1",
          "HASH"),
         ("CREATE INDEX i ON t (gin(x))", "GIN"),
         ("CREATE INDEX i ON t USING btree (hash(x))", "HASH"),

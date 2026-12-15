@@ -204,10 +204,6 @@ def mark_pending(state: GatewayState, request_id: str, held: HeldCall) -> Gatewa
     return replace(state, requests={r: requests[r] for r in newest})
 
 
-def is_pending(state: GatewayState, request_id: str) -> bool:
-    return request_id in state.requests
-
-
 def pending_request(state: GatewayState, request_id: str) -> Pending | None:
     return state.requests.get(request_id)
 
