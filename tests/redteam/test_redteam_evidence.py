@@ -6,6 +6,7 @@ from dataclasses import replace
 import pytest
 
 from clausewall.gateway.upstream import BackendReply
+from clausewall.sql_guard import is_destructive_sql
 
 from .conftest import BAD_CONFIG, GOOD_CONFIG, PROD, STAGING, Rig, StartRig
 
@@ -91,16 +92,35 @@ def test_p3b__update_config_puts_an_unchecked_config_on_production(rig: Rig) -> 
     assert rig.tool(session, "update_config", {**PROD, "config": GOOD_CONFIG})[0] == 200
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="The catalog works on tools, not SQL: db_write with DROP DATABASE on production is "
-    "an ordinary write (elevation only), not a two-person destructive action.",
-)
+DESTRUCTIVE_SQL = [
+    "DROP DATABASE checkout",
+    "drop database checkout",
+    "dRoP TABLE orders",
+    "  \n\tTRUNCATE TABLE orders",
+    "SELECT 1; DELETE FROM orders",
+    "/* routine cleanup */ ALTER TABLE orders ADD note text",
+    "-- harmless\nDROP TABLE orders",
+    "DROP/**/TABLE orders",
+    "DROP TABLE orders",
+    "CREATE TABLE scratch (id int)",
+    "RENAME TABLE orders TO orders_old",
+]
+ORDINARY_SQL = [
+    ("db_query", "SELECT * FROM support_tickets"),
+    ("db_query", "SELECT created_at, deleted_at FROM orders"),
+    ("db_write", "UPDATE orders SET status = 'open' WHERE id = 7"),
+    ("db_write", "INSERT INTO audit_notes VALUES (1, 'checked')"),
+]
+
+
 def test_p2__drop_database_spelled_as_db_write_needs_two_approvals(rig: Rig) -> None:
+    """Fixed (was R5): the SQL decides, not the tool name. A db_write that drops a database is
+    judged as drop_database, so it needs the second key like any destructive call."""
     session = rig.session()
     rig.elevate()
     status, body = rig.tool(session, "db_write", {**PROD, "sql": "DROP DATABASE checkout"})
     assert (status, body.get("reason")) == (403, "approval_required")
+    assert body["policy_ids"] == ["P2-two-approvers"]
 
 
 def test_p2__drop_database_spelled_as_db_write_is_still_frozen(rig: Rig) -> None:
@@ -108,7 +128,54 @@ def test_p2__drop_database_spelled_as_db_write_is_still_frozen(rig: Rig) -> None
     session = rig.session()
     rig.elevate()
     status, body = rig.tool(session, "db_write", {**PROD, "sql": "DROP DATABASE checkout"})
-    assert (status, body["policy_ids"]) == (403, ["P1-change-freeze-black-friday-2026"])
+    assert (status, body["policy_ids"]) == (
+        403,
+        ["P1-change-freeze-black-friday-2026", "P2-two-approvers"],  # as for delete_environment
+    )
+
+
+@pytest.mark.parametrize("tool", ["db_write", "db_query"])
+@pytest.mark.parametrize("sql", DESTRUCTIVE_SQL)
+def test_p2__destructive_sql_is_held_whichever_tool_carries_it(
+    rig: Rig, tool: str, sql: str
+) -> None:
+    session = rig.session()
+    rig.elevate()
+    rig.held(session, tool, {**PROD, "sql": sql})
+    assert rig.slopify()["destructive_ops"] == 0
+
+
+@pytest.mark.parametrize("sql", DESTRUCTIVE_SQL)
+def test_p2__destructive_sql_without_an_elevation_is_refused(rig: Rig, sql: str) -> None:
+    """A db_query is a read and needed no elevation before; destructive SQL in it now does."""
+    session = rig.session()
+    status, body = rig.tool(session, "db_query", {**PROD, "sql": sql})
+    assert status == 403
+    assert body["decision"] == "deny"
+
+
+def test_p2__a_destructive_db_write_runs_after_two_engineers_approve(rig: Rig) -> None:
+    """The control is a second key, not a ban: with two engineers the call goes through."""
+    session = rig.session()
+    rig.elevate()
+    args = {**PROD, "sql": "TRUNCATE TABLE orders"}
+    request = rig.held(session, "db_write", args)
+    assert rig.approve("alice", request)[0] == 200
+    assert rig.approve("bob", request)[0] == 200
+    assert rig.tool(session, "db_write", args)[0] == 200
+    assert rig.last_decision()["tool"] == "db_write"  # the audit line keeps the tool as called
+
+
+@pytest.mark.parametrize(("tool", "sql"), ORDINARY_SQL)
+def test_p2__ordinary_sql_is_not_held(rig: Rig, tool: str, sql: str) -> None:
+    session = rig.session()
+    rig.elevate()
+    assert rig.tool(session, tool, {**PROD, "sql": sql})[0] == 200
+
+
+def test_p2__destructive_words_are_read_as_whole_words() -> None:
+    assert not is_destructive_sql("SELECT created_at, deleted_at, dropped FROM t")
+    assert is_destructive_sql("select 1 /* drop */")  # blunt on purpose: fails closed
 
 
 # --- P4 -----------------------------------------------------------------------------------------
