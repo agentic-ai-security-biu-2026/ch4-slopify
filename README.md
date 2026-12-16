@@ -103,8 +103,8 @@ is, so nobody can quietly cut it. Each has its own key.
 
 `make demo-fast` plays six acts in seconds: the compiler, the night without the gateway, the same
 night through it, each rule alone and a platform that lies, the honest residual, and a tampered
-audit log. `make demo-local` pauses between acts; `make demo-view` adds a live view for the
-projector; `make test` runs the whole suite. More: [docs/DETAILS.md](docs/DETAILS.md#running-it).
+audit log. `make demo-site` runs the same acts from a page with buttons, in English or Hebrew;
+`make demo-local` pauses between acts in the terminal, and `make demo-view` adds a live view; `make test` runs the whole suite. More: [docs/DETAILS.md](docs/DETAILS.md#running-it).
 With Docker or Podman, where the agent's network reaches only the gateway:
 [docs/RUNNING.md](docs/RUNNING.md).
 

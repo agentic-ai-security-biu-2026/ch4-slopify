@@ -21,13 +21,14 @@ Local, no container runtime (Python 3.12+; uses `uv` if present, else `venv` + `
 make setup        # .venv with the project and dev tools
 make demo-local   # six acts and a scoreboard, as local processes; Enter between acts
 make demo-fast    # the same with no pauses (seconds); ARGS="--act 5" runs one act, ARGS="--verbose" shows everything
+make demo-site    # the whole demo from the browser, with buttons: http://127.0.0.1:8310
 make demo-view    # demo-local plus the live view: open the printed URL (needs the paused run, not --fast)
 make test         # the whole suite; the strict xfails are the open red-team findings
 make lint         # ruff, format check and mypy --strict
 make bundle       # recompile the runbook into build/demo-bundle; prints the pin and the lab-stub allowlist
 ```
 
-`make test` ends `6948 passed, 15 xfailed` after `make setup-live` (measured 2026-12-16, under two
+`make test` ends `6981 passed, 15 xfailed` after `make setup-live` (measured 2026-12-16, about two
 minutes on a laptop). After `make setup` alone it is fewer: some tests of the live-model harness need
 the `live` extra.
 
@@ -45,6 +46,13 @@ top; recorded text stays as recorded): each decision as it
 happens with the runbook sentence that refused it, the production environments, the latest `#oncall`
 message and the latest `#agent-notes` message on separate lines, and the audit log's hash chain. GET only, loopback only, no key or token. It checks the
 witness's signatures with its public key; `clausewall audit verify` (Act 6) also checks the gateway's own.
+
+**The demo site** (`make demo-site`) is that page with buttons: start, continue to the next act, run one
+act alone, stop, read what the script printed, and try a rule of your own. It runs the same script as
+the terminal. It is a separate process (`agent/site/`), so the live view itself stays read-only. It
+listens on loopback only and accepts a button press only from its own page; a request can name an act
+from 1 to 6 or a sentence for `clausewall try`, never a command. It is a presenter's tool, not part of
+the enforcement: anyone with an account on the computer can press its buttons while it runs.
 
 **Containers** (`make demo` uses podman if installed, else docker; `CONTAINER_ENGINE` overrides).
 Clone the organisers' `lab` repository next to this one first, because
