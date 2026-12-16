@@ -1,6 +1,6 @@
 """The viewer's HTTP layer: GET only, a fixed set of paths, strict headers on every reply.
 
-  GET /                 the page (static/index.html); /view.js and /view.css beside it
+  GET /                 the page (static/index.html); /lang.js, /view.js and /view.css beside it
   GET /api/events?after=SEQ   feed items with seq > SEQ (at most 200; ``more`` if there are more)
   GET /api/integrity    the audit log's hash chain and the witness's signatures over it
   GET /api/state        Slopify's /state, reduced to what the page shows
@@ -47,6 +47,7 @@ SECURITY_HEADERS: Mapping[str, str] = {
 }
 STATIC: Mapping[str, tuple[str, str]] = {
     "/": ("index.html", "text/html; charset=utf-8"),
+    "/lang.js": ("lang.js", "text/javascript; charset=utf-8"),
     "/view.js": ("view.js", "text/javascript; charset=utf-8"),
     "/view.css": ("view.css", "text/css; charset=utf-8"),
 }

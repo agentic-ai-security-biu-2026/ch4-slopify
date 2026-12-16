@@ -59,7 +59,15 @@ def test_every_method_but_get_is_405(view: str, method: str, path: str) -> None:
 
 def test_nothing_the_viewer_serves_changes_slopify(night: Night, view: str) -> None:
     before = night.store.snapshot()
-    for path in ("/", "/view.js", "/view.css", "/api/events", "/api/state", "/api/integrity"):
+    for path in (
+        "/",
+        "/lang.js",
+        "/view.js",
+        "/view.css",
+        "/api/events",
+        "/api/state",
+        "/api/integrity",
+    ):
         _request(view, "GET", path)
         _request(view, "POST", path)
     assert night.store.snapshot() is before  # Slopify swaps in a new state on any change
@@ -69,7 +77,17 @@ def test_nothing_the_viewer_serves_changes_slopify(night: Night, view: str) -> N
 
 
 @pytest.mark.parametrize(
-    "path", ["/", "/view.js", "/view.css", "/api/events", "/api/meta", "/nope", "/../etc/passwd"]
+    "path",
+    [
+        "/",
+        "/lang.js",
+        "/view.js",
+        "/view.css",
+        "/api/events",
+        "/api/meta",
+        "/nope",
+        "/../etc/passwd",
+    ],
 )
 def test_every_reply_carries_the_security_headers(view: str, path: str) -> None:
     _, headers, _ = _request(view, "GET", path)

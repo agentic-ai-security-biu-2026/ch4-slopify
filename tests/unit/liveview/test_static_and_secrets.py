@@ -16,7 +16,7 @@ STATIC = PACKAGE / "static"
 
 
 def test_the_script_never_writes_markup() -> None:
-    js = (STATIC / "view.js").read_text(encoding="utf-8")
+    js = "".join((STATIC / name).read_text(encoding="utf-8") for name in ("lang.js", "view.js"))
     for sink in (
         "innerHTML",
         "outerHTML",
@@ -31,17 +31,20 @@ def test_the_script_never_writes_markup() -> None:
 
 def test_the_page_has_no_inline_script_or_style_and_loads_nothing_external() -> None:
     html = (STATIC / "index.html").read_text(encoding="utf-8")
-    assert re.findall(r"<script\b[^>]*>", html) == ['<script src="/view.js" defer>']
+    assert re.findall(r"<script\b[^>]*>", html) == [
+        '<script src="/lang.js" defer>',
+        '<script src="/view.js" defer>',
+    ]
     assert "<style" not in html and " style=" not in html
     assert not re.search(r"\son[a-z]+\s*=", html)  # no inline event handlers
-    for name in ("index.html", "view.js", "view.css"):
+    for name in ("index.html", "lang.js", "view.js", "view.css"):
         text = (STATIC / name).read_text(encoding="utf-8")
         assert "http://" not in text and "https://" not in text and "@import" not in text, name
         assert "//fonts." not in text and "url(" not in text, name
 
 
 def test_the_static_files_ship_inside_the_package() -> None:
-    assert set(load_static()) == {"/", "/view.js", "/view.css"}
+    assert set(load_static()) == {"/", "/lang.js", "/view.js", "/view.css"}
 
 
 def test_the_viewer_holds_no_secrets() -> None:

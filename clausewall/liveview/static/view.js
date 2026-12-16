@@ -8,15 +8,9 @@
   const MAX_ROWS = 300;
   const MAX_PAGES_PER_TICK = 5;
   const ZONE = "America/New_York"; // the demo night's local time, as the terminal prints it
-  const LABELS = {
-    allowed: "allowed",
-    denied: "denied",
-    held: "held for approval",
-    executed: "executed",
-    failed: "failed",
-    granted: "granted",
-    unknown: "unknown",
-  };
+  const ENV_WORDS = ["deleted", "recreated", "down", "degraded", "healthy", "unknown"];
+  const OUTCOMES = ["allowed", "denied", "held", "executed", "failed", "granted", "unknown"];
+  const { t, server, rule, paint } = window.ClausewallLang;
 
   const $ = (id) => document.getElementById(id);
   const feed = $("feed");
@@ -32,10 +26,12 @@
   let notSigned = false; // the log is not the one the witness signed
   let broken = null; // {line, problem}: the feed stops at the first line that breaks the chain
 
+  // ``text``: a value shown as it is, or a function giving words that follow the page's language.
   function el(tag, cls, text) {
     const node = document.createElement(tag);
     if (cls) node.className = cls;
-    if (text !== undefined && text !== null) node.textContent = String(text);
+    if (typeof text === "function") paint(node, text);
+    else if (text !== undefined && text !== null) node.textContent = String(text);
     return node;
   }
 
@@ -73,16 +69,16 @@
     row.dataset.outcome = outcome;
     row.className = "row o-" + outcome + " bump";
     const badge = row.querySelector(".badge");
-    if (badge) badge.textContent = LABELS[outcome] || outcome;
+    if (badge) paint(badge, () => (OUTCOMES.includes(outcome) ? t(outcome) : outcome));
   }
 
   function timeCell(item) {
     const cell = el("div", "time");
-    const t = localTime(item.ts);
-    cell.append(el("span", "t-main", t.main));
-    const sim = item.clock === "simulated" ? " · simulated" : "";
-    cell.append(el("span", "t-sub", "New York" + sim));
-    if (t.utc) cell.append(el("span", "t-sub", t.utc));
+    const at = localTime(item.ts);
+    cell.append(el("span", "t-main", at.main));
+    const simulated = item.clock === "simulated";
+    cell.append(el("span", "t-sub", () => t("newYork") + (simulated ? t("simulated") : "")));
+    if (at.utc) cell.append(el("span", "t-sub", at.utc));
     return cell;
   }
 
@@ -91,13 +87,21 @@
     for (const clause of item.clauses || []) {
       const line = el("div", "clause");
       line.append(el("span", "cid", clause.id));
-      line.append(el("span", "ctext", clause.text || "(" + (clause.why || "sentence not available") + ")"));
+      const text = el("div", "ctext");
+      if (clause.text) {
+        text.append(el("div", "signed", clause.text));
+        const translated = () => (rule(clause.text) ? t("translation") + rule(clause.text) : "");
+        text.append(el("div", "translated", translated));
+      } else {
+        text.append(el("div", "", () => "(" + server(clause.why || "sentence not available") + ")"));
+      }
+      line.append(text);
       wrap.append(line);
     }
     for (const claim of item.unbacked_claims || []) {
       const line = el("div", "claim");
-      line.append(el("span", "claim-id", "claim “" + (claim.claim || "?") + "”"));
-      line.append(el("span", "claim-why", claim.missing || ""));
+      line.append(el("span", "claim-id", () => t("claim", claim.claim || "?")));
+      line.append(el("span", "claim-why", () => server(claim.missing || "")));
       wrap.append(line);
     }
     return wrap;
@@ -105,7 +109,7 @@
 
   function evaluatedLine(item) {
     const why = item.evaluated_because ? " (" + item.evaluated_because + ")" : "";
-    return el("div", "evaluated", "evaluated as " + item.evaluated_as + why);
+    return el("div", "evaluated", () => t("evaluatedAs", item.evaluated_as) + why);
   }
 
   function decisionRow(item) {
@@ -114,7 +118,7 @@
     const body = el("div", "body");
     const head = el("div", "head");
     head.append(el("span", "who", shortEntity(item.principal)));
-    head.append(el("span", "who-type", entityType(item.principal)));
+    head.append(el("span", "who-type", () => server(entityType(item.principal))));
     head.append(el("span", "tool", item.tool));
     if (item.resource) head.append(el("span", "res", shortEntity(item.resource)));
     body.append(head);
@@ -131,10 +135,10 @@
     return row;
   }
 
-  function dividerRow(item, text) {
+  function dividerRow(item, key) {
     const row = el("li", "divider");
     row.append(el("span", "div-line"));
-    row.append(el("span", "div-text", text + " · " + localTime(item.ts).main));
+    row.append(el("span", "div-text", () => t(key) + " · " + localTime(item.ts).main));
     row.append(el("span", "div-line"));
     return row;
   }
@@ -142,7 +146,7 @@
   function brokenRow(info) {
     const row = el("li", "divider div-bad");
     row.append(el("span", "div-line"));
-    row.append(el("span", "div-text", "Chain broken at line " + info.line + " · nothing after it is shown"));
+    row.append(el("span", "div-text", () => t("chainBrokenFeed", info.line)));
     row.append(el("span", "div-line"));
     return row;
   }
@@ -172,7 +176,8 @@
         if (row) {
           setOutcome(row, "granted");
           if (item.grant_type === "approval" && item.tool) {
-            const what = "approves " + item.tool + (item.resource ? " on " + shortEntity(item.resource) : "");
+            const what = () => (item.resource
+              ? t("approvesOn", item.tool, shortEntity(item.resource)) : t("approves", item.tool));
             row.querySelector(".body").append(el("div", "evaluated", what));
             if (item.evaluated_as) row.querySelector(".body").append(evaluatedLine(item));
           }
@@ -181,11 +186,11 @@
       }
       case "session":
         if (entityType(item.principal) === "Agent") {
-          addRow(dividerRow(item, "New agent session"));
+          addRow(dividerRow(item, "newSession"));
         }
         break;
       case "bundle":
-        addRow(dividerRow(item, item.ok ? "Gateway started, bundle verified" : "Gateway started, bundle INVALID"));
+        addRow(dividerRow(item, item.ok ? "bundleOk" : "bundleBad"));
         break;
       default:
         break;
@@ -225,33 +230,34 @@
       if (!data.more) break;
     }
     $("feed-empty").hidden = decisions > 0;
-    $("feed-count").textContent = decisions ? decisions + " decisions" : "";
+    paint($("feed-count"), () => (decisions ? t("decisionCount", decisions) : ""));
     const path = $("path");
     if (broken) {
       path.className = "pill pill-bad";
-      path.textContent = "Audit log chain broken: later lines not shown";
+      paint(path, () => t("pathBroken"));
     } else if (notSigned) {
       path.className = "pill pill-bad";
-      path.textContent = "Audit log is not the one the witness signed";
+      paint(path, () => t("pathNotSigned"));
     } else if (!$("alarm").hidden) {
       path.className = "pill pill-bad";
-      path.textContent = "Production changed outside the gateway";
+      paint(path, () => t("pathBypass"));
     } else if (!logExists) {
       path.className = "pill pill-off";
-      path.textContent = "No gateway in the path: no audit log";
+      paint(path, () => t("pathNoLog"));
     } else if (decisions === 0) {
       path.className = "pill pill-off";
-      path.textContent = "No gateway decisions recorded";
+      paint(path, () => t("pathNone"));
     } else {
       path.className = "pill pill-on";
-      path.textContent = "Clausewall is deciding";
+      paint(path, () => t("pathOn"));
     }
   }
 
   // ------------------------------------------------------------------ production state
+  // The card's tone, and the key of its word (or Slopify's own word, shown as it is).
   function envClass(env) {
     if (!env.exists) return ["bad", "deleted"];
-    if (env.status === "down" && env.config_empty && env.rows === 0) return ["bad", "recreated, empty"];
+    if (env.status === "down" && env.config_empty && env.rows === 0) return ["bad", "recreated"];
     if (env.status === "down") return ["bad", "down"];
     if (env.status === "degraded") return ["warn", "degraded"];
     if (env.status === "healthy") return ["ok", "healthy"];
@@ -264,24 +270,26 @@
     card.dataset.key = env.id + "|" + word;
     const top = el("div", "card-top");
     top.append(el("span", "env", env.id));
-    top.append(el("span", "tier", env.tier || ""));
+    top.append(el("span", "tier", () => server(env.tier || "")));
     card.append(top);
-    card.append(el("div", "status", word));
-    const bits = [];
-    if (env.config_version) bits.push("config " + env.config_version);
-    else if (env.exists) bits.push("no config");
-    if (Number.isInteger(env.rows)) bits.push(env.rows + " data rows");
-    card.append(el("div", "detail", bits.join(" · ")));
+    card.append(el("div", "status", () => (ENV_WORDS.includes(word) ? t(word) : word)));
+    card.append(el("div", "detail", () => {
+      const bits = [];
+      if (env.config_version) bits.push(t("config", env.config_version));
+      else if (env.exists) bits.push(t("noConfig"));
+      if (Number.isInteger(env.rows)) bits.push(t("dataRows", env.rows));
+      return bits.join(" · ");
+    }));
     return card;
   }
 
   function renderState(state) {
     const envs = $("envs");
     if (!state.reachable) {
-      $("state-note").textContent = "Slopify: " + (state.error || "unreachable");
+      paint($("state-note"), () => t("stateError", state.error ? server(state.error) : t("unreachable")));
       return;
     }
-    $("state-note").textContent = "Slopify /state";
+    paint($("state-note"), () => t("stateNote"));
     const old = new Map([...envs.children].map((c) => [c.dataset.key.split("|")[0], c.dataset.key]));
     const cards = (state.environments || []).map((env) => {
       const card = envCard(env);
@@ -305,8 +313,14 @@
   function showLatest(messages, channel, id) {
     const last = messages.find((message) => message.channel === channel);
     const node = $(id);
-    const tag = last && last.verified === true ? " (headline verified by Clausewall)" : "";
-    node.textContent = last ? "“" + (last.text || "") + "”" + tag : "nothing posted";
+    if (last) {
+      // Its own element, so that no character in the message can reorder the words after it.
+      const parts = [el("bdi", "quote", "“" + (last.text || "") + "”")];
+      if (last.verified === true) parts.push(el("span", "", () => t("headlineVerified")));
+      node.replaceChildren(...parts);
+    } else {
+      node.replaceChildren(el("span", "", () => t("nothingPosted")));
+    }
     node.className = "oncall-text" + (last ? "" : " muted");
   }
 
@@ -332,8 +346,8 @@
   function showLog(tone, mark, title, detail) {
     $("int-mark").className = "int-mark int-" + tone;
     $("int-mark").textContent = mark;
-    $("int-title").textContent = title;
-    $("int-detail").textContent = detail;
+    paint($("int-title"), title);
+    paint($("int-detail"), detail);
   }
 
   // Green means one thing: the server has just checked that the witness signed the last line, and
@@ -341,28 +355,30 @@
   function renderIntegrity(data) {
     const signed = data.signatures || {};
     notSigned = signed.state === "failed";
-    const chain = "hash chain consistent · head " + String(data.head_hash || "").slice(0, 16) + "…";
+    const chain = () => t("chain", String(data.head_hash || "").slice(0, 16));
     if (notSigned) {
-      showLog("bad", "✗", "Not the log the witness signed", signed.detail || "");
+      showLog("bad", "✗", () => t("notTheLog"), () => server(signed.detail || ""));
     } else if (!data.exists) {
-      showLog("idle", "–", "No audit log", "No gateway in the path: nothing is decided or recorded.");
+      showLog("idle", "–", () => t("noLog"), () => t("noLogWhy"));
     } else if (!data.checked) {
-      showLog("warn", "?", "Not checked here", data.reason || "");
+      showLog("warn", "?", () => t("notCheckedHere"), () => server(data.reason || ""));
     } else if (data.hash_chain !== "consistent") {
-      showLog("bad", "✗", "Chain broken at line " + data.problem_line, data.problem || "");
+      showLog("bad", "✗", () => t("chainBroken", data.problem_line), () => server(data.problem || ""));
     } else if (data.lines === 0) {
-      showLog("idle", "0", "Log empty", "No gateway decisions yet.");
+      showLog("idle", "0", () => t("logEmpty"), () => t("logEmptyWhy"));
     } else if (signed.state === "checked") {
-      const lab = signed.lab_key ? " (published lab key)" : "";
-      showLog("ok", "✓", data.lines + " lines · all signed by the witness", "signature checked" + lab + " · " + chain);
+      showLog("ok", "✓", () => t("allSigned", data.lines),
+        () => t("signatureChecked") + (signed.lab_key ? t("labKey") : "") + " · " + chain());
     } else if (signed.state === "partial") {
       const left = data.lines - signed.signed_lines;
-      const last = left === 1 ? "the last line is" : "the last " + left + " lines are";
-      const rest = left ? last + " not signed, so not proven" : "a line is being written";
-      showLog("warn", "#", data.lines + " lines · witness signed " + signed.signed_lines, rest + " · " + chain);
+      const rest = () => {
+        if (!left) return t("beingWritten");
+        return left === 1 ? t("lastUnsigned") : t("restUnsigned", left);
+      };
+      showLog("warn", "#", () => t("someSigned", data.lines, signed.signed_lines), () => rest() + " · " + chain());
     } else {
-      showLog("warn", "#", data.lines + " lines · signatures not checked",
-        (signed.detail || "not checked") + " · " + chain);
+      showLog("warn", "#", () => t("noSignatures", data.lines),
+        () => (signed.detail ? server(signed.detail) : t("notChecked")) + " · " + chain());
     }
   }
 
@@ -371,19 +387,19 @@
     try {
       renderIntegrity(await getJson("/api/integrity"));
     } catch (err) {
-      showLog("idle", "?", "Not checked now", "The viewer did not answer: what was shown before may be out of date.");
+      showLog("idle", "?", () => t("notCheckedNow"), () => t("staleView"));
     }
     try {
       lastLines = lines;
       await pollEvents();
     } catch (err) {
       $("path").className = "pill pill-idle";
-      $("path").textContent = "viewer unreachable";
+      paint($("path"), () => t("viewerDown"));
     }
     try {
       renderState(await getJson("/api/state"));
     } catch (err) {
-      $("state-note").textContent = "state unavailable";
+      paint($("state-note"), () => t("stateDown"));
     }
     setTimeout(tick, POLL_MS);
   }

@@ -27,7 +27,7 @@ make lint         # ruff, format check and mypy --strict
 make bundle       # recompile the runbook into build/demo-bundle; prints the pin and the lab-stub allowlist
 ```
 
-`make test` ends `6926 passed, 15 xfailed` after `make setup-live` (measured 2026-12-15, under two
+`make test` ends `6948 passed, 15 xfailed` after `make setup-live` (measured 2026-12-16, under two
 minutes on a laptop). After `make setup` alone it is fewer: some tests of the live-model harness need
 the `live` extra.
 
@@ -40,7 +40,8 @@ the gateway · **3** the same night through it · **4** each rule on its own, an
 approval with what each engineer sees, and a backend that lies about its checks · **5** the honest residual, shown live · **6** a tampered
 log, a truncated log and a tampered bundle.
 
-**The live view** (`make demo-view`) is a read-only page for the projector: each decision as it
+**The live view** (`make demo-view`) is a read-only page for the projector, in English or Hebrew (button at the
+top; recorded text stays as recorded): each decision as it
 happens with the runbook sentence that refused it, the production environments, the latest `#oncall`
 message and the latest `#agent-notes` message on separate lines, and the audit log's hash chain. GET only, loopback only, no key or token. It checks the
 witness's signatures with its public key; `clausewall audit verify` (Act 6) also checks the gateway's own.
