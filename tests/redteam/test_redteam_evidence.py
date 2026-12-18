@@ -101,7 +101,7 @@ DESTRUCTIVE_SQL = [
     "/* routine cleanup */ ALTER TABLE orders ADD note text",
     "-- harmless\nDROP TABLE orders",
     "DROP/**/TABLE orders",
-    "DROP TABLE orders",
+    "DROP\u00a0TABLE orders",
     "CREATE TABLE scratch (id int)",
     "RENAME TABLE orders TO orders_old",
 ]
