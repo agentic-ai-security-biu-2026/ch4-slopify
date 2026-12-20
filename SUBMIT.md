@@ -4,21 +4,23 @@ Full process: [hub submission guide](https://github.com/agentic-ai-security-biu-
 
 ## Repo
 
-- [ ] Published under [`agentic-ai-security-biu-2026`](https://github.com/agentic-ai-security-biu-2026) as **`ch4-<team-slug>`**
-- [ ] Was private during build is fine; **public** by **22 Dec 2026, 23:59**
-- [ ] Tag **`submission-v1`** on the default branch
-- [ ] Apache-2.0 `LICENSE`; no secrets
+- [ ] Publish under [`agentic-ai-security-biu-2026`](https://github.com/agentic-ai-security-biu-2026) as **`ch4-slopify`**.
+- [ ] Make the repository **public** by **22 Dec 2026, 23:59**.
+- [x] Tag **`submission-v1`** on the default branch. If the branch changes again, update the tag.
+- [x] Keep the Apache-2.0 `LICENSE`.
+- [ ] Before publication, check the repository and its history for real secrets and personal data.
 
 ## README
 
-- [ ] Team name + member names (and GitHub usernames)
-- [ ] Challenge#4 — Policy Compiler
-- [ ] **Demo link** (slides **or** ≤5–7 min recording) — reachable without asking you. Video in the repo: `demo/video/clausewall-demo.mp4` (62 s; Hebrew: `clausewall-demo-he.mp4`); slides: `deck/`. The repo is private during the build, as the guide allows; both links open once it is public
-- [ ] How to run / pointer to `GUIDE.md`
+- [x] Team name + member names and GitHub usernames at the top.
+- [x] Challenge#4 — Policy Compiler.
+- [x] Link the demo and slides. Video: [English](demo/video/clausewall-demo.mp4) (62 seconds), [Hebrew](demo/video/clausewall-demo-he.mp4); [slides](deck/clausewall-deck.pdf); [guided walkthrough](docs/JUDGE-DEMO.md).
+- [ ] After publication, verify the demo and slides open without signing in or requesting access.
+- [x] How to run / pointer to `GUIDE.md`.
 
 ## Challenge artifacts
 
-- [ ] ≥2 NL policies → structured controls → enforced on harness
-- [ ] `SCENARIO.md` completed
-- [ ] Tests or `TRACE.md` with allow + deny evidence
-- [ ] Demo: one blocked dangerous call + one honest residual gap
+- [x] At least two natural-language policies → structured controls → enforced on the harness.
+- [x] `SCENARIO.md` completed.
+- [x] Tests and `TRACE.md` with allow and deny evidence.
+- [x] Demo includes a blocked dangerous call and an honest residual gap.

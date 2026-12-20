@@ -6,6 +6,9 @@
 
 **Team Slopify · Agentic AI Security Hackathon IL 2026 · Challenge#4 — Policy Compiler**
 
+**Team:** [Daniel Benin](https://github.com/db1347), [Hila Mor](https://github.com/hilamor123),
+[Nadav Hemo](https://github.com/nadavhemo1), and [Shahar Didi](https://github.com/didi2468).
+
 **An AI agent runs production. Its rules are only text in a prompt. Clausewall turns them into
 checks at a gateway, outside the agent.**
 
@@ -194,18 +197,7 @@ over the rule's plain-English read-back. **Bundle**: the compiled, signed rules 
 The pipeline, related work and a repository map: [docs/DETAILS.md](docs/DETAILS.md). Design
 overview: [PROJECT.md](PROJECT.md).
 
-## Team
-
-**Team Slopify**
-
 Challenge rules: [GUIDE.md](GUIDE.md) (submission: [SUBMIT.md](SUBMIT.md)).
-
-| Member | GitHub |
-|---|---|
-| Daniel Benin | [@db1347](https://github.com/db1347) |
-| Hila Mor | [@hilamor123](https://github.com/hilamor123) |
-| Nadav Hemo | [@nadavhemo1](https://github.com/nadavhemo1) |
-| Shahar Didi | [@didi2468](https://github.com/didi2468) |
 
 Demo video (62 s, English voice-over): [demo/video/clausewall-demo.mp4](demo/video/clausewall-demo.mp4) · Hebrew voice-over: [demo/video/clausewall-demo-he.mp4](demo/video/clausewall-demo-he.mp4)
 
