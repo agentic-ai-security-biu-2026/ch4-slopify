@@ -35,6 +35,10 @@ ran real models through the gateway ([below](#the-scoreboard)).
 
 [![Watch the 62-second demo](demo/video/poster.jpg)](demo/video/clausewall-demo.mp4)
 
+**Judges:** the video is a one-minute overview. For a guided, reproducible walkthrough of the
+compiler, allowed and blocked calls, the audit trail and an open gap, use the
+[five-minute demo guide](docs/JUDGE-DEMO.md). [Slides](deck/clausewall-deck.pdf) are also available.
+
 ## Try your own rule
 
 `clausewall try` reads one sentence and writes nothing. This one compiles, and is read back:

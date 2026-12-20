@@ -6,6 +6,11 @@ This guide runs the Clausewall stack defined in `compose.yaml` using **Docker**:
 
 Just want the whole demo? `make demo` (or `demo/run-the-night.sh`) builds the same stack and plays all six acts in containers, and handles the first-start flag from step 3 for you. It uses Podman when it finds it; set `CONTAINER_ENGINE=docker` to force Docker. Without any container engine, `make demo-fast` runs the same acts as plain local processes from `.venv` (after `make setup`; no network isolation in that mode).
 
+If an existing `.env` belongs to another setup or lacks demo values, keep it unchanged and run
+with the published lab settings explicitly: `CLAUSEWALL_ENV_FILE=.env.example make demo`.
+The demo removes its Compose project's containers and volumes on startup and exit; set a separate
+`COMPOSE_PROJECT_NAME` if an existing stack must be preserved.
+
 The official challenge instructions assume Podman; see the Podman note at the bottom.
 
 > **Network layout is part of the defence.** The five working compose networks (`agents`, `backend`, `witness`, `checker`, `probe`) are `internal: true` and no port of theirs is published on the host. Nothing in this stack is reachable from `localhost`, so all checks below run *inside* the containers. Do not add `ports:` to make testing easier. The one exception is opt-in and not started by this guide: the read-only live view (`docker compose --profile view up -d liveview`) publishes `127.0.0.1:8300` through its own network.

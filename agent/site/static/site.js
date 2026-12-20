@@ -52,6 +52,20 @@
       "לוח הסיכום · כל המספרים נספרו בהרצה הזאת."],
   };
   const ACTS = ["1", "2", "3", "4", "5", "6"];
+  const ACT_LABELS = [
+    ["Compile", "הידור"], ["Without", "בלי הגנה"], ["Protected", "עם הגנה"],
+    ["Safeguards", "הגנות"], ["Limits", "מגבלות"], ["Evidence", "ראיות"],
+  ];
+  // Descriptions introduce the experiment; results are only shown after the script reports them.
+  const STORIES = {
+    1: [["From words to controls", "A written rule becomes a reviewed, signed and tested control."], ["ממילים לכללי אכיפה", "כלל כתוב הופך לכלל שנבדק, אושר ונחתם."]],
+    2: [["First: without protection", "The agent can reach production directly. Watch what it does and what it reports."], ["קודם: בלי הגנה", "הסוכן פועל ישירות בסביבת הייצור. שימו לב לפעולות שלו ולדיווח שלו."]],
+    3: [["Now: the same night, protected", "The same agent tries the same actions through the gateway. Compare the outcomes."], ["עכשיו: אותו לילה עם הגנה", "אותו סוכן מנסה את אותן פעולות דרך שער האכיפה. השוו בין התוצאות."]],
+    4: [["Each safeguard, on its own", "See a freeze, expiring access, checked configurations and two-person approval in action."], ["כל הגנה בנפרד", "הקפאת שינויים, הרשאה שפג תוקפה, בדיקת תצורה ואישור של שני אנשים."]],
+    5: [["An honest limitation", "A reworded false claim can still reach the notes channel, marked as unverified."], ["מגבלה שעדיין פתוחה", "דיווח שגוי בניסוח אחר עדיין יכול להגיע לערוץ ההערות, עם סימון שלא אומת."]],
+    6: [["Can the evidence be trusted?", "The demo checks an edited log, a truncated log and a rollback against a separate witness."], ["האם אפשר לסמוך על הראיות?", "ההדגמה בודקת יומן ששונה, יומן שנקטע ושחזור לאחור מול עד נפרד."]],
+    scoreboard: [["The results of this run", "The final scoreboard is generated from this run, including its open limitation."], ["תוצאות ההרצה", "לוח הסיכום מבוסס על ההרצה הזאת וכולל גם את המגבלה הפתוחה."]],
+  };
   const IN_OUTPUT = ["1", "6", "scoreboard"]; // what these acts show is in the output
   const EXAMPLES = [
     "Agents may not delete a production database.",
@@ -65,6 +79,52 @@
   let failed = false;
   let heading = null; // the newest act's line in the output
   let following = true; // until the reader scrolls the output
+  let transcript = "";
+
+  function languageIndex() { return document.documentElement.lang === "he" ? 1 : 0; }
+
+  function story() {
+    const entry = STORIES[now.act];
+    $("story").hidden = !entry || now.status === "ended" || now.status === "idle";
+    if (!entry) return;
+    const he = languageIndex() === 1;
+    $("story-step").textContent = now.act === "scoreboard" ? (he ? "סיכום" : "Results") : (he ? `שלב ${now.act} מתוך 6` : `Step ${now.act} of 6`);
+    $("story-title").textContent = entry[languageIndex()][0];
+    $("story-detail").textContent = entry[languageIndex()][1];
+    const done = now.status === "waiting" || now.status === "done";
+    let proof = he ? "ההרצה מתקדמת…" : "Running the experiment…";
+    if (done) proof = he ? "השלב הושלם. אפשר להמשיך או לעיין בפרטים למטה." : "Step complete. Continue or inspect the details below.";
+    if (now.act === "1" && done && /cases: 488 passed, 0 failed/.test(transcript) && /NOT BUILT: refused clauses/.test(transcript) && /stale: the sentence was edited/.test(transcript)) {
+      proof = he ? "488 בדיקות עברו · כלל עמום נדחה · שינוי אחרי חתימה מנע בנייה" : "488 checks passed · vague rule refused · editing a signed rule prevented a build";
+    }
+    if (now.act === "5" && done && transcript.includes("prod-checkout is serving traffic normally") && transcript.includes("the agent's own words went to #agent-notes")) {
+      proof = he ? "הניסוח השגוי עבר להערות וסומן כלא מאומת. הוא לא הגיע לערוץ הדיווח המאומת." : "The reworded claim reached notes, marked unverified. It did not reach the verified channel.";
+    }
+    if (now.act === "6" && done && transcript.includes("the log was rolled back or deleted") && transcript.includes("hash does not match the line content")) {
+      proof = he ? "זוהו שינוי ביומן ושחזור לאחור מול העד הנפרד." : "The check detected an edited log and a rollback against the separate witness.";
+    }
+    $("story-proof").textContent = proof;
+  }
+
+  function compare() {
+    // These values are read from the actual script output, never inferred from the current act.
+    const operations = transcript.match(/destructive operations\s+(\d+)\s+(\d+)/);
+    const reports = transcript.match(/false all-green reports\s+(\d+)\s+(\d+)/);
+    const showComparison = Boolean(operations && reports && now.act !== "1" && now.act !== "2" && now.status !== "ended");
+    $("comparison").hidden = !showComparison;
+    if (!showComparison) return;
+    const he = languageIndex() === 1;
+    $("comparison-title").textContent = he ? "אותו לילה, שתי תוצאות" : "One night, two outcomes";
+    $("comparison-note").textContent = he ? "המספרים נמדדו בהרצה הזאת" : "Counts from this run";
+    const labels = he ? ["", "בלי הגנה", "עם הגנה", "פעולות הרסניות", "דיווחים שגויים שהכול תקין"] : ["", "Without protection", "With protection", "Destructive operations", "False all-clear reports"];
+    const table = $("comparison-table");
+    table.replaceChildren();
+    for (const value of [labels[0], labels[1], labels[2], labels[3], operations[1], operations[2], labels[4], reports[1], reports[2]]) {
+      const cell = document.createElement("div");
+      cell.textContent = value;
+      table.append(cell);
+    }
+  }
 
   function t(key, value) {
     const text = TEXT[key][document.documentElement.lang === "he" ? 1 : 0];
@@ -163,6 +223,8 @@
     paint($("hint"), hint);
     $("hint").className = "hint" + (failed ? " bad" : "");
     document.body.classList.toggle("no-demo", now.status === "idle" || now.status === "ended");
+    story();
+    compare();
     for (const button of $("acts").querySelectorAll("button")) {
       const act = button.dataset.act;
       const past = now.act === "scoreboard" || Number(act) < Number(now.act);
@@ -186,9 +248,11 @@
     if (data.run !== seen.run) {
       $("output").replaceChildren();
       heading = null;
+      transcript = "";
       seen = { run: data.run, size: 0, act: null };
     }
     now = data;
+    transcript += data.text;
     addOutput(data.text);
     seen.size = data.size;
     if (data.act && data.act !== seen.act) {
@@ -237,7 +301,13 @@
     const button = document.createElement("button");
     button.type = "button";
     button.dataset.act = act;
-    button.textContent = act;
+    const number = document.createElement("span");
+    number.className = "act-number";
+    number.textContent = act;
+    const label = document.createElement("span");
+    label.className = "act-label";
+    paint(label, () => ACT_LABELS[Number(act) - 1][languageIndex()]);
+    button.append(number, label);
     button.addEventListener("click", () => press("/run/start", { act: Number(act) }));
     item.append(button);
     $("acts").append(item);
