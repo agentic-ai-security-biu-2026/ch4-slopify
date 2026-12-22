@@ -2,7 +2,7 @@
 
 # Clausewall
 
-[![CI](https://github.com/db1347/ch4-slopify/actions/workflows/ci.yml/badge.svg)](https://github.com/db1347/ch4-slopify/actions/workflows/ci.yml)
+[![CI](https://github.com/agentic-ai-security-biu-2026/ch4-slopify/actions/workflows/ci.yml/badge.svg)](https://github.com/agentic-ai-security-biu-2026/ch4-slopify/actions/workflows/ci.yml)
 
 **Team Slopify · Agentic AI Security Hackathon IL 2026 · Challenge#4 — Policy Compiler**
 
