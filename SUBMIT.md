@@ -8,7 +8,7 @@ Full process: [hub submission guide](https://github.com/agentic-ai-security-biu-
 - [ ] Make the repository **public** by **22 Dec 2026, 23:59**.
 - [x] Tag **`submission-v1`** on the default branch. If the branch changes again, update the tag.
 - [x] Keep the Apache-2.0 `LICENSE`.
-- [ ] Before publication, check the repository and its history for real secrets and personal data.
+- [x] Before publication, check the repository and its history for real secrets and personal data. Checked 22 Dec 2026 (gitleaks, every branch and pull request): the only keys are the published `lab-only-not-secret` ones. Commit author emails stay visible in the history.
 
 ## README
 

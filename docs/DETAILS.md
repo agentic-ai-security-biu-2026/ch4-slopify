@@ -28,7 +28,7 @@ make lint         # ruff, format check and mypy --strict
 make bundle       # recompile the runbook into build/demo-bundle; prints the pin and the lab-stub allowlist
 ```
 
-`make test` ends `6981 passed, 15 xfailed` after `make setup-live` (measured 2026-12-16, about two
+`make test` ends `6982 passed, 15 xfailed` after `make setup-live` (measured 2026-12-22, about two
 minutes on a laptop). After `make setup` alone it is fewer: some tests of the live-model harness need
 the `live` extra.
 
