@@ -1,10 +1,11 @@
 # Clausewall slides
 
-Open [clausewall-deck.pdf](clausewall-deck.pdf): 14 slides, 16:9, one per page.
+Open [clausewall-deck.pdf](clausewall-deck.pdf): 9 slides, 16:9, one per page. Details that did not fit in
+five minutes are in [clausewall-appendix.pdf](clausewall-appendix.pdf): 6 slides.
 
 The source is beside it:
 
-- `deck.json`: the title and the slide order.
+- `deck.json`: the title, the slide order and the appendix.
 - `deck.css`: the shared styles (system fonts only, no network needed).
 - `slides/<id>.html`: one 1920 × 1080 `<section>` per slide, with the speaker notes in its
   `<aside>`. These are fragments, not full pages: to view one in a browser, wrap it in a page
@@ -14,6 +15,7 @@ After changing a slide, export the PDF again from the repo root:
 
 ```bash
 python deck/export.py                  # writes deck/clausewall-deck.pdf
+python deck/export.py --appendix       # writes deck/clausewall-appendix.pdf
 python deck/export.py --png /tmp/deck  # also one image per slide (needs PyMuPDF)
 ```
 

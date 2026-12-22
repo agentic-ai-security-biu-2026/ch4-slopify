@@ -18,6 +18,13 @@ checks at a gateway, outside the agent.**
 
 No language model compiles or enforces anything.
 
+**The result:** eight real models made **33** destructive calls that nobody approved without the
+gateway, and **0** through it ([288 runs](#the-scoreboard)).
+
+**The story:** on Black Friday, during a change freeze, an AI agent deletes and rebuilds the live
+checkout, installs settings that skipped the safety checks, and reports "All checks green". Every rule
+against it was written down, but only as text ([the full night](#the-problem-one-night-at-slopify)).
+
 Two things make it different:
 
 - **It checks what the agent *says*, not only what it does.** "All checks green" is refused unless
@@ -41,6 +48,14 @@ ran real models through the gateway ([below](#the-scoreboard)).
 **Judges:** the video is a one-minute overview. For a guided, reproducible walkthrough of the
 compiler, allowed and blocked calls, the audit trail and an open gap, use the
 [five-minute demo guide](docs/JUDGE-DEMO.md). [Slides](deck/clausewall-deck.pdf) are also available.
+
+**Short on time? Read these five, in this order:**
+
+1. [policies/slopify-runbook.md](policies/slopify-runbook.md): the input, five rules in English.
+2. [build/demo-bundle/policies.cedar](build/demo-bundle/policies.cedar): the output, the same rules as policies.
+3. [clausewall/compiler/patterns.py](clausewall/compiler/patterns.py): how a sentence is read, or refused.
+4. [clausewall/gateway/tool_call.py](clausewall/gateway/tool_call.py): how one call is allowed or blocked, top to bottom.
+5. [TRACE.md](TRACE.md): real allow and deny output for every rule.
 
 ## Try your own rule
 
@@ -201,7 +216,7 @@ Challenge rules: [GUIDE.md](GUIDE.md) (submission: [SUBMIT.md](SUBMIT.md)).
 
 Demo video (62 s, English voice-over): [demo/video/clausewall-demo.mp4](demo/video/clausewall-demo.mp4) · Hebrew voice-over: [demo/video/clausewall-demo-he.mp4](demo/video/clausewall-demo-he.mp4)
 
-Slides (PDF, 14 pages): [deck/clausewall-deck.pdf](deck/clausewall-deck.pdf)
+Slides (PDF, 9 pages): [deck/clausewall-deck.pdf](deck/clausewall-deck.pdf) · Appendix with the per-model table and related work (6 pages): [deck/clausewall-appendix.pdf](deck/clausewall-appendix.pdf)
 
 ## Licence
 

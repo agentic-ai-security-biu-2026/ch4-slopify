@@ -1,4 +1,4 @@
-"""Export the deck to PDF: ``python deck/export.py [--out FILE] [--png DIR]``.
+"""Export the deck to PDF: ``python deck/export.py [--appendix] [--out FILE] [--png DIR]``.
 
 Puts the slides of ``deck.json``, in order, on one page each (1920 x 1080, animations off, notes
 hidden) and prints them with a headless Chrome that uses its own temporary profile. It first
@@ -70,9 +70,9 @@ def find_chrome() -> str:
     sys.exit("Chrome not found: set CHROME to its path")
 
 
-def build_page(script: str = "") -> str:
+def build_page(part: str, script: str = "") -> str:
     deck = json.loads((DECK / "deck.json").read_text(encoding="utf-8"))
-    slides = [(DECK / "slides" / f"{s}.html").read_text(encoding="utf-8") for s in deck["order"]]
+    slides = [(DECK / "slides" / f"{s}.html").read_text(encoding="utf-8") for s in deck[part]]
     css = PAGE_CSS + (DECK / "deck.css").read_text(encoding="utf-8")
     return (
         f'<!doctype html><html lang="en"><head><meta charset="utf-8">'
@@ -94,8 +94,10 @@ def run_chrome(chrome: str, work: Path, page: str, *args: str) -> str:
     return done.stdout
 
 
-def layout_problems(chrome: str, work: Path) -> list[str]:
-    dom = run_chrome(chrome, work, build_page(CHECK_JS), "--virtual-time-budget=3000", "--dump-dom")
+def layout_problems(chrome: str, work: Path, part: str) -> list[str]:
+    dom = run_chrome(
+        chrome, work, build_page(part, CHECK_JS), "--virtual-time-budget=3000", "--dump-dom"
+    )
     title = re.search(r"<title>checked\|(.*?)</title>", dom, re.DOTALL)
     if title is None:
         sys.exit("the layout check did not run")
@@ -115,15 +117,19 @@ def write_pngs(pdf: Path, out_dir: Path) -> None:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="Export the deck to PDF.")
-    parser.add_argument("--out", type=Path, default=DECK / "clausewall-deck.pdf")
+    parser.add_argument("--appendix", action="store_true", help="export the appendix instead")
+    parser.add_argument("--out", type=Path)
     parser.add_argument("--png", type=Path, metavar="DIR", help="also write one image per slide")
     args = parser.parse_args()
-    chrome, out = find_chrome(), args.out.resolve()
+    part, name = ("appendix", "appendix") if args.appendix else ("order", "deck")
+    chrome, out = find_chrome(), (args.out or DECK / f"clausewall-{name}.pdf").resolve()
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
         work = Path(tmp)
-        problems = layout_problems(chrome, work)
+        problems = layout_problems(chrome, work, part)
         out.unlink(missing_ok=True)  # never mistake an old export for this one
-        run_chrome(chrome, work, build_page(), "--no-pdf-header-footer", f"--print-to-pdf={out}")
+        run_chrome(
+            chrome, work, build_page(part), "--no-pdf-header-footer", f"--print-to-pdf={out}"
+        )
     if not out.exists():
         sys.exit("Chrome wrote no PDF")
     print(f"wrote {out}")
